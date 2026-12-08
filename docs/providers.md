@@ -35,7 +35,7 @@ Legend: ✅ supported and reliable today · 🟡 technically possible, not suppo
 
 - **Libraries:** whatsmeow (Go, MPL-2.0) is the de-facto multi-device implementation, also used by mautrix-whatsapp. The only official alternative, the WhatsApp Business Cloud API, works for business numbers and template-limited outbound messaging, not personal chats.
 - **Access:** personal account as a linked device. No bot option for personal chats.
-- **Auth and sessions:** QR pairing in Pi (`/whatsapp-setup`); keys in `whatsapp.db`. WhatsApp may unlink a device that stays offline; the bridge reports it and never deletes data.
+- **Auth and sessions:** QR or phone-number linking in Pi (`/messaging` › WhatsApp); keys in `whatsapp.db`. WhatsApp may unlink a device that stays offline; the bridge reports it and never deletes data.
 - **History:** whatever WhatsApp syncs at link time plus everything received while the daemon runs. Search is local only: messages received while the daemon was down may be missing until WhatsApp resyncs.
 - **Real time:** the daemon receives in real time but exposes no event stream; adding one is a whatsapp-mcp change (out of scope for this repository).
 - **Send:** text, file, voice; each one reviewed and signed (approval protocol v1).
