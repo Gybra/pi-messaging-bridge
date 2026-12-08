@@ -96,7 +96,7 @@ No `src/providers/<p>/` directory contains network code in the MVP: each is a ma
 | WhatsApp | `mcp__whatsapp__*` registered by **pi-whatsapp** | pi-whatsapp (`/whatsapp-setup`), signed approval verified by whatsapp-mcp | none needed |
 | Telegram | `mcp__telegram__*` registered by **pi-tg** | pi-tg (`/telegram-setup`), signed approval verified by tg-mcp | none needed |
 | Slack | Official Slack MCP server, registered by **this package** per workspace | This package: `/messaging-setup slack`, Pi OAuth, review in policy hook | `@slack/web-api` provider (mark read, workspaces that block MCP) |
-| Gmail | Official Gmail MCP server, registered by **this package** per mailbox | This package: `/messaging-setup gmail`, Pi OAuth, review in policy hook | `@googleapis/gmail` + `google-auth-library` provider (attachment download, true read-only scope) |
+| Gmail | Official Gmail MCP server, registered by **this package** per mailbox | This package: `/messaging-setup gmail`, Pi OAuth, review in policy hook | Notifications already use Gmail REST with this package's own sign-in (D8); the same path can cover attachment download and a true read-only scope |
 
 Why MCP first for Slack and Gmail:
 
@@ -259,43 +259,39 @@ sequenceDiagram
 
 ## 9. New-message notifications
 
-Events do not require polling everywhere. How each provider can learn about new messages:
+Pi constraint: `ctx.executeTool` exists only inside a running tool (`extensions.md`, ExtensionToolContext). A background notifier therefore **cannot** reach the MCP tools through Pi; each notification source talks to its backend directly.
 
-| Provider | Push (no polling) | Polling | Cost of push |
-|---|---|---|---|
-| WhatsApp | The daemon already holds a live connection and receives every message | Querying the bridge's local API periodically | An event endpoint in whatsapp-mcp (upstream change) |
-| Telegram | Same as WhatsApp | Same | An event endpoint in tg-mcp (upstream change) |
-| Slack | Socket Mode WebSocket with user-scope events (`message.im`, `message.channels`, …) | `conversations.history` per channel (rate-limited) | App-level token (`xapp-`, `connections:write`), a WebSocket client in this package |
-| Gmail | `users.watch` → Google Cloud Pub/Sub | `users.history.list` from the last `historyId`, or `search_threads` with `newer_than:` through the MCP server | Pub/Sub topic + public HTTPS push endpoint or a Pub/Sub pull client: disproportionate for a local tool |
+### Step 1 (MVP): polling, push only where the provider offers it
 
-**Decided (D4):** push for WhatsApp, Telegram and Slack; polling only for Gmail, one cheap call every few minutes. Everything runs only while Pi is running; nothing is delivered when Pi is closed. AGENTS.md was amended accordingly (C2).
+| Provider | Source | Interval | Traffic | How it reads |
+|---|---|---|---|---|
+| WhatsApp | Poll the bridge's local API `POST /api/read/list_chats` (`sort_by: last_active`, `limit: 50`, last message included) | 30 s | Local only: SQLite on this computer, nothing sent to WhatsApp | Bridge path from pi-whatsapp's config (read-only), port from `whatsapp-mcp status --json`, `api-token` read with pi-tg's ownership/permission checks |
+| Telegram | Same route on tg-mcp; `list_chats` reads the local cache kept current by live updates (`reads.go` `listChats`, `Source: "cache"`) | 30 s | Local only; nothing is marked read (only the chat list is read, never `list_messages`) | Same, with pi-tg's config |
+| Slack | Push: Socket Mode WebSocket, user-scope message events | – | Slack | App-level token (`xapp-`, `connections:write`) in an environment variable; Node's built-in `WebSocket` |
+| Gmail | Poll `users.history.list` from the last `historyId`, then `users.messages.get` with `format=metadata` (sender, subject, no body) | 5 min (minimum 2) | Google | Own OAuth sign-in with `gmail.metadata` scope, plain `fetch` (D8) |
 
-Rules:
+Detection: the first poll only records a baseline. Later polls compare each chat's last message (ID and time) with the baseline; changes that are not from the user become one notification per chat ("new messages in X"), however many messages arrived in between.
+
+### Step 2 (later): the bridges push
+
+whatsapp-mcp and tg-mcp already receive every message live (`storeMessage` at `whatsapp.go:222`, `OnNewMessage` at `telegram.go:228`) but can only answer requests. Step 2 adds a loopback event route (for example a streaming `GET /api/events`, same bearer token, host check and limits) that emits `{chat, message_id, time}` when a message is stored. The extension then keeps one connection open instead of polling, and falls back to polling when an older bridge lacks the route. This is a change to the bridge repositories and needs separate approval.
+
+### Rules (both steps)
 
 - Opt-in per account in `/messaging-permissions`; off by default.
 - Notify only: a notification is a `pi.sendMessage` custom entry (provider, account, conversation, sender, short preview) labelled untrusted. It never starts a turn, never calls a tool, never replies.
-- Dedup by `(provider, account, conversationId, messageId)`; notifications from conversations outside `readFrom` are dropped.
-- Started on `session_start`, stopped on `session_shutdown`; no timers or sockets in the extension factory (Pi rule).
-- Gmail polling: one `search_threads` (`is:unread newer_than:…`) per mailbox per interval (default 5 minutes, minimum 2), skipped while the previous call is running; no retries beyond the next tick.
-- The same tools still serve on-demand catch-up ("what's new since yesterday?") for users who leave notifications off.
+- Dedup by `(provider, account, conversationId, messageId)`; conversations outside `readFrom` are dropped; the user's own messages are ignored.
+- Started on `session_start`, stopped on `session_shutdown`; no timers or sockets in the extension factory (Pi rule). Nothing runs while Pi is closed; the bridges keep storing messages and on-demand reads catch up.
+- A poll that is still running skips the next tick; failures are not retried before the next tick; a source that keeps failing is reported once in `/messaging-status`, not on every tick.
 
-Prerequisites that are not in this repository:
+### Modes
 
-| Provider | Needs | Status |
+| Mode | Runs when | Mechanism |
 |---|---|---|
-| WhatsApp | A local event endpoint (for example a streaming loopback route with the same bearer token) in whatsapp-mcp | Upstream change, needs separate approval (original repositories are not modified from here) |
-| Telegram | Same in tg-mcp | Same |
-| Slack | App-level token (`xapp-`, `connections:write`) in an environment variable, Socket Mode enabled on the internal app, a WebSocket client (Node's built-in `WebSocket`) | In this package |
-| Gmail | Nothing new (MCP server) | In this package |
-
-Modes:
-
-| Mode | Runs when | Mechanism | Needs |
-|---|---|---|---|
-| In-session notifications | Pi is running | Provider `EventSource` (push for WhatsApp/Telegram/Slack, interval polling for Gmail) → dedup → `pi.sendMessage` custom entry labelled untrusted; **never** starts a turn or tool call by itself | Bridge event endpoints (upstream), Slack app-level token |
-| Out-of-session triggers | Pi not running | Persistent supervisor process | Explicitly out of scope; would be a separate project |
-| Multi-agent workflows | Pi is running | Existing pi-subagents use the same facade tools; subagents in non-interactive mode cannot send (approval needs the TUI) | Nothing new |
-| Human approval of sensitive operations | Always | Already the send path | – |
+| In-session notifications | Pi is running | As above |
+| Out-of-session triggers | Pi not running | Out of scope; would need a persistent supervisor, a separate project |
+| Multi-agent workflows | Pi is running | Existing pi-subagents use the same facade tools; subagents in non-interactive mode cannot send (approval needs the TUI) |
+| Human approval of sensitive operations | Always | The send path |
 
 ## 10. Conflicts with the inherited AGENTS.md
 
@@ -304,7 +300,7 @@ AGENTS.md was copied faithfully from pi-tg; these rules conflicted with the requ
 | # | Rule (as copied) | Conflict | Proposal |
 |---|---|---|---|
 | C1 | "…without explicit, per-operation human approval **verified by the bridge**" and "this package never sends messages itself" | Slack/Gmail have no bridge; enforcement would live in this package's `tool_call` hook (in-process, weaker than an Ed25519-verifying daemon). | **Decided: (a).** AGENTS.md amended: Slack/Gmail approval is enforced by this package's review in the TUI. Rejected: (b) Go bridges `slack-mcp`/`gmail-mcp`; (c) draft-only. |
-| C2 | "No autonomous sending, **monitoring, polling** or auto-reply features" | Event-driven phase (new-message notifications, triggers). | **Decided:** AGENTS.md amended: opt-in, in-session, notify-only; push where available, polling only for Gmail every few minutes. |
+| C2 | "No autonomous sending, **monitoring, polling** or auto-reply features" | Event-driven phase (new-message notifications, triggers). | **Decided:** AGENTS.md amended: opt-in, in-session, notify-only; push where available, otherwise polling (seconds for the local bridges, minutes for Gmail). |
 | C3 | "No dashboards, … **queues or orchestration layers**" | "Asynchronous processing", "multi-agent workflow integration". | Satisfied without new layers: subagents reuse the tools; no queue. |
 | C4 | "Never commit **planning documents** (design specs, implementation plans)" | Requested roadmap, implementation plan and research documents. | Planning documents stay local and untracked; roadmap merged into the plan. Architecture, providers and threat model are tracked product docs. |
 | C5 | Login secrets "passed only to the bridge's standard input" | Slack/Gmail OAuth client secrets must be given to Pi's MCP client. | **Decided:** environment variable on every OS, referenced as `${VAR}` in the registration (Pi documents `${VAR}` for `oauth.clientSecret`); never stored in our config. |
@@ -331,8 +327,9 @@ AGENTS.md was copied faithfully from pi-tg; these rules conflicted with the requ
 | Gmail MCP: tools still rolling out, offline access with Pi's OAuth flow, no attachment download | Hourly re-sign-in or missing features | Verify before building; fallback REST provider for downloads |
 | Gmail MCP scopes are all restricted and include modify/compose | Read-only only by policy, not by grant | Document; SDK fallback with `gmail.readonly` for strict read-only accounts |
 | WhatsApp unofficial client | Account restriction | Unchanged from pi-whatsapp; README warning |
+| Notifier depends on pi-whatsapp/pi-tg config files and the bridges' local read API | A change in those formats breaks notifications (reads and sends unaffected) | Read-only access, strict parsing, failure reported in `/messaging-status`; step 2 replaces polling with a documented event route |
+| Two Gmail sign-ins (MCP for tools, own for notifications) | Confusing setup | D8 open point |
 | Single account per WhatsApp/Telegram bridge | No multi-account | Upstream change (data-dir per instance) if ever needed |
-| Package name `pi-messaging-bridge` (double "g") | Permanent npm name typo | Open decision D1 |
 | Prompt injection through message content | Model misled | Envelope, read-only default, allowlists, human review; never claimed complete |
 
 ## 13. Testing strategy
@@ -362,7 +359,8 @@ AGENTS.md was copied faithfully from pi-tg; these rules conflicted with the requ
 | D1 | Package name | **Decided:** `pi-messaging-bridge` (folder renamed from `pi-messagging-bridge`) |
 | D2 | C1: Slack/Gmail approval model | **Decided:** (a) in-process review in the TUI |
 | D3 | Facade exposure | **Decided:** `codemode` |
-| D4 | New-message notifications | **Decided:** opt-in, in-session, notify-only; push for WhatsApp/Telegram/Slack, Gmail polling every few minutes |
+| D4 | New-message notifications | **Decided:** step 1 polls the local WhatsApp/Telegram bridges every 30 s and Gmail every 5 min, Slack by push; step 2 adds push to the bridges |
 | D5 | Client secret storage | **Decided:** environment variable on every OS |
 | D6 | Gmail: Personal-mode client for `@gmail.com`, Internal client for Workspace; accept that the MCP server's scopes include modify/compose | **Decided:** yes; SDK read-only fallback only if asked |
 | D7 | Slack: user token via internal app; who creates the app in each workspace (you or the workspace admin) | **Decided:** user token, internal app per workspace |
+| D8 | Gmail notifications need direct API access (background code cannot use Pi's MCP connection): own OAuth sign-in, `gmail.metadata` scope, plain `fetch`, refresh token in a 0600 file | **Decided:** direct API accepted. Open: keep the MCP server for the tools (two Gmail sign-ins when notifications are on) or move Gmail entirely to REST (one sign-in, read-only scope, attachment download) |
