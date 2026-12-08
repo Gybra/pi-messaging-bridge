@@ -250,7 +250,7 @@ test("status names the account's bridge state and pairing", posix, async () => {
   const bridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-wa-bridge-")));
   bridge.setStatus("work", { running: true, state: "online", linked: true, autostart: true, approver_id: "c".repeat(64) });
   const env = setup({ version: 1, accounts: [account("work")], bridges: { whatsapp: bridge.path } });
-  assert.equal(await env.accounts.status("work"), "bridge online · linked · autostart on · paired with another Pi session");
+  assert.equal(await env.accounts.status("work"), "bridge online · linked · autostart on · paired with another Pi session (Pi asks before the next message)");
   assert.equal(await setup({ version: 1, accounts: [] }).accounts.status("work"), "not set up");
 });
 

@@ -227,23 +227,10 @@ export function createWhatsAppAccounts(pi: ExtensionAPI, deps: WhatsAppDeps): Br
       if (!path) return "not set up";
       try {
         const s = await bridgeStatus(path, account);
-        const pairing = signer && s.approver_id === signer.approverID ? "this session can approve messages" : s.approver_id ? "paired with another Pi session" : "not paired (Pi asks before the first message)";
+        const pairing = signer && s.approver_id === signer.approverID ? "this session can approve messages" : s.approver_id ? "paired with another Pi session (Pi asks before the next message)" : "not paired (Pi asks before the first message)";
         return `bridge ${s.running ? s.state : "not running"} · ${s.linked ? "linked" : "not linked"} · autostart ${s.autostart ? "on" : "off"} · ${pairing}`;
       } catch (error) {
         return `bridge status unavailable: ${(error as Error).message}`;
-      }
-    },
-
-    async pair(ctx, account) {
-      if (!interactive(ctx)) return ctx.ui.notify("Pairing needs Pi's interactive terminal.", "error");
-      const path = bridgePath();
-      if (!path) return ctx.ui.notify("Connect WhatsApp first.", "error");
-      try {
-        await client(path, account); // so quitting Pi revokes this pairing
-        const paired = await ensurePaired(account)(ctx);
-        ctx.ui.notify(paired ? `This Pi session can now approve messages of the WhatsApp account "${account}".` : "Not paired.", paired ? "info" : "warning");
-      } catch (error) {
-        ctx.ui.notify(`Pairing failed: ${(error as Error).message}`, "error");
       }
     },
 

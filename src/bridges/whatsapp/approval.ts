@@ -72,7 +72,7 @@ function bridgeFailure(error: unknown): string {
   const code = error instanceof BridgeError ? error.code : "";
   switch (code) {
     case "not_paired":
-      return `This Pi session is not paired with the WhatsApp bridge, so it cannot approve messages; the user is asked to allow it before the first message, or can allow it from /messaging. ${NOT_SENT}`;
+      return `This Pi session is not paired with the WhatsApp bridge, so it cannot approve messages; the user is asked to allow it before the first message. ${NOT_SENT}`;
     case "unreachable":
     case "offline":
     case "timeout":

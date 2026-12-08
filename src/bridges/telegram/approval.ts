@@ -76,7 +76,7 @@ function bridgeFailure(error: unknown): string {
   if (error instanceof BridgeError && error.detail) return `${error.detail} ${NOT_SENT}`;
   switch (code) {
     case "not_paired":
-      return `This Pi session is not paired with the Telegram bridge, so it cannot approve messages; the user is asked to allow it before the first message, or can allow it from /messaging. ${NOT_SENT}`;
+      return `This Pi session is not paired with the Telegram bridge, so it cannot approve messages; the user is asked to allow it before the first message. ${NOT_SENT}`;
     case "unreachable":
     case "offline":
     case "timeout":

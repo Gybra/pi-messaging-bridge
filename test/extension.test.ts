@@ -45,7 +45,6 @@ function fakeBridges() {
     connect: async () => {},
     disconnect: async () => {},
     status: async () => "ok",
-    pair: async () => {},
     shutdown: async (reason) => void log.push(`shutdown ${reason}`),
     guard: (event) => (JSON.stringify(event.input).includes("whatsapp-mcp/approver") ? "Blocked by the WhatsApp guard" : undefined),
   };

@@ -51,7 +51,6 @@ function env(config: Config, managedElsewhere = new Map<string, string>()) {
       current = { ...current, accounts: current.accounts.filter((a) => a.account !== account) };
     },
     status: async (account) => `status of ${account}`,
-    pair: async (_ctx, account) => void calls.push(`pair ${account}`),
     shutdown: async () => {},
     guard: () => undefined,
   };
@@ -95,11 +94,12 @@ test("refuses invalid or duplicate account names before touching the bridge", as
   assert.deepEqual(e.calls, []);
 });
 
-test("an account offers pairing and disconnect", async () => {
+test("an account can be disconnected; pairing is left to the first message", async () => {
   const e = env({ version: 1, accounts: [{ provider: "whatsapp", account: "work", label: "Work", permissions: ["read"] }] });
-  const u = ui(["WhatsApp", "work (Work)", "Allow this Pi session", "Disconnect", undefined, undefined]);
+  const u = ui(["WhatsApp", "work (Work)", "Disconnect", undefined, undefined]);
   await messagingMenu(u.ctx, e.deps);
-  assert.deepEqual(e.calls, ["pair work", "disconnect work"]);
+  assert.ok(!u.shown[2].some((o) => /pair|approve/i.test(o)));
+  assert.deepEqual(e.calls, ["disconnect work"]);
   assert.deepEqual(e.config().accounts, []);
 });
 

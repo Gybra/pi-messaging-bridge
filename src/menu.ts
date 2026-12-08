@@ -114,7 +114,6 @@ async function accountMenu(ctx: MenuContext, bridge: BridgeAccounts, account: Ac
   const title = `${TITLES[bridge.provider]} account "${accountName(account)}"`;
   const actions = {
     permissions: "Permissions: what the model may do",
-    pair: "Allow this Pi session to approve its messages",
     reconnect: "Check the setup and repeat missing steps (link, login, autostart)",
     disconnect: "Disconnect…",
   };
@@ -125,7 +124,6 @@ async function accountMenu(ctx: MenuContext, bridge: BridgeAccounts, account: Ac
     const choice = await ctx.ui.select(withNotice(ctx, `${title}\n${status}\n${allowed}`), [...Object.values(actions), BACK]);
     if (choice === undefined || choice === BACK) return;
     if (choice === actions.permissions) await editPermissions(ctx, account, deps);
-    else if (choice === actions.pair) await bridge.pair(ctx, account.account);
     else if (choice === actions.reconnect) await bridge.connect(ctx, account.account);
     else if (choice === actions.disconnect) {
       await bridge.disconnect(ctx, account.account);

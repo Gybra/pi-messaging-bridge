@@ -18,8 +18,6 @@ export type BridgeAccounts = {
   disconnect(ctx: ExtensionContext, account: string): Promise<void>;
   /** One line about an account's bridge, login and pairing. */
   status(account: string): Promise<string>;
-  /** Lets this Pi session approve the account's messages. */
-  pair(ctx: ExtensionContext, account: string): Promise<void>;
   /** Cancels pending approvals; on quit or reload also revokes this session's pairing. */
   shutdown(reason: string): Promise<void>;
   /** Why a file or shell tool call is blocked, if it reaches the bridges' private files. */

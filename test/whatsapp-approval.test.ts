@@ -193,7 +193,7 @@ test("an approval that expires during review is not signed", async () => {
 
 test("explains bridge failures without retrying", async () => {
   for (const [code, pattern] of [
-    ["not_paired", /\/messaging/],
+    ["not_paired", /asked to allow it before the first message\. Nothing was sent/],
     ["unreachable", /not reachable/],
     ["invalid_request", /rejected/],
     ["media_not_found", /outbox/],

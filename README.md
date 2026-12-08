@@ -32,7 +32,9 @@ What each provider supports today:
 
 Run `/messaging`, choose a provider, then **Connect an account**. Pi installs the bridge (a checksum-verified download, or an executable you already have), links WhatsApp with a QR code or logs in to Telegram, and asks whether the bridge should start at login. The first account of a provider is called `default` and only asks for an optional label (for example "Personal"): it uses the bridge's own data, so a bridge pi-whatsapp or pi-tg already linked is reused as is. Each further account asks for a short name, for example `work`, which the model uses to choose the account; it runs its own bridge instance (`whatsapp-mcp --instance work`) with its own data, port and autostart, and needs bridge releases with `--instance`.
 
-Opening an account shows its status and what the model may do. From there you edit its permissions, let this Pi session approve its messages, check the setup and repeat any missing step (link, login, autostart), or disconnect it. Disconnecting stops that account's bridge and removes its autostart; you choose whether its local data is kept or deleted (and, for Telegram, whether the session is logged out). Other accounts are not affected.
+Before the first message of each Pi session, Pi asks once whether this session may approve that account's messages (it pairs a key that lives only in Pi's memory with the bridge); you still review every message.
+
+Opening an account shows its status and what the model may do. From there you edit its permissions, check the setup and repeat any missing step (link, login, autostart), or disconnect it. Disconnecting stops that account's bridge and removes its autostart; you choose whether its local data is kept or deleted (and, for Telegram, whether the session is logged out). Other accounts are not affected.
 
 ### If you use pi-whatsapp or pi-tg
 
