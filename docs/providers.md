@@ -15,7 +15,7 @@ Legend: ✅ supported and reliable today · 🟡 technically possible, not suppo
 | Session persistence | Bridge SQLite (0600) | Bridge SQLite (0600) | Pi `mcp-auth.json` (0600), auto-refresh | Pi `mcp-auth.json` (0600), auto-refresh |
 | Multi-account | ❌ one account per bridge install | ❌ one account per bridge install | ✅ one MCP server per workspace | ✅ one MCP server per mailbox |
 | History | ✅ local store, from link time + WhatsApp history sync | ✅ full server history | ✅ channels, DMs, threads the user can see | ✅ full mailbox |
-| New-message notifications | Step 1: poll the bridge's local API every 30 s; step 2: bridge push | Step 1: poll the local cache every 30 s; step 2: bridge push | Socket Mode push (app-level token) | Poll `history.list` every 5 min (own sign-in, metadata scope) |
+| New-message notifications | Push from the bridge (events protocol v1) | Push from the bridge (events protocol v1) | Socket Mode push (app-level token) | Poll `history.list` every 5 min (own sign-in, metadata scope) |
 | Search | ✅ substring over local store | ✅ server-side, per chat or global | ✅ `search:read.*` (user token only) | ✅ Gmail query syntax (`search_threads`) |
 | Unread | ❌ not tracked | ✅ `unread_count` per chat | ❌ not in MCP server | ✅ `is:unread` / `UNREAD` label |
 | Mark as read | ❌ | 🟡 implicit when reading latest messages (Telegram ToS) | ❌ not in MCP server (`conversations.mark` exists in Web API) | ✅ remove `UNREAD` via `update_message_labels` |

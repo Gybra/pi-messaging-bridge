@@ -43,7 +43,7 @@ Named after the bridges' `docs/threat-model.md` convention. Vulnerability report
 | T12 | Secrets in logs, errors, notifications, tests | No message content or tokens in logs; errors use fixed codes; fictional fixtures only | – |
 | T13 | Excessive scopes | Slack: omit `chat:write`/`files:write` for read-only accounts. Gmail MCP requires modify/compose; read-only enforced by policy | Gmail grant broader than policy |
 | T14 | Hang or runaway calls | Per-server MCP `timeout`; abort on `ctx.signal`; one pending review at a time | – |
-| T15 | A notification carries an injection or floods the session | Notifications are opt-in, notify-only, labelled untrusted, deduplicated, limited to `readFrom` conversations, with a short preview; they never start a turn or a tool call; polling has fixed minimum intervals; the bridge polls use read-only routes | A user acting on a malicious notification |
+| T15 | A notification carries an injection or floods the session | Notifications are opt-in, notify-only, labelled untrusted, deduplicated, limited to `readFrom` conversations, with a short preview; they never start a turn or a tool call; Gmail polling has a minimum interval; bridge events carry identifiers only and the bridges cap open streams | A user acting on a malicious notification |
 
 ## Rules carried over from the bridges
 
