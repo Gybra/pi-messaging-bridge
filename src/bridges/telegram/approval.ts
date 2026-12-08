@@ -117,13 +117,21 @@ export function createApprovalController(
   let active: AbortController | undefined;
 
   // The bridge only drafts for a paired session: pair once, with the user's consent, then retry.
+  // A draft for another approver means the bridge still trusts another Pi session's key
+  // (another window, or one that quit without revoking): this session is not paired either.
   async function prepare(input: SendInput, signal: AbortSignal, ctx: ExtensionContext): Promise<unknown> {
+    let refusal: unknown = new BridgeError("not_paired");
     try {
-      return await client.prepare(input, signal);
+      const wire = await client.prepare(input, signal);
+      const { approver_id, draft_id } = (wire ?? {}) as { approver_id?: unknown; draft_id?: unknown };
+      if (typeof approver_id !== "string" || approver_id === signer.approverID) return wire;
+      await cancelDraft(typeof draft_id === "string" ? draft_id : undefined);
     } catch (error) {
-      if (!(error instanceof BridgeError && error.code === "not_paired") || !ensurePaired || !(await ensurePaired(ctx))) throw error;
-      return client.prepare(input, signal);
+      if (!(error instanceof BridgeError && error.code === "not_paired")) throw error;
+      refusal = error;
     }
+    if (!ensurePaired || !(await ensurePaired(ctx))) throw refusal;
+    return client.prepare(input, signal);
   }
 
   async function cancelDraft(draftID: string | undefined): Promise<void> {
