@@ -3,6 +3,7 @@
 
 import type { Conversation, Message, Page } from "../../types/messaging.ts";
 import type { Provider } from "../../types/provider.ts";
+import { serverName } from "../../bridges/instance.ts";
 import { bridgeSend, bridgeToolClasses, num, preview, record, records, str, unsupported } from "../bridge.ts";
 
 const KINDS: Record<string, Conversation["kind"]> = { saved_messages: "self", user: "direct", bot: "direct", group: "group", supergroup: "group", channel: "channel" };
@@ -56,8 +57,7 @@ function compact(value: Record<string, unknown>): Record<string, unknown> | unde
 
 export const telegram: Provider = {
   id: "telegram",
-  defaultAccount: "default",
-  server: () => "telegram",
+  server: (account) => serverName("telegram", account),
   approval: "bridge",
   toolClasses: bridgeToolClasses("chat_id"),
 

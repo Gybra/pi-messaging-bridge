@@ -39,8 +39,6 @@ export type Call = (tool: string, args: Record<string, unknown>) => Promise<unkn
  */
 export type Provider = {
   id: ProviderId;
-  /** The account that exists without configuration (the single account of a bridge), if any. */
-  defaultAccount?: string;
   /** MCP server name of an account. */
   server(account: string): string;
   /** Who approves sends: the bridge with signed approvals, or this package's review screen. */

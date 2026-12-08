@@ -3,6 +3,7 @@
 
 import type { Conversation, Message } from "../../types/messaging.ts";
 import type { Provider } from "../../types/provider.ts";
+import { serverName } from "../../bridges/instance.ts";
 import { bridgeSend, bridgeToolClasses, num, pageNumber, preview, record, records, str, unsupported } from "../bridge.ts";
 
 function toMessage(m: Record<string, unknown>): Message {
@@ -38,8 +39,7 @@ function nextPage(count: number, limit: number, page: number): string | undefine
 
 export const whatsapp: Provider = {
   id: "whatsapp",
-  defaultAccount: "default",
-  server: () => "whatsapp",
+  server: (account) => serverName("whatsapp", account),
   approval: "bridge",
   toolClasses: bridgeToolClasses("chat_jid"),
 

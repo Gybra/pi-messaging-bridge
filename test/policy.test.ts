@@ -11,7 +11,7 @@ test("reads are allowed by default, unknown tools never", () => {
 });
 
 test("sends need the permission and an allowlisted recipient", () => {
-  assert.match(policyBlock(wa("send_message"), { recipient: "123" }, false)!, /Sending is not enabled.*\/messaging-permissions/);
+  assert.match(policyBlock(wa("send_message"), { recipient: "123" }, false)!, /Sending is not enabled.*\/messaging\./);
   const allowed = settings({ permissions: ["read", "send"], sendTo: ["123"] });
   assert.match(policyBlock(wa("send_message", allowed), { recipient: "999" }, false)!, /"999" is not in the send allowlist/);
   assert.match(policyBlock(wa("send_message", allowed), {}, false)!, /no recipient/);

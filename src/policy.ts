@@ -15,14 +15,14 @@ export function policyBlock(target: ResolvedAccount & { tool: string }, args: Re
   if (!toolClass) return `${tool} is not supported by pi-messaging-bridge for ${provider.id}, so it is blocked.`;
   const { operation, conversationArg, recipientArgs = [] } = toolClass;
   if (!settings.permissions.includes(operation)) {
-    return `${PERMISSION_NAMES[operation]} is not enabled for the ${where}. Only the user can enable it, with /messaging-permissions.`;
+    return `${PERMISSION_NAMES[operation]} is not enabled for the ${where}. Only the user can enable it, with /messaging.`;
   }
   if (operation === "send" || operation === "draft") {
     const recipients = [conversationArg, ...recipientArgs].flatMap((name) => (name ? valuesOf(args[name]) : []));
     if (recipients.length === 0) return `This ${operation} has no recipient pi-messaging-bridge can check, so it is blocked.`;
     const outside = recipients.find((r) => !settings.sendTo.includes(r));
     if (outside !== undefined) {
-      return `"${outside}" is not in the send allowlist of the ${where}. Only the user can add it, with /messaging-permissions.`;
+      return `"${outside}" is not in the send allowlist of the ${where}. Only the user can add it, with /messaging.`;
     }
     if (operation === "send" && provider.approval === "review") return `Sending on ${provider.id} needs the review screen, which is not available yet.`;
     return undefined;

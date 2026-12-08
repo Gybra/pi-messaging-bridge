@@ -3,7 +3,7 @@ import { mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { accountSettings, configPath, EMPTY_CONFIG, loadConfig, READ_ONLY, saveConfig, withAccount } from "../src/config.ts";
+import { accountSettings, configPath, EMPTY_CONFIG, isAccountName, loadConfig, READ_ONLY, saveConfig, withAccount, withBridge, withoutAccount } from "../src/config.ts";
 import type { Config } from "../src/types/config.ts";
 
 const dir = () => mkdtempSync(join(tmpdir(), "pmb-config-"));
@@ -35,6 +35,11 @@ test("rejects anything unexpected", async () => {
     { version: 1, accounts: [{ ...account, token: "x" }] },
     { version: 1, accounts: [{ ...account, sendTo: [""] }] },
     { version: 1, accounts: [account, account] },
+    { version: 1, accounts: [{ ...account, account: "a--b" }] },
+    { version: 1, accounts: [{ ...account, account: "work-" }] },
+    { version: 1, accounts: [], bridges: { whatsapp: "relative/whatsapp-mcp" } },
+    { version: 1, accounts: [], bridges: { signal: "/opt/signal" } },
+    { version: 1, accounts: [], bridges: [] },
   ];
   for (const value of bad) {
     const path = join(dir(), "pi-messaging-bridge.json");
@@ -42,6 +47,21 @@ test("rejects anything unexpected", async () => {
     await assert.rejects(loadConfig(path), /not a valid pi-messaging-bridge config/, JSON.stringify(value));
   }
   await assert.rejects(saveConfig(join(dir(), "x.json"), { version: 1, accounts: [{ ...account, permissions: ["delete" as never] }] }), /invalid config/);
+});
+
+test("account names follow the bridges' instance names", () => {
+  for (const name of ["default", "work", "acme-2", "a-b-c", "x".repeat(32)]) assert.ok(isAccountName(name), name);
+  for (const name of ["", "Work", "a--b", "-a", "a-", "a_b", "../x", "x".repeat(33)]) assert.ok(!isAccountName(name), name);
+});
+
+test("bridge paths are saved with the accounts and removed cleanly", { skip: process.platform === "win32" }, async () => {
+  const path = configPath(dir());
+  const withPath = withBridge(valid, "whatsapp", "/opt/whatsapp mcp/whatsapp-mcp");
+  await saveConfig(path, withPath);
+  assert.deepEqual((await loadConfig(path)).bridges, { whatsapp: "/opt/whatsapp mcp/whatsapp-mcp" });
+  assert.deepEqual(withBridge(withPath, "whatsapp", undefined), valid, "no empty bridges object is left behind");
+  assert.deepEqual(withoutAccount(withPath, "whatsapp", "default").accounts, []);
+  assert.deepEqual(withoutAccount(withPath, "whatsapp", "default").bridges, withPath.bridges);
 });
 
 test("withAccount replaces only the matching entry", () => {

@@ -25,7 +25,7 @@ function fileDraft(name: string, mime: string, content: Uint8Array, message = ""
 }
 
 /** Runs reviewDraft with a fake Pi UI and returns the live review component. */
-function startReview(draft: ReviewedDraft, options: { mode?: string; preview?: Uint8Array; rows?: number; signal?: AbortSignal } = {}) {
+function startReview(draft: ReviewedDraft, options: { mode?: string; preview?: Uint8Array; rows?: number; signal?: AbortSignal; from?: string } = {}) {
   let view: (DraftReview & { dispose?(): void }) | undefined;
   let customCalls = 0;
   let customOptions: unknown;
@@ -44,7 +44,7 @@ function startReview(draft: ReviewedDraft, options: { mode?: string; preview?: U
         }),
     },
   };
-  const result = reviewDraft(ctx as never, draft, options.signal ?? new AbortController().signal, options.preview);
+  const result = reviewDraft(ctx as never, draft, options.signal ?? new AbortController().signal, options.preview, options.from);
   return { result, view: () => view!, opened, customCalls: () => customCalls, customOptions: () => customOptions };
 }
 
@@ -75,6 +75,14 @@ test("shows the recipient, the kind and every line of a 32 KiB message", async (
   assert.ok(screen.includes("12025550123@s.whatsapp.net"));
   assert.ok(screen.includes("END-OF-MESSAGE"), "the tail of the message must be reachable");
   for (const word of ["w3999", message.split(" ")[1]]) assert.ok(screen.includes(word), word);
+});
+
+test("shows the sending account right below the recipient, escaped", () => {
+  const { view } = startReview(draftWith({}), { from: 'WhatsApp account "work"\u202E' });
+  const screen = view().render(60);
+  assert.match(screen[2], /^From: WhatsApp account "work"⟨U\+202E⟩/);
+  assert.ok(screen.join("\n").includes("hidden or control characters"));
+  assert.ok(!startReview(draftWith({})).view().render(60).join("\n").includes("From:"), "a single account shows no From line");
 });
 
 test("cancel is the default and approval needs a deliberate choice", async () => {

@@ -30,7 +30,9 @@ function fakePi(mcpTools: string[]) {
 
 function start(mcpTools = ["mcp__whatsapp__list_chats", "mcp__whatsapp__list_messages", "mcp__whatsapp__send_message"], config?: unknown) {
   const agentDir = mkdtempSync(join(tmpdir(), "pmb-ext-"));
-  if (config !== undefined) writeFileSync(configPath(agentDir), typeof config === "string" ? config : JSON.stringify(config));
+  // A connected WhatsApp account, read-only, unless the test brings its own config.
+  const settings = config ?? { version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read"], sendTo: [] }] };
+  writeFileSync(configPath(agentDir), typeof settings === "string" ? settings : JSON.stringify(settings));
   const fake = fakePi(mcpTools);
   setup(fake.pi as never, { agentDir, providers: [fakeProvider] });
   fake.loaded();

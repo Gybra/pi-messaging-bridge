@@ -61,6 +61,8 @@ export type BridgeStatus = {
   linked: boolean;
   approver_id: string;
   autostart: boolean;
+  /** The account's API port; absent from bridges older than --instance (then 8080). */
+  api_port?: number;
   data_dir: string;
   log_file: string;
 };

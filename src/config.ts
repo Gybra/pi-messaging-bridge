@@ -1,13 +1,15 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import type { AccountConfig, AccountSettings, Config } from "./types/config.ts";
+import { dirname, isAbsolute, join } from "node:path";
+import type { AccountConfig, AccountSettings, BridgePaths, Config } from "./types/config.ts";
 import type { Operation, ProviderId } from "./types/provider.ts";
 
 export const PROVIDER_IDS = ["whatsapp", "telegram", "slack", "gmail"] as const;
 export const OPERATIONS = ["read", "send", "draft", "mark_read", "labels"] as const;
 
-const ACCOUNT_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
+// The bridges' instance-name rule: an account name is also a whatsapp-mcp/tg-mcp instance.
+const ACCOUNT_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const BRIDGE_PROVIDERS = ["whatsapp", "telegram"];
 const REQUIRED_KEYS = ["account", "permissions", "provider", "sendTo"];
 const OPTIONAL_KEYS = ["label", "readFrom"];
 const MAX_LIST = 500;
@@ -58,12 +60,37 @@ export function accountSettings(config: Config, provider: ProviderId, account: s
 /** Returns a copy of the config with one account's entry replaced or added. */
 export function withAccount(config: Config, entry: AccountConfig): Config {
   const others = config.accounts.filter((a) => !(a.provider === entry.provider && a.account === entry.account));
-  return { version: 1, accounts: [...others, entry] };
+  return { ...config, accounts: [...others, entry] };
+}
+
+/** Returns a copy of the config without one account. */
+export function withoutAccount(config: Config, provider: ProviderId, account: string): Config {
+  return { ...config, accounts: config.accounts.filter((a) => !(a.provider === provider && a.account === account)) };
+}
+
+/** Returns a copy of the config with a bridge path set, or removed when path is undefined. */
+export function withBridge(config: Config, provider: keyof BridgePaths, path: string | undefined): Config {
+  const bridges = { ...config.bridges, [provider]: path };
+  if (path === undefined) delete bridges[provider];
+  const { bridges: _old, ...rest } = config;
+  return Object.keys(bridges).length ? { ...rest, bridges } : rest;
+}
+
+/** Whether name can be an account name (and so a bridge instance name). */
+export function isAccountName(name: string): boolean {
+  return name.length <= 32 && ACCOUNT_NAME.test(name);
 }
 
 function configProblem(value: unknown): string | undefined {
-  if (!isObject(value) || Object.keys(value).sort().join() !== "accounts,version" || value.version !== 1 || !Array.isArray(value.accounts)) {
-    return "expected { version: 1, accounts: [...] }";
+  const keys = isObject(value) ? Object.keys(value).sort().join() : "";
+  if (!isObject(value) || (keys !== "accounts,version" && keys !== "accounts,bridges,version") || value.version !== 1 || !Array.isArray(value.accounts)) {
+    return "expected { version: 1, accounts: [...], bridges?: {...} }";
+  }
+  if (value.bridges !== undefined) {
+    const bridges = value.bridges;
+    if (!isObject(bridges) || !Object.entries(bridges).every(([k, v]) => BRIDGE_PROVIDERS.includes(k) && typeof v === "string" && v.length <= 4096 && isAbsolute(v))) {
+      return "bridges must map whatsapp and telegram to absolute paths";
+    }
   }
   const seen = new Set<string>();
   for (const [i, account] of value.accounts.entries()) {
@@ -83,7 +110,7 @@ function accountProblem(value: unknown): string | undefined {
     return `fields must be ${REQUIRED_KEYS.join(", ")} and optionally ${OPTIONAL_KEYS.join(", ")}`;
   }
   if (!PROVIDER_IDS.includes(value.provider as ProviderId)) return "unknown provider";
-  if (typeof value.account !== "string" || !ACCOUNT_NAME.test(value.account)) return "account must be 1-32 lowercase letters, digits or -";
+  if (typeof value.account !== "string" || !isAccountName(value.account)) return "account must be 1-32 lowercase letters and digits, optionally separated by single hyphens";
   if (value.label !== undefined && (typeof value.label !== "string" || value.label.length > 100)) return "label must be a short string";
   const permissions = value.permissions;
   if (!Array.isArray(permissions) || new Set(permissions).size !== permissions.length || !permissions.every((p) => OPERATIONS.includes(p as Operation))) {

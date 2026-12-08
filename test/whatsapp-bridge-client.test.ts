@@ -25,7 +25,7 @@ async function fakeBridge(handler: (req: IncomingMessage, res: ServerResponse, s
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const port = (server.address() as AddressInfo).port;
-  return { client: createBridgeClient(TOKEN, { port }), requests, close: () => server.close() };
+  return { client: createBridgeClient(TOKEN, { port }), port, requests, close: () => server.close() };
 }
 
 function json(res: ServerResponse, status: number, body: unknown) {
@@ -33,14 +33,14 @@ function json(res: ServerResponse, status: number, body: unknown) {
   res.end(JSON.stringify(body));
 }
 
-test("authenticates to the fixed loopback address and posts the exact input", async () => {
+test("authenticates to the account's loopback address and posts the exact input", async () => {
   const bridge = await fakeBridge((_req, res) => json(res, 201, { draft_id: "x" }));
   try {
     assert.deepEqual(await bridge.client.prepare(INPUT, AbortSignal.timeout(5000)), { draft_id: "x" });
     const [seen] = bridge.requests;
     assert.equal(seen.method, "POST");
     assert.equal(seen.url, "/api/drafts");
-    assert.equal(seen.headers.host, "127.0.0.1:8080", "the bridge only accepts its own Host header");
+    assert.equal(seen.headers.host, `127.0.0.1:${bridge.port}`, "the bridge only accepts its own address as Host");
     assert.equal(seen.headers.authorization, `Bearer ${Buffer.from(TOKEN).toString("hex")}`);
     assert.equal(seen.headers["content-type"], "application/json");
     assert.deepEqual(JSON.parse(seen.body), INPUT);

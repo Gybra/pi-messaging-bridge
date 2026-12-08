@@ -34,10 +34,12 @@ export function createProof(draft: ReviewedDraft, signer: SessionSigner, nowSeco
   return { draft_id: draft.payload.draft_id, signature_b64: signer.sign(draft.challengeBytes) };
 }
 
+// Raw tool names: every account's server has them under its own prefix
+// (mcp__whatsapp__, mcp__whatsapp_work__). The caller strips the prefix.
 const OUTGOING_TOOLS = {
-  mcp__whatsapp__send_message: "text",
-  mcp__whatsapp__send_file: "file",
-  mcp__whatsapp__send_audio_message: "voice",
+  send_message: "text",
+  send_file: "file",
+  send_audio_message: "voice",
 } as const;
 
 export function isOutgoingWhatsAppCall(event: { toolName: string }): boolean {
@@ -70,7 +72,7 @@ function bridgeFailure(error: unknown): string {
   const code = error instanceof BridgeError ? error.code : "";
   switch (code) {
     case "not_paired":
-      return `This Pi session is not paired with the WhatsApp bridge, so it cannot approve messages; the user can run /whatsapp-pair. ${NOT_SENT}`;
+      return `This Pi session is not paired with the WhatsApp bridge, so it cannot approve messages; the user is asked to allow it before the first message, or can allow it from /messaging. ${NOT_SENT}`;
     case "unreachable":
     case "offline":
     case "timeout":

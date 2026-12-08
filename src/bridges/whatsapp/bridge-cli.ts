@@ -1,6 +1,7 @@
 // Copied from pi-whatsapp (541a222), src/bridge-cli.ts; keep in sync (CONTRIBUTING.md).
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
+import { instanceArgs } from "../instance.ts";
 import { BRIDGE_STATES } from "./bridge-client.ts";
 import type { BridgeOutcome, BridgeState, BridgeStatus, LinkEvent, LinkProcess } from "../../types/whatsapp.ts";
 
@@ -49,18 +50,20 @@ function parseStatus(text: string): BridgeStatus {
     typeof s.version === "string" && typeof s.running === "boolean" && BRIDGE_STATES.includes(s.state as BridgeState) &&
     typeof s.connected === "boolean" && typeof s.linked === "boolean" && typeof s.autostart === "boolean" &&
     typeof s.approver_id === "string" && /^([0-9a-f]{64})?$/.test(s.approver_id) &&
-    typeof s.data_dir === "string" && typeof s.log_file === "string";
+    typeof s.data_dir === "string" && typeof s.log_file === "string" &&
+    (s.api_port === undefined || (Number.isInteger(s.api_port) && (s.api_port as number) >= 0 && (s.api_port as number) <= 65535));
   if (!valid) throw new BridgeCommandError("whatsapp-mcp returned an unexpected status");
   return s as BridgeStatus;
 }
 
-export async function bridgeStatus(bridgePath: string): Promise<BridgeStatus> {
-  return parseStatus(await runBridgeCommand(bridgePath, ["status", "--json"], { timeoutMs: 15_000 }));
+/** The status of one account's bridge; `api_port` is missing from bridges older than --instance. */
+export async function bridgeStatus(bridgePath: string, account: string): Promise<BridgeStatus> {
+  return parseStatus(await runBridgeCommand(bridgePath, [...instanceArgs(account), "status", "--json"], { timeoutMs: 15_000 }));
 }
 
 /** Trusts this Pi session's public key to approve messages. Returns the bridge's fingerprint of it. */
-export async function pairPi(bridgePath: string, publicKeyB64: string): Promise<string> {
-  const out = await runBridgeCommand(bridgePath, ["pair-pi"], { input: publicKeyB64 + "\n" });
+export async function pairPi(bridgePath: string, account: string, publicKeyB64: string): Promise<string> {
+  const out = await runBridgeCommand(bridgePath, [...instanceArgs(account), "pair-pi"], { input: publicKeyB64 + "\n" });
   try {
     const id = (JSON.parse(out) as { approver_id?: unknown }).approver_id;
     if (typeof id === "string" && /^[0-9a-f]{64}$/.test(id)) return id;
@@ -89,8 +92,8 @@ function parseLinkEvent(line: string): LinkEvent | undefined {
 }
 
 /** Runs `whatsapp-mcp link --json`, passing each valid event to onEvent. */
-export function startLink(bridgePath: string, onEvent: (event: LinkEvent) => void): LinkProcess {
-  const child = spawn(bridgePath, ["link", "--json"], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+export function startLink(bridgePath: string, account: string, onEvent: (event: LinkEvent) => void): LinkProcess {
+  const child = spawn(bridgePath, [...instanceArgs(account), "link", "--json"], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-4000)));
   createInterface({ input: child.stdout }).on("line", (line) => {

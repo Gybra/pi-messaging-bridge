@@ -2,8 +2,8 @@
 import { Agent, request } from "node:http";
 import type { BridgeClient, BridgeState, RuntimeStatus } from "../../types/whatsapp.ts";
 
-// The bridge listens on this fixed loopback address and rejects any other Host header.
-const API_HOST = "127.0.0.1:8080";
+// The bridge listens on a loopback port (8080 for the default account, its own port for
+// an instance) and rejects any Host header other than that address.
 const JSON_LIMIT = 4 * 1024 * 1024;
 const PREVIEW_LIMIT = 16 * 1024 * 1024;
 const TIMEOUT_MS = 180_000;
@@ -24,18 +24,19 @@ export class BridgeError extends Error {
 /**
  * Talks to the bridge's loopback API. Requests are never retried or redirected,
  * and never go through a proxy: a dedicated agent ignores proxy settings.
- * `port` exists only so tests can reach a fake bridge.
+ * `port` is the account's port from `whatsapp-mcp status --json`; 8080 for the default account.
  */
 export function createBridgeClient(token: Uint8Array, options: { port?: number } = {}): BridgeClient {
   if (token.length !== 32) throw new Error("the bridge API token must be 32 bytes");
   const authorization = `Bearer ${Buffer.from(token).toString("hex")}`;
   const port = options.port ?? 8080;
+  const host = `127.0.0.1:${port}`;
   const agent = new Agent({ keepAlive: false });
 
   function call(method: string, path: string, body: unknown, signal: AbortSignal | undefined, limit: number): Promise<Buffer> {
     return new Promise((resolve, reject) => {
       const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
-      const headers: Record<string, string | number> = { Host: API_HOST, Authorization: authorization };
+      const headers: Record<string, string | number> = { Host: host, Authorization: authorization };
       if (payload) Object.assign(headers, { "Content-Type": "application/json", "Content-Length": payload.length });
       const req = request({ host: "127.0.0.1", port, method, path, headers, agent, signal, timeout: TIMEOUT_MS }, (res) => {
         const chunks: Buffer[] = [];

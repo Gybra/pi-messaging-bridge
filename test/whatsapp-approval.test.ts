@@ -53,7 +53,7 @@ function setup(options: { review?: Review; client?: Partial<BridgeClient>; now?:
 
 const tuiCtx = (signal?: AbortSignal) => ({ mode: "tui", hasUI: true, signal }) as never;
 
-function sendEvent(input: Record<string, unknown>, toolName = "mcp__whatsapp__send_message", parentToolCallId?: string) {
+function sendEvent(input: Record<string, unknown>, toolName = "send_message", parentToolCallId?: string) {
   return { type: "tool_call", toolCallId: "call-1", parentToolCallId, toolName, input } as never as { input: Record<string, unknown>; toolName: string };
 }
 
@@ -63,18 +63,18 @@ function verifyProof(signer: SessionSigner, draft: ReviewedDraft, signatureB64: 
 }
 
 test("maps exactly the three outgoing tools to send inputs", () => {
-  assert.equal(isOutgoingWhatsAppCall({ toolName: "mcp__whatsapp__list_chats" }), false);
-  assert.deepEqual(toSendInput("mcp__whatsapp__send_message", { recipient: "1", message: "hi" }), { kind: "text", recipient: "1", message: "hi", media_id: "" });
-  assert.deepEqual(toSendInput("mcp__whatsapp__send_file", { recipient: "1", media_id: "a.pdf" }), { kind: "file", recipient: "1", message: "", media_id: "a.pdf" });
-  assert.deepEqual(toSendInput("mcp__whatsapp__send_audio_message", { recipient: "1", media_id: "v.ogg", approval: {} }), { kind: "voice", recipient: "1", message: "", media_id: "v.ogg" });
+  assert.equal(isOutgoingWhatsAppCall({ toolName: "list_chats" }), false);
+  assert.deepEqual(toSendInput("send_message", { recipient: "1", message: "hi" }), { kind: "text", recipient: "1", message: "hi", media_id: "" });
+  assert.deepEqual(toSendInput("send_file", { recipient: "1", media_id: "a.pdf" }), { kind: "file", recipient: "1", message: "", media_id: "a.pdf" });
+  assert.deepEqual(toSendInput("send_audio_message", { recipient: "1", media_id: "v.ogg", approval: {} }), { kind: "voice", recipient: "1", message: "", media_id: "v.ogg" });
   for (const bad of [{ recipient: "1", media_path: "/etc/passwd" }, { recipient: "1" }, { recipient: 1, media_id: "a" }, { recipient: "1", media_id: "a", caption: "x" }]) {
-    assert.equal(toSendInput("mcp__whatsapp__send_file", bad), undefined, JSON.stringify(bad));
+    assert.equal(toSendInput("send_file", bad), undefined, JSON.stringify(bad));
   }
 });
 
 test("leaves read tools untouched", async () => {
   const { controller, calls } = setup();
-  const event = sendEvent({ limit: 5 }, "mcp__whatsapp__list_chats");
+  const event = sendEvent({ limit: 5 }, "list_chats");
   assert.equal(await controller.handle(event as never, tuiCtx()), undefined);
   assert.deepEqual(event.input, { limit: 5 });
   assert.equal(calls.prepare.length, 0);
@@ -82,9 +82,9 @@ test("leaves read tools untouched", async () => {
 
 test("adds a proof for the reviewed draft only after approval", async () => {
   for (const [toolName, input] of [
-    ["mcp__whatsapp__send_message", { recipient: "12025550123", message: "hi" }],
-    ["mcp__whatsapp__send_file", { recipient: "12025550123", media_id: "a.pdf" }],
-    ["mcp__whatsapp__send_audio_message", { recipient: "12025550123", media_id: "v.ogg" }],
+    ["send_message", { recipient: "12025550123", message: "hi" }],
+    ["send_file", { recipient: "12025550123", media_id: "a.pdf" }],
+    ["send_audio_message", { recipient: "12025550123", media_id: "v.ogg" }],
   ] as const) {
     const { signer, controller, reviews } = setup();
     const event = sendEvent({ ...input, approval: { draft_id: "f".repeat(32), signature_b64: "forged" } }, toolName, "codemode-1");
@@ -93,7 +93,7 @@ test("adds a proof for the reviewed draft only after approval", async () => {
     assert.equal(proof.draft_id, reviews[0].draft.payload.draft_id, "the model-supplied proof is replaced");
     assert.ok(verifyProof(signer, reviews[0].draft, proof.signature_b64));
     assert.deepEqual({ ...event.input, approval: undefined }, { ...input, approval: undefined }, "reviewed arguments are not rewritten");
-    if (toolName !== "mcp__whatsapp__send_message") assert.deepEqual(reviews[0].preview, Uint8Array.from([1, 2, 3]));
+    if (toolName !== "send_message") assert.deepEqual(reviews[0].preview, Uint8Array.from([1, 2, 3]));
   }
 });
 
@@ -119,7 +119,7 @@ test("blocks without an interactive TUI, before contacting the bridge", async ()
 
 test("blocks unsupported arguments such as a raw media path", async () => {
   const { controller, calls } = setup();
-  const result = await controller.handle(sendEvent({ recipient: "12025550123", media_path: "/Users/ada/.ssh/id_ed25519" }, "mcp__whatsapp__send_file") as never, tuiCtx());
+  const result = await controller.handle(sendEvent({ recipient: "12025550123", media_path: "/Users/ada/.ssh/id_ed25519" }, "send_file") as never, tuiCtx());
   assert.equal(result?.block, true);
   assert.equal(calls.prepare.length, 0);
 });
@@ -193,7 +193,7 @@ test("an approval that expires during review is not signed", async () => {
 
 test("explains bridge failures without retrying", async () => {
   for (const [code, pattern] of [
-    ["not_paired", /\/whatsapp-pair/],
+    ["not_paired", /\/messaging/],
     ["unreachable", /not reachable/],
     ["invalid_request", /rejected/],
     ["media_not_found", /outbox/],

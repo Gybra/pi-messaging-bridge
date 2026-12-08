@@ -1,9 +1,8 @@
 // Copied from pi-whatsapp (541a222), src/config.ts; keep in sync (CONTRIBUTING.md).
-import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { access, lstat, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { access, lstat, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import type { ConfiguredServer } from "../../types/whatsapp.ts";
 
 const APP_NAME = "whatsapp-mcp";
@@ -21,7 +20,7 @@ export function bridgeDataDir(platform: NodeJS.Platform = process.platform, env:
 }
 
 /** Reads the bridge's API token, refusing files another user could have written or read. */
-export async function loadBridgeToken(dataDir = bridgeDataDir()): Promise<Uint8Array> {
+export async function loadBridgeToken(dataDir: string): Promise<Uint8Array> {
   const path = join(dataDir, "api-token");
   const info = await lstat(path);
   const foreign = process.getuid !== undefined && info.uid !== process.getuid();
@@ -33,38 +32,19 @@ export async function loadBridgeToken(dataDir = bridgeDataDir()): Promise<Uint8A
   return Buffer.from(text, "hex");
 }
 
-type ExtensionConfig = { bridgePath: string };
-
-export function configPath(agentDir: string): string {
-  return join(agentDir, "pi-whatsapp.json");
-}
-
-/** Reads this extension's own settings file. It never holds tokens or keys. */
-export async function loadConfig(path: string): Promise<ExtensionConfig | null> {
-  let text: string;
+/**
+ * The bridge pi-whatsapp was set up with, from its settings file, so switching to this
+ * package keeps the installed bridge and its linked account. Read-only; undefined when
+ * the file is missing or not a valid pi-whatsapp config.
+ */
+export async function legacyBridgePath(agentDir: string): Promise<string | undefined> {
   try {
-    text = await readFile(path, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw error;
-  }
-  try {
-    const value = JSON.parse(text) as Record<string, unknown>;
-    if (Object.keys(value).join() === "bridgePath" && typeof value.bridgePath === "string" && isAbsolute(value.bridgePath)) {
-      return { bridgePath: value.bridgePath };
-    }
+    const value = JSON.parse(await readFile(join(agentDir, "pi-whatsapp.json"), "utf8")) as Record<string, unknown>;
+    if (Object.keys(value).join() === "bridgePath" && typeof value.bridgePath === "string" && isAbsolute(value.bridgePath)) return value.bridgePath;
   } catch {
-    // reported below
+    // missing or invalid: nothing to reuse
   }
-  throw new Error(`${path} is not a valid pi-whatsapp config; run /whatsapp-setup again`);
-}
-
-export async function saveConfig(path: string, config: ExtensionConfig): Promise<void> {
-  if (!isAbsolute(config.bridgePath)) throw new Error("the bridge path must be absolute");
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
-  await writeFile(tmp, `${JSON.stringify({ bridgePath: config.bridgePath }, null, 2)}\n`, { mode: 0o600, flag: "wx" });
-  await rename(tmp, path);
+  return undefined;
 }
 
 /** Describes why path cannot be the bridge executable, or returns undefined if it can. */
@@ -79,12 +59,12 @@ export async function checkBridgeExecutable(path: string): Promise<string | unde
   return undefined;
 }
 
-/** Finds a "whatsapp" server in Pi's MCP files (project first, as Pi does). Read-only. */
-export async function findConfiguredServer(agentDir: string, cwd: string): Promise<ConfiguredServer | undefined> {
+/** Finds a server with this name in Pi's MCP files (project first, as Pi does). Read-only. */
+export async function findConfiguredServer(agentDir: string, cwd: string, name: string): Promise<ConfiguredServer | undefined> {
   for (const source of [join(cwd, ".pi", "mcp.json"), join(agentDir, "mcp.json")]) {
     try {
       const servers = (JSON.parse(await readFile(source, "utf8")) as { mcpServers?: Record<string, { command?: unknown; args?: unknown }> }).mcpServers;
-      const entry = servers?.whatsapp;
+      const entry = servers?.[name];
       if (entry && typeof entry === "object") return { source, command: entry.command, args: entry.args };
     } catch {
       // Missing or malformed files are Pi's to report.
@@ -93,6 +73,6 @@ export async function findConfiguredServer(agentDir: string, cwd: string): Promi
   return undefined;
 }
 
-export function isSameBridge(server: ConfiguredServer, bridgePath: string): boolean {
-  return server.command === bridgePath && Array.isArray(server.args) && server.args.length === 1 && server.args[0] === "mcp";
+export function isSameBridge(server: ConfiguredServer, bridgePath: string, args: string[]): boolean {
+  return server.command === bridgePath && Array.isArray(server.args) && server.args.join("\0") === args.join("\0");
 }

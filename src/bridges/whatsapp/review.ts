@@ -172,14 +172,14 @@ export class DraftReview implements Component {
  * Shows the exact operation the bridge froze and asks the user to approve it.
  * Resolves false on cancel, abort, missing interactive TUI or a preview that does not match.
  */
-export async function reviewDraft(ctx: ExtensionContext, draft: ReviewedDraft, signal: AbortSignal, preview?: Uint8Array): Promise<boolean> {
+export async function reviewDraft(ctx: ExtensionContext, draft: ReviewedDraft, signal: AbortSignal, preview?: Uint8Array, from?: string): Promise<boolean> {
   if (ctx.mode !== "tui" || !ctx.hasUI || signal.aborted) return false;
   const attachment = draft.payload.attachment;
   if (attachment && !matchesAttachment(attachment, preview)) return false;
   const prepared = attachment && preview ? await preparePreview(attachment, preview) : undefined;
   try {
     if (signal.aborted) return false;
-    const lines = reviewLines(draft, prepared);
+    const lines = reviewLines(draft, prepared, from);
     return await ctx.ui.custom<boolean>((tui, theme, _keybindings, done) => {
       let finished = false;
       const onAbort = () => finish(false);
@@ -204,13 +204,16 @@ export async function reviewDraft(ctx: ExtensionContext, draft: ReviewedDraft, s
   }
 }
 
-function reviewLines(draft: ReviewedDraft, preview?: PreparedPreview): ReviewLine[] {
+/** `from` names the account sending, chosen by the extension (one approval controller per account). */
+function reviewLines(draft: ReviewedDraft, preview?: PreparedPreview, from?: string): ReviewLine[] {
   const p = draft.payload;
   const recipient = escapeReviewText(p.recipient_jid);
   const message = escapeReviewText(p.message);
   const inline = preview?.inline === undefined ? undefined : escapeReviewText(preview.inline);
+  const sender = from === undefined ? undefined : escapeReviewText(from);
   const lines: ReviewLine[] = [{ text: `Send this ${KIND_LABEL[p.kind]} to: ${recipient.text}`, tone: "title" }];
-  let hidden = recipient.hidden + message.hidden + (inline?.hidden ?? 0);
+  if (sender) lines.push({ text: `From: ${sender.text}` });
+  let hidden = recipient.hidden + message.hidden + (inline?.hidden ?? 0) + (sender?.hidden ?? 0);
   if (p.attachment) {
     const name = escapeReviewText(p.attachment.name);
     const mime = escapeReviewText(p.attachment.mime);

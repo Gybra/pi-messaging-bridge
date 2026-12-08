@@ -4,8 +4,7 @@ import type { AccountSettings } from "../src/types/config.ts";
 /** A bridge-like provider with fictional data, mapping three raw tools. */
 export const fakeProvider: Provider = {
   id: "whatsapp",
-  defaultAccount: "default",
-  server: () => "whatsapp",
+  server: (account) => (account === "default" ? "whatsapp" : `whatsapp-${account}`),
   approval: "bridge",
   toolClasses: {
     list_chats: { operation: "read" },

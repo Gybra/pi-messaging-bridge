@@ -1,11 +1,11 @@
 // Copied from pi-whatsapp (541a222); keep in sync (CONTRIBUTING.md).
 import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
-import { chmod, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { bridgeDataDir, checkBridgeExecutable, findConfiguredServer, isSameBridge, loadBridgeToken, loadConfig, saveConfig } from "../src/bridges/whatsapp/paths.ts";
+import { bridgeDataDir, checkBridgeExecutable, findConfiguredServer, isSameBridge, legacyBridgePath, loadBridgeToken } from "../src/bridges/whatsapp/paths.ts";
 
 const TOKEN = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
 
@@ -48,18 +48,17 @@ async function executable(dir: string, name: string, mode = 0o755): Promise<stri
   return path;
 }
 
-test("saves and loads the extension config privately and atomically", async () => {
-  const dir = join(mkdtempSync(join(tmpdir(), "pi-whatsapp-test-")), "agent");
+test("reads the bridge pi-whatsapp was set up with, read-only", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-whatsapp-test-"));
   const path = join(dir, "pi-whatsapp.json");
-  assert.equal(await loadConfig(path), null);
-  await saveConfig(path, { bridgePath: "/opt/whatsapp mcp/whatsapp-mcp" });
-  assert.deepEqual(await loadConfig(path), { bridgePath: "/opt/whatsapp mcp/whatsapp-mcp" });
-  if (process.platform !== "win32") assert.equal((await stat(path)).mode & 0o777, 0o600);
-  await assert.rejects(saveConfig(path, { bridgePath: "relative/whatsapp-mcp" }));
+  assert.equal(await legacyBridgePath(dir), undefined);
+  await writeFile(path, JSON.stringify({ bridgePath: "/opt/whatsapp mcp/whatsapp-mcp" }));
+  assert.equal(await legacyBridgePath(dir), "/opt/whatsapp mcp/whatsapp-mcp");
   for (const bad of ['{"bridgePath":"relative"}', '{"bridgePath":"/x","token":"secret"}', "not json", "[]"]) {
     await writeFile(path, bad);
-    await assert.rejects(loadConfig(path), /run \/whatsapp-setup again/, bad);
+    assert.equal(await legacyBridgePath(dir), undefined, bad);
   }
+  assert.equal(await readFile(path, "utf8"), "[]", "the file is never changed");
 });
 
 test("accepts only an absolute executable regular file as the bridge", { skip: process.platform === "win32" }, async () => {
@@ -74,18 +73,19 @@ test("accepts only an absolute executable regular file as the bridge", { skip: p
 test("finds an existing whatsapp server in Pi's MCP files without changing them", async () => {
   const agentDir = mkdtempSync(join(tmpdir(), "pi-whatsapp-agent-"));
   const project = mkdtempSync(join(tmpdir(), "pi-whatsapp-project-"));
-  assert.equal(await findConfiguredServer(agentDir, project), undefined);
+  assert.equal(await findConfiguredServer(agentDir, project, "whatsapp"), undefined);
   const globalFile = join(agentDir, "mcp.json");
   const globalContent = JSON.stringify({ mcpServers: { whatsapp: { command: "/usr/bin/uv", args: ["run", "main.py"] }, other: {} } });
   await writeFile(globalFile, globalContent);
-  assert.deepEqual(await findConfiguredServer(agentDir, project), { source: globalFile, command: "/usr/bin/uv", args: ["run", "main.py"] });
+  assert.deepEqual(await findConfiguredServer(agentDir, project, "whatsapp"), { source: globalFile, command: "/usr/bin/uv", args: ["run", "main.py"] });
   await mkdir(join(project, ".pi"));
   await writeFile(join(project, ".pi", "mcp.json"), JSON.stringify({ mcpServers: { whatsapp: { command: "/opt/bin/whatsapp-mcp", args: ["mcp"] } } }));
-  const found = await findConfiguredServer(agentDir, project);
+  const found = await findConfiguredServer(agentDir, project, "whatsapp");
   assert.equal(found?.source, join(project, ".pi", "mcp.json"), "a project entry overrides the global one");
-  assert.ok(found && isSameBridge(found, "/opt/bin/whatsapp-mcp"));
-  assert.ok(!isSameBridge({ source: "x", command: "/usr/bin/uv", args: ["mcp"] }, "/opt/bin/whatsapp-mcp"));
+  assert.ok(found && isSameBridge(found, "/opt/bin/whatsapp-mcp", ["mcp"]));
+  assert.ok(!isSameBridge({ source: "x", command: "/usr/bin/uv", args: ["mcp"] }, "/opt/bin/whatsapp-mcp", ["mcp"]));
+  assert.ok(found && !isSameBridge(found, "/opt/bin/whatsapp-mcp", ["--instance", "work", "mcp"]), "another account's arguments do not match");
   await writeFile(join(project, ".pi", "mcp.json"), "{ broken");
-  assert.equal((await findConfiguredServer(agentDir, project))?.source, globalFile, "a malformed file is ignored");
+  assert.equal((await findConfiguredServer(agentDir, project, "whatsapp"))?.source, globalFile, "a malformed file is ignored");
   assert.equal(await readFile(globalFile, "utf8"), globalContent);
 });

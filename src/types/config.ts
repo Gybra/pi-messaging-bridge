@@ -12,7 +12,10 @@ export type AccountConfig = {
   readFrom?: string[];
 };
 
-export type Config = { version: 1; accounts: AccountConfig[] };
+/** The bridge executable this package runs for WhatsApp and Telegram accounts (absolute paths). */
+export type BridgePaths = { whatsapp?: string; telegram?: string };
+
+export type Config = { version: 1; accounts: AccountConfig[]; bridges?: BridgePaths };
 
 export type AccountSettings = Pick<AccountConfig, "permissions" | "sendTo" | "readFrom">;
 
