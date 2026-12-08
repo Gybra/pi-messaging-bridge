@@ -129,7 +129,13 @@ test("leaves a server of the same name in the user's mcp.json alone", posix, asy
   const { ctx, notices } = fakeCtx();
   await env.accounts.register(ctx, ["work"]);
   assert.equal(env.fake.servers.size, 0);
-  assert.match(notices[0].message, /already defines a "whatsapp-work" server/);
+  assert.match(notices[0].message, /already defines a "whatsapp-work" server.*stays blocked/);
+  // That server runs the default instance: its tools must not pass as the work account's.
+  assert.match(env.accounts.guard({ toolName: "mcp__whatsapp_work__list_chats", input: {} }) ?? "", /account "work" is blocked/);
+  assert.equal(env.accounts.guard({ toolName: "mcp__whatsapp__list_chats", input: {} }), undefined);
+  writeFileSync(join(env.agentDir, "mcp.json"), JSON.stringify({ mcpServers: { "whatsapp-work": { command: bridge.path, args: ["--instance", "work", "mcp"] } } }));
+  await env.accounts.register(ctx, ["work"]);
+  assert.equal(env.accounts.guard({ toolName: "mcp__whatsapp_work__list_chats", input: {} }), undefined, "a server that runs the right instance is fine");
 });
 
 test("sends go to the approval of their own account's bridge; everything else passes", async () => {

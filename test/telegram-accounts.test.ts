@@ -220,3 +220,14 @@ test("a bridge that serves one account can be swapped for another executable whe
   assert.equal(env.config().bridges?.telegram, next.path);
   assert.deepEqual(env.config().accounts.map((a) => a.account), ["default", "work"]);
 });
+
+test("a server of the same name in the user's mcp.json that runs another instance blocks that account", posix, async () => {
+  const bridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-tg-bridge-")));
+  const env = setup({ version: 1, accounts: [account("work")], bridges: { telegram: bridge.path } });
+  writeFileSync(join(env.agentDir, "mcp.json"), JSON.stringify({ mcpServers: { "telegram-work": { command: bridge.path, args: ["mcp"] } } }));
+  const { ctx, notices } = fakeCtx();
+  await env.accounts.register(ctx, ["work"]);
+  assert.equal(env.servers.size, 0);
+  assert.match(notices[0].message, /already defines a "telegram-work" server.*stays blocked/);
+  assert.match(env.accounts.guard({ toolName: "mcp__telegram_work__list_chats", input: {} }) ?? "", /account "work" is blocked/);
+});

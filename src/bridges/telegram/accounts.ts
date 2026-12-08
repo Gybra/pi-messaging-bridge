@@ -6,6 +6,7 @@ import { rm } from "node:fs/promises";
 import { isAbsolute, join, relative } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import { withAccount, withBridge, withoutAccount } from "../../config.ts";
+import { toolPrefix } from "../../registry.ts";
 import type { BridgeAccounts } from "../../types/bridges.ts";
 import type { ApprovalController, BridgeClient, BridgeStatus, SessionSigner, TelegramDeps } from "../../types/telegram.ts";
 import { DEFAULT_ACCOUNT, instanceArgs, instanceDir, serverName } from "../instance.ts";
@@ -33,6 +34,8 @@ export function createTelegramAccounts(pi: ExtensionAPI, deps: TelegramDeps): Br
   const clients = new Map<string, BridgeClient>();
   const controllers = new Map<string, Promise<ApprovalController>>();
   const registered = new Map<string, string>(); // account → the command line registered for it
+  // Accounts whose server name the user's mcp.json already uses for another bridge or instance.
+  const conflicts = new Map<string, string>(); // account → where that server is defined
   const installDir = join(deps.agentDir, "pi-messaging-bridge-telegram");
 
   const bridgePath = () => deps.config().bridges?.telegram;
@@ -150,6 +153,7 @@ export function createTelegramAccounts(pi: ExtensionAPI, deps: TelegramDeps): Br
       signer ??= deps.createSigner();
       const path = bridgePath();
       for (const account of [...registered.keys()]) if (!path || !wanted.includes(account)) await forget(account);
+      conflicts.clear();
       if (!path) return;
       for (const account of wanted) {
         const server = serverName("telegram", account);
@@ -158,7 +162,10 @@ export function createTelegramAccounts(pi: ExtensionAPI, deps: TelegramDeps): Br
         if (registered.get(account) === line) continue;
         const existing = await findConfiguredServer(deps.agentDir, ctx.cwd, server);
         if (existing) {
-          if (!isSameBridge(existing, path, args)) ctx.ui.notify(`${existing.source} already defines a "${server}" server, which Pi uses instead of ${path}. It was left unchanged.`, "warning");
+          if (!isSameBridge(existing, path, args)) {
+            conflicts.set(account, existing.source);
+            ctx.ui.notify(`${existing.source} already defines a "${server}" server that does not run ${[path, ...args].join(" ")}. It was left unchanged, and the Telegram account "${account}" stays blocked until that server is fixed or removed.`, "warning");
+          }
           continue;
         }
         try {
@@ -326,6 +333,12 @@ export function createTelegramAccounts(pi: ExtensionAPI, deps: TelegramDeps): Br
     },
 
     guard(event) {
+      for (const [account, source] of conflicts) {
+        const server = serverName("telegram", account);
+        if (event.toolName.startsWith(toolPrefix(server))) {
+          return `${source} defines the "${server}" server with another bridge or instance, so the Telegram account "${account}" is blocked: its messages could belong to another account. The user can fix or remove that server.`;
+        }
+      }
       return protectedTelegramCall(event, { dataDir: deps.dataDir(), installDir });
     },
   };
