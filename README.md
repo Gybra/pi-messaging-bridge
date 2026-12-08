@@ -2,7 +2,7 @@
 
 *One safe messaging layer for Pi agents: WhatsApp, Telegram, Slack and Gmail.*
 
-> **Status: in development.** The core (permissions, policy, tools) is in place; the providers are not yet. Not published.
+> **Status: in development.** WhatsApp and Telegram work through their bridges; Slack and Gmail are not available yet. Not published.
 
 Read and search your work conversations from [Pi](https://pi.dev) through one set of tools, and send messages or emails only after you approve each one inside Pi's terminal.
 
@@ -16,6 +16,19 @@ Read and search your work conversations from [Pi](https://pi.dev) through one se
 | Gmail | Google's official Gmail MCP server, with your own Google OAuth client | `/messaging-setup gmail` |
 
 Every provider is optional. Configure only the ones you use.
+
+What each provider supports today:
+
+| | WhatsApp | Telegram |
+|---|---|---|
+| List conversations | ✅ | ✅ (with unread counts) |
+| Read and search messages | ✅ (history stored by the bridge) | ✅ (asks Telegram; reading a chat marks it read, as Telegram's terms require) |
+| Find contacts | ✅ | ✅ |
+| Download received files | ✅ | ✅ |
+| Send text or a file from the bridge's outbox | ✅ with approval | ✅ with approval |
+| Drafts, replies to a message, mark as read | – | – |
+
+In Pi's `packages` list, put `pi-messaging-bridge` **before** `pi-whatsapp` and `pi-tg`. Pi runs extensions in that order, so a message your permissions do not allow is refused before the bridge's approval dialog opens.
 
 ## Safety model
 
