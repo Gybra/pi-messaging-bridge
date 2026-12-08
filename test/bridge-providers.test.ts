@@ -36,12 +36,14 @@ test("WhatsApp maps chats, messages and pages from the local history", async () 
   const { call, calls } = fakeCall({
     list_chats: { chats: [
       { jid: "12025550123@s.whatsapp.net", name: "Ada Lovelace", last_message_time: "2026-12-08T10:00:00Z", last_message: { sender: "12025550123", sender_name: "Ada", content: "x".repeat(300), is_from_me: false } },
+      { jid: "status@broadcast", name: "Grace", last_message_time: "2026-12-08T11:00:00Z" },
       { jid: "120363025555555555@g.us", name: "Team", last_message_time: null },
     ] },
     list_messages: { messages: [{ id: "M1", chat_jid: "12025550123@s.whatsapp.net", sender: "12025550123", sender_name: "Ada", content: "deploy done", media_type: "document", filename: "report.pdf", timestamp: "2026-12-08T10:00:00Z", is_from_me: false }] },
   });
-  const chats = await whatsapp.listConversations!(call, { query: "a", limit: 2 });
-  assert.deepEqual(calls[0], ["list_chats", { query: "a", limit: 2, page: 0, include_last_message: true }]);
+  const chats = await whatsapp.listConversations!(call, { query: "a", limit: 3 });
+  assert.deepEqual(calls[0], ["list_chats", { query: "a", limit: 3, page: 0, include_last_message: true }]);
+  // Status updates are not a chat; the page is still full, so there may be another.
   assert.deepEqual(chats.items.map((c) => [c.kind, c.name]), [["direct", "Ada Lovelace"], ["group", "Team"]]);
   assert.equal(chats.nextCursor, "1");
   assert.equal((chats.items[0].extra!.lastMessage as { text: string }).text.length, 201);
