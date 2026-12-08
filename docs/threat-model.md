@@ -11,7 +11,7 @@ Named after the bridges' `docs/threat-model.md` convention. Vulnerability report
 | Downloaded bridge executables | `~/.pi/agent/pi-messaging-bridge-whatsapp`, `…-telegram`, checksum-verified | This package |
 | Slack / Gmail OAuth tokens | `~/.pi/agent/mcp-auth.json` (0600) | Pi |
 | Slack / Gmail OAuth client secrets, Slack app-level token | Environment variables, referenced as `${VAR}` | User |
-| Gmail notification refresh token (`gmail.metadata`) | This package's token file (0600, atomic writes) | This package |
+| Gmail notification refresh token (`gmail.metadata`), planned: notifications are deferred | This package's token file (0600, atomic writes) | This package |
 | Bridge API tokens (read for notifications) | Bridge data dirs; read in memory, never copied | whatsapp-mcp / tg-mcp |
 | Permissions, read allowlists, account aliases | `~/.pi/agent/pi-messaging-bridge.json` (0600, no secrets) | This package |
 | Message contents | Model context, Pi session files, model provider | User / Pi |
