@@ -1,4 +1,6 @@
 const MAX_TEXT_CHARS = 4000;
+/** How much text a read of one message alone returns. */
+export const MAX_SINGLE_TEXT_CHARS = 100_000;
 
 /**
  * Wraps data that came from other people so the model can tell it apart from instructions.
@@ -15,7 +17,12 @@ export function untrusted(source: string, data: unknown): string {
 }
 
 /** Shortens long message bodies to keep the model's context and the data sent to its provider small. */
-export function truncateText(text: string): string {
+export function truncateText(text: string, max = MAX_TEXT_CHARS): string {
   const chars = [...text];
-  return chars.length <= MAX_TEXT_CHARS ? text : `${chars.slice(0, MAX_TEXT_CHARS).join("")}… [${chars.length - MAX_TEXT_CHARS} more characters; read the single message for the rest]`;
+  if (chars.length <= max) return text;
+  const rest =
+    max < MAX_SINGLE_TEXT_CHARS
+      ? `read this message alone, with messaging_get_messages, limit 1 and before just after its sentAt, for up to ${MAX_SINGLE_TEXT_CHARS} characters`
+      : "the rest is not shown";
+  return `${chars.slice(0, max).join("")}… [${chars.length - max} more characters; ${rest}]`;
 }

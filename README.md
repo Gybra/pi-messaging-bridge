@@ -10,7 +10,7 @@ Read and search your work conversations from [Pi](https://pi.dev) through one se
 
 | Provider | How it connects | Set up |
 |---|---|---|
-| WhatsApp | The [whatsapp-mcp](https://github.com/Gybra/whatsapp-mcp) bridge, one per account | `/messaging` › WhatsApp |
+| WhatsApp | The [whatsapp-mcp](https://github.com/Gybra/whatsapp-mcp) bridge, one per account (an unofficial WhatsApp client: WhatsApp may restrict or ban accounts that use it) | `/messaging` › WhatsApp |
 | Telegram | The [tg-mcp](https://github.com/Gybra/tg-mcp) bridge (your own account and API credentials), one per account | `/messaging` › Telegram |
 | Slack | Slack's official MCP server, with your own internal Slack app | planned |
 | Gmail | Google's official Gmail MCP server, with your own Google OAuth client | planned |

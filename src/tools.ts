@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { Type, type TSchema } from "typebox";
-import { truncateText, untrusted } from "./envelope.ts";
+import { MAX_SINGLE_TEXT_CHARS, truncateText, untrusted } from "./envelope.ts";
 import { errorText, MessagingError } from "./errors.ts";
 import { policyBlock } from "./policy.ts";
 import { toolPrefix } from "./registry.ts";
@@ -59,7 +59,8 @@ const SPECS: Spec[] = [
     async run(target, call, p) {
       const conversationId = requireReadable(target, String(p.conversationId));
       const page = await target.provider.getMessages!(call, { conversationId, threadId: str(p.threadId), after: str(p.after), before: str(p.before), limit: num(p.limit), cursor: str(p.cursor) });
-      return pageResult(target, shorten(page));
+      // One message read alone is returned (almost) in full; lists stay short.
+      return pageResult(target, shorten(page, num(p.limit) === 1 ? MAX_SINGLE_TEXT_CHARS : undefined));
     },
   },
   {
@@ -235,8 +236,8 @@ function allowedPage<T>(target: ResolvedAccount, page: Page<T>, conversationOf: 
   return hidden === 0 ? page : { ...page, items, notes: [...(page.notes ?? []), `${hidden} result(s) outside the allowed conversations were left out.`] };
 }
 
-function shorten(page: Page<Message>): Page<Message> {
-  return { ...page, items: page.items.map((m) => ({ ...m, text: truncateText(m.text) })) };
+function shorten(page: Page<Message>, max?: number): Page<Message> {
+  return { ...page, items: page.items.map((m) => ({ ...m, text: truncateText(m.text, max) })) };
 }
 
 function pageResult(target: ResolvedAccount, page: Page<unknown>): string {

@@ -226,3 +226,15 @@ test("a provider's server that is not an account here is blocked, also while the
   const brokenHook = broken.handlers.get("tool_call")![0];
   assert.match((await brokenHook({ toolName: "mcp__whatsapp__list_messages", input: { chat_jid: "a@s.whatsapp.net" } }, {}))!.reason, /not a connected account/);
 });
+
+test("a long message is cut in lists but read in full alone", async () => {
+  const env = start();
+  await env.sessionStart();
+  const long = "x".repeat(5000);
+  const results = { mcp__whatsapp__list_messages: { messages: [{ id: "M1", chat_jid: "a@s.whatsapp.net", content: long }] } };
+  const list = await run(env, "messaging_get_messages", { provider: "whatsapp", conversationId: "a@s.whatsapp.net" }, results);
+  assert.match(list.text, /1000 more characters; read this message alone/);
+  const alone = await run(env, "messaging_get_messages", { provider: "whatsapp", conversationId: "a@s.whatsapp.net", limit: 1 }, results);
+  assert.ok(alone.text.includes(long));
+  assert.doesNotMatch(alone.text, /more characters/);
+});
