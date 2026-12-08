@@ -7,7 +7,13 @@ import { accountSettings, configPath, EMPTY_CONFIG, isAccountName, loadConfig, R
 import type { Config } from "../src/types/config.ts";
 
 const dir = () => mkdtempSync(join(tmpdir(), "pmb-config-"));
-const valid: Config = { version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read", "send"], sendTo: ["12025550123"] }] };
+const valid: Config = { version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read", "send"] }] };
+
+test("an older config's send allowlist is dropped on load", async () => {
+  const path = configPath(dir());
+  writeFileSync(path, JSON.stringify({ version: 1, accounts: [{ ...valid.accounts[0], sendTo: ["12025550123"] }] }));
+  assert.deepEqual(await loadConfig(path), valid);
+});
 
 test("a missing file means read-only everywhere", async () => {
   assert.deepEqual(await loadConfig(configPath(dir())), EMPTY_CONFIG);
@@ -19,7 +25,7 @@ test("saves privately and loads back", { skip: process.platform === "win32" }, a
   await saveConfig(path, valid);
   assert.equal(statSync(path).mode & 0o777, 0o600);
   assert.deepEqual(await loadConfig(path), valid);
-  assert.deepEqual(accountSettings(valid, "whatsapp", "default").sendTo, ["12025550123"]);
+  assert.deepEqual(accountSettings(valid, "whatsapp", "default").permissions, ["read", "send"]);
 });
 
 test("rejects anything unexpected", async () => {
@@ -33,7 +39,7 @@ test("rejects anything unexpected", async () => {
     { version: 1, accounts: [{ ...account, permissions: ["read", "read"] }] },
     { version: 1, accounts: [{ ...account, permissions: ["delete"] }] },
     { version: 1, accounts: [{ ...account, token: "x" }] },
-    { version: 1, accounts: [{ ...account, sendTo: [""] }] },
+    { version: 1, accounts: [{ ...account, readFrom: [""] }] },
     { version: 1, accounts: [account, account] },
     { version: 1, accounts: [{ ...account, account: "a--b" }] },
     { version: 1, accounts: [{ ...account, account: "work-" }] },
@@ -65,8 +71,8 @@ test("bridge paths are saved with the accounts and removed cleanly", { skip: pro
 });
 
 test("withAccount replaces only the matching entry", () => {
-  const next = withAccount(valid, { provider: "whatsapp", account: "default", permissions: ["read"], sendTo: [] });
-  assert.deepEqual(next.accounts, [{ provider: "whatsapp", account: "default", permissions: ["read"], sendTo: [] }]);
-  assert.equal(withAccount(valid, { provider: "gmail", account: "work", permissions: ["read"], sendTo: [] }).accounts.length, 2);
+  const next = withAccount(valid, { provider: "whatsapp", account: "default", permissions: ["read"] });
+  assert.deepEqual(next.accounts, [{ provider: "whatsapp", account: "default", permissions: ["read"] }]);
+  assert.equal(withAccount(valid, { provider: "gmail", account: "work", permissions: ["read"] }).accounts.length, 2);
   assert.equal(valid.accounts[0].permissions.length, 2, "original untouched");
 });

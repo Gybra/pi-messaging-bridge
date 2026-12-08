@@ -107,7 +107,7 @@ function setup(config: Config, overrides: { connect?: (path: string, account: st
   return { accounts, fake, agentDir, dataRoot, saved, connects, config: () => current };
 }
 
-const account = (name: string, extra: Partial<Config["accounts"][number]> = {}) => ({ provider: "whatsapp" as const, account: name, permissions: ["read" as const], sendTo: [], ...extra });
+const account = (name: string, extra: Partial<Config["accounts"][number]> = {}) => ({ provider: "whatsapp" as const, account: name, permissions: ["read" as const], ...extra });
 
 test("registers one MCP server per account, with the instance arguments, and drops removed ones", posix, async () => {
   const bridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-wa-bridge-")));

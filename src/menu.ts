@@ -110,23 +110,17 @@ async function editPermissions(ctx: ExtensionCommandContext, status: AccountStat
   }
 }
 
-/** Lets the user toggle permissions and edit allowlists; returns the new entry, or undefined if cancelled. */
+/** Lets the user toggle permissions and edit the read allowlist; returns the new entry, or undefined if cancelled. */
 export async function editAccount(ctx: ExtensionCommandContext, status: AccountStatus, current: AccountConfig | undefined): Promise<AccountConfig | undefined> {
   const entry: AccountConfig = current
     ? structuredClone(current)
-    : { provider: status.provider, account: status.account, permissions: ["read"], sendTo: [] };
+    : { provider: status.provider, account: status.account, permissions: ["read"] };
   for (;;) {
     const toggles = OPERATIONS.map((op) => `${entry.permissions.includes(op) ? "[x]" : "[ ]"} ${LABELS[op]}`);
-    const sendTo = `Send allowlist: ${entry.sendTo.length ? entry.sendTo.join(", ") : "empty"}`;
     const readFrom = `Read only from: ${entry.readFrom ? entry.readFrom.join(", ") : "all conversations"}`;
-    const choice = await ctx.ui.select(`Permissions for ${accountName(status)}`, [...toggles, sendTo, readFrom, "Save", "Cancel"]);
+    const choice = await ctx.ui.select(`Permissions for ${accountName(status)}`, [...toggles, readFrom, "Save", "Cancel"]);
     if (choice === undefined || choice === "Cancel") return undefined;
     if (choice === "Save") return entry;
-    if (choice === sendTo) {
-      const value = await ctx.ui.input("Conversations the model may send to (IDs or addresses, comma-separated)", entry.sendTo.join(", "));
-      if (value !== undefined) entry.sendTo = splitList(value);
-      continue;
-    }
     if (choice === readFrom) {
       const value = await ctx.ui.input("Conversations the model may read (IDs, comma-separated; empty for all)", entry.readFrom?.join(", ") ?? "");
       if (value !== undefined) entry.readFrom = splitList(value).length ? splitList(value) : undefined;
@@ -136,7 +130,7 @@ export async function editAccount(ctx: ExtensionCommandContext, status: AccountS
     const op = OPERATIONS[toggles.indexOf(choice)];
     if (entry.permissions.includes(op)) {
       entry.permissions = entry.permissions.filter((p) => p !== op);
-    } else if (op === "read" || (await ctx.ui.confirm(`Allow: ${LABELS[op]}?`, "The model may then propose this operation for this account. Sends go only to the allowlist, and you review every message before it is sent."))) {
+    } else if (op === "read" || (await ctx.ui.confirm(`Allow: ${LABELS[op]}?`, "The model may then propose this operation for this account, to any conversation. You review every message, with its recipient, before it is sent."))) {
       entry.permissions = [...entry.permissions, op];
     }
   }

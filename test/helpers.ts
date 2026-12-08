@@ -33,7 +33,7 @@ export const reviewProvider: Provider = {
   id: "slack",
   server: (account) => `slack-${account}`,
   approval: "review",
-  toolClasses: { post: { operation: "send", recipientArgs: ["channels"] } },
+  toolClasses: { post: { operation: "send" } },
 };
 
-export const settings = (overrides: Partial<AccountSettings> = {}): AccountSettings => ({ permissions: ["read"], sendTo: [], ...overrides });
+export const settings = (overrides: Partial<AccountSettings> = {}): AccountSettings => ({ permissions: ["read"], ...overrides });

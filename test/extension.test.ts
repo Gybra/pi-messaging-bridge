@@ -55,7 +55,7 @@ function fakeBridges() {
 function start(mcpTools = ["mcp__whatsapp__list_chats", "mcp__whatsapp__list_messages", "mcp__whatsapp__send_message"], config?: unknown, otherCommands: string[] = []) {
   const agentDir = mkdtempSync(join(tmpdir(), "pmb-ext-"));
   // A connected WhatsApp account, read-only, unless the test brings its own config.
-  const settings = config ?? { version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read"], sendTo: [] }] };
+  const settings = config ?? { version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read"] }] };
   writeFileSync(configPath(agentDir), typeof settings === "string" ? settings : JSON.stringify(settings));
   const fake = fakePi(mcpTools, otherCommands);
   const bridges = fakeBridges();
@@ -93,7 +93,7 @@ test("read tools are exposed; sending stays hidden until the user allows it", as
   assert.equal(env.tools.get("messaging_get_messages")!.exposure, "codemode");
   assert.equal(env.tools.get("messaging_send")!.exposure, "hidden");
   assert.equal(env.tools.get("messaging_mark_read")!.exposure, "hidden"); // no provider supports it
-  const allowed = start(undefined, { version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read", "send"], sendTo: ["123"] }] });
+  const allowed = start(undefined, { version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read", "send"] }] });
   await allowed.sessionStart();
   assert.equal(allowed.tools.get("messaging_send")!.exposure, "codemode");
 });
@@ -120,16 +120,13 @@ test("a send outside the permissions never reaches the provider", async () => {
 });
 
 test("an allowed send goes through once; provider errors are passed on unchanged", async () => {
-  const env = start(undefined, { version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read", "send"], sendTo: ["123"] }] });
+  const env = start(undefined, { version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read", "send"] }] });
   await env.sessionStart();
   const ok = await run(env, "messaging_send", { provider: "whatsapp", conversationId: "123", text: "hi" });
   assert.equal(ok.isError, false);
   // The policy allowed it, then the account's approval step added its proof to the same call.
   assert.deepEqual(env.log.filter((l) => l.startsWith("approve")), ["approve default send_message"]);
   assert.deepEqual(ok.calls, [{ name: "mcp__whatsapp__send_message", args: { recipient: "123", message: "hi", approval: { draft_id: "d", signature_b64: "s" } } }]);
-  const outside = await run(env, "messaging_send", { provider: "whatsapp", conversationId: "999", text: "hi" });
-  assert.deepEqual(outside.calls, []);
-  assert.match(outside.text, /"999" is not in the send allowlist/);
   const uncertain = await run(env, "messaging_send", { provider: "whatsapp", conversationId: "123", text: "hi" }, {
     mcp__whatsapp__send_message: new Error("The message may or may not have been delivered. Do not send it again."),
   });
@@ -138,7 +135,7 @@ test("an allowed send goes through once; provider errors are passed on unchanged
 });
 
 test("a read allowlist filters lists and refuses other conversations", async () => {
-  const env = start(undefined, { version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read"], sendTo: [], readFrom: ["a"] }] });
+  const env = start(undefined, { version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read"], readFrom: ["a"] }] });
   await env.sessionStart();
   const list = await run(env, "messaging_list_conversations", { provider: "whatsapp" }, { mcp__whatsapp__list_chats: { chats: [{ jid: "a", name: "A" }, { jid: "b", name: "B" }] } });
   assert.match(list.text, /"id": "a"/);
@@ -179,8 +176,8 @@ test("each configured bridge account is registered; sends of every account go to
   const config = {
     version: 1,
     accounts: [
-      { provider: "whatsapp", account: "default", permissions: ["read"], sendTo: [] },
-      { provider: "whatsapp", account: "work", permissions: ["read", "send"], sendTo: ["123"] },
+      { provider: "whatsapp", account: "default", permissions: ["read"] },
+      { provider: "whatsapp", account: "work", permissions: ["read", "send"] },
     ],
   };
   const env = start(["mcp__whatsapp__list_chats", "mcp__whatsapp_work__list_chats", "mcp__whatsapp_work__send_message"], config);

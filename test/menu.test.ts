@@ -39,7 +39,7 @@ function env(config: Config, managedElsewhere = new Map<string, string>()) {
     approve: async () => undefined,
     connect: async (_ctx, account) => {
       calls.push(`connect ${account}`);
-      current = { ...current, accounts: [...current.accounts, { provider: "whatsapp", account, permissions: ["read"], sendTo: [] }] };
+      current = { ...current, accounts: [...current.accounts, { provider: "whatsapp", account, permissions: ["read"] }] };
     },
     disconnect: async (_ctx, account) => {
       calls.push(`disconnect ${account}`);
@@ -71,7 +71,7 @@ test("connects a first account named default, with an optional label", async () 
 });
 
 test("refuses invalid or duplicate account names before touching the bridge", async () => {
-  const e = env({ version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read"], sendTo: [] }] });
+  const e = env({ version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read"] }] });
   for (const name of ["Work Phone", "a--b", "default"]) {
     const u = ui(["WhatsApp", "+ Connect", undefined, undefined], [name]);
     await messagingMenu(u.ctx, e.deps);
@@ -81,7 +81,7 @@ test("refuses invalid or duplicate account names before touching the bridge", as
 });
 
 test("an account offers status, permissions, pairing and disconnect", async () => {
-  const e = env({ version: 1, accounts: [{ provider: "whatsapp", account: "work", label: "Work", permissions: ["read"], sendTo: [] }] });
+  const e = env({ version: 1, accounts: [{ provider: "whatsapp", account: "work", label: "Work", permissions: ["read"] }] });
   const u = ui(["WhatsApp", "work (Work)", "Status", "Allow this Pi session", "Disconnect", undefined, undefined]);
   await messagingMenu(u.ctx, e.deps);
   assert.match(u.notices[0], /status of work/);
@@ -90,11 +90,11 @@ test("an account offers status, permissions, pairing and disconnect", async () =
 });
 
 test("permissions are edited per account and sending needs a confirmation", async () => {
-  const e = env({ version: 1, accounts: [{ provider: "whatsapp", account: "work", permissions: ["read"], sendTo: [] }] });
-  const u = ui(["WhatsApp", "work", "Permissions", "[ ] Send", "Send allowlist", "Save", "← Back", undefined, undefined], ["123, 456"], [true]);
+  const e = env({ version: 1, accounts: [{ provider: "whatsapp", account: "work", permissions: ["read"] }] });
+  const u = ui(["WhatsApp", "work", "Permissions", "[ ] Send", "Save", "← Back", undefined, undefined], [], [true]);
   await messagingMenu(u.ctx, e.deps);
   assert.deepEqual(e.config().accounts[0].permissions, ["read", "send"]);
-  assert.deepEqual(e.config().accounts[0].sendTo, ["123", "456"]);
+  assert.ok(!u.shown.flat().some((o) => o.startsWith("Send allowlist")));
 });
 
 test("a provider another package manages only explains how to switch", async () => {

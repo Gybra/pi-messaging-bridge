@@ -40,7 +40,7 @@ pi-messaging-bridge does the same job for WhatsApp and Telegram, with the same b
 
 ## Safety model
 
-- **Read-only by default.** Sending is enabled per account in `/messaging`, only to the chats you list, never by the model.
+- **Read-only by default.** Sending is enabled per account in `/messaging`, never by the model. An account can also be limited to reading selected conversations.
 - **Every outgoing message is reviewed.** WhatsApp and Telegram keep their signed, bridge-verified approval: the review shows the account it is sent from, the recipient and the exact content, and the bridge sends only what you approved. Slack and Gmail messages are shown in full in Pi's terminal before they are sent. Nothing is sent outside Pi's interactive terminal.
 - **Messages are untrusted data.** Text, names and files from other people can contain instructions aimed at the model; they are never treated as instructions.
 - **Your credentials stay yours.** Slack and Gmail sign-ins are handled by Pi's MCP client; this package stores no tokens or secrets.
@@ -53,7 +53,7 @@ The tools are in Pi's codemode namespace `messaging`. The raw tools of each acco
 
 ## Commands
 
-- `/messaging` connects and disconnects accounts, shows their status and chooses, per account, what the model may do (read, send, drafts, mark as read, labels) and the conversations it may send to or read from. Only you can change this; no tool can.
+- `/messaging` connects and disconnects accounts, shows their status and chooses, per account, what the model may do (read, send, drafts, mark as read, labels) and, optionally, the only conversations it may read. Only you can change this; no tool can.
 
 ## Development
 

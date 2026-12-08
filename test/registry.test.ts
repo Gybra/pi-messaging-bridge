@@ -8,10 +8,10 @@ import { fakeProvider, reviewProvider } from "./helpers.ts";
 const config: Config = {
   version: 1,
   accounts: [
-    { provider: "whatsapp", account: "default", permissions: ["read"], sendTo: [] },
-    { provider: "whatsapp", account: "work", permissions: ["read"], sendTo: [] },
-    { provider: "slack", account: "acme", label: "Acme", permissions: ["read"], sendTo: [] },
-    { provider: "slack", account: "side-project", permissions: ["read"], sendTo: [] },
+    { provider: "whatsapp", account: "default", permissions: ["read"] },
+    { provider: "whatsapp", account: "work", permissions: ["read"] },
+    { provider: "slack", account: "acme", label: "Acme", permissions: ["read"] },
+    { provider: "slack", account: "side-project", permissions: ["read"] },
   ],
 };
 

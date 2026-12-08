@@ -189,7 +189,7 @@ export function createWhatsAppAccounts(pi: ExtensionAPI, deps: WhatsAppDeps): Br
         clients.delete(account); // reconnect with the bridge's current address
         controllers.delete(account);
         if (!accounts().some((a) => a.account === account)) {
-          await deps.save(withAccount(deps.config(), { provider: "whatsapp", account, permissions: ["read"], sendTo: [] }));
+          await deps.save(withAccount(deps.config(), { provider: "whatsapp", account, permissions: ["read"] }));
         }
         ctx.ui.notify(
           `The WhatsApp account "${account}" is ready, read-only: allow sending to chosen chats in its permissions. Before the first message, Pi asks once to approve messages from this session; every message is shown to you before it is sent.`,

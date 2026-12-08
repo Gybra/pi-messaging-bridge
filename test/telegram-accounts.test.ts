@@ -83,7 +83,7 @@ function setup(config: Config, connect?: () => Promise<BridgeClient>) {
   return { accounts, servers, agentDir, dataRoot, connects, config: () => current };
 }
 
-const account = (name: string) => ({ provider: "telegram" as const, account: name, permissions: ["read" as const], sendTo: [] });
+const account = (name: string) => ({ provider: "telegram" as const, account: name, permissions: ["read" as const] });
 
 test("registers one MCP server per account with the instance arguments", posix, async () => {
   const bridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-tg-bridge-")));

@@ -13,7 +13,7 @@ Named after the bridges' `docs/threat-model.md` convention. Vulnerability report
 | Slack / Gmail OAuth client secrets, Slack app-level token | Environment variables, referenced as `${VAR}` | User |
 | Gmail notification refresh token (`gmail.metadata`) | This package's token file (0600, atomic writes) | This package |
 | Bridge API tokens (read for notifications) | Bridge data dirs; read in memory, never copied | whatsapp-mcp / tg-mcp |
-| Permissions, allowlists, account aliases | `~/.pi/agent/pi-messaging-bridge.json` (0600, no secrets) | This package |
+| Permissions, read allowlists, account aliases | `~/.pi/agent/pi-messaging-bridge.json` (0600, no secrets) | This package |
 | Message contents | Model context, Pi session files, model provider | User / Pi |
 
 ## Actors
@@ -30,7 +30,7 @@ Named after the bridges' `docs/threat-model.md` convention. Vulnerability report
 
 | # | Threat | Control | Residual risk |
 |---|---|---|---|
-| T1 | Prompt injection in a message makes the model send, forward or exfiltrate | Read-only default; per-account `send` permission; `sendTo` allowlist; per-operation human review showing exact recipients and full escaped content; untrusted-data envelope; no tool ever runs because a message arrived | A user who approves without reading |
+| T1 | Prompt injection in a message makes the model send, forward or exfiltrate | Read-only default; per-account `send` permission; per-operation human review showing exact recipients and full escaped content; untrusted-data envelope; no tool ever runs because a message arrived | A user who approves without reading: with no send allowlist, the review is the only check on the recipient |
 | T2 | Model sends by calling raw provider tools, bypassing the facade | Policy hook gates every `mcp__<provider>__*` call by tool class; unknown tools blocked; WhatsApp/Telegram bridges refuse unsigned sends regardless | – |
 | T3 | Model fabricates an approval (`approval` field, "approved: true") | WhatsApp/Telegram: the approval step deletes any model-supplied `approval`, also when the account cannot approve, and the bridges verify Ed25519 proofs. Slack/Gmail: approval is a TUI decision inside the hook, there is no approval parameter to forge | – |
 | T4 | Model reads tokens or config, or changes permissions via files | Guard blocks `read/write/edit/ls/find/grep/bash` on this package's config, its Gmail token file, Pi's `mcp-auth.json`, every account's bridge data directory (except `outbox` and `downloads`), the downloaded bridges, and bridge commands that pair, log in or out, store credentials or uninstall, also with `--instance`; permissions change only in `/messaging`, never via tools | Not a sandbox: obfuscated shell commands may slip past path matching |

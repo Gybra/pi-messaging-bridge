@@ -6,8 +6,6 @@ export type AccountConfig = {
   account: string;
   label?: string;
   permissions: Operation[];
-  /** Conversations (IDs or addresses) that sends and drafts may target. */
-  sendTo: string[];
   /** When set, reads are limited to these conversations. */
   readFrom?: string[];
 };
@@ -17,7 +15,7 @@ export type BridgePaths = { whatsapp?: string; telegram?: string };
 
 export type Config = { version: 1; accounts: AccountConfig[]; bridges?: BridgePaths };
 
-export type AccountSettings = Pick<AccountConfig, "permissions" | "sendTo" | "readFrom">;
+export type AccountSettings = Pick<AccountConfig, "permissions" | "readFrom">;
 
 /** An account the registry knows, with what it can do right now. */
 export type AccountStatus = {

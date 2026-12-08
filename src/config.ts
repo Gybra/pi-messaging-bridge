@@ -10,13 +10,15 @@ export const OPERATIONS = ["read", "send", "draft", "mark_read", "labels"] as co
 // The bridges' instance-name rule: an account name is also a whatsapp-mcp/tg-mcp instance.
 const ACCOUNT_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const BRIDGE_PROVIDERS = ["whatsapp", "telegram"];
-const REQUIRED_KEYS = ["account", "permissions", "provider", "sendTo"];
+const REQUIRED_KEYS = ["account", "permissions", "provider"];
 const OPTIONAL_KEYS = ["label", "readFrom"];
+// Configs written before the send allowlist was removed; the field is dropped on load.
+const LEGACY_KEYS = ["sendTo"];
 const MAX_LIST = 500;
 
 export const EMPTY_CONFIG: Config = { version: 1, accounts: [] };
 /** What an account may do until the user grants more. */
-export const READ_ONLY: AccountSettings = { permissions: ["read"], sendTo: [] };
+export const READ_ONLY: AccountSettings = { permissions: ["read"] };
 
 export function configPath(agentDir: string): string {
   return join(agentDir, "pi-messaging-bridge.json");
@@ -39,7 +41,9 @@ export async function loadConfig(path: string): Promise<Config> {
   }
   const problem = configProblem(value);
   if (problem) throw new Error(`${path} is not a valid pi-messaging-bridge config (${problem}); fix or delete it`);
-  return value as Config;
+  const config = value as Config;
+  for (const account of config.accounts) for (const key of LEGACY_KEYS) delete (account as Record<string, unknown>)[key];
+  return config;
 }
 
 /** Writes the settings atomically, readable only by the user. The file never holds secrets. */
@@ -54,7 +58,7 @@ export async function saveConfig(path: string, config: Config): Promise<void> {
 
 export function accountSettings(config: Config, provider: ProviderId, account: string): AccountSettings {
   const entry = config.accounts.find((a) => a.provider === provider && a.account === account);
-  return entry ? { permissions: entry.permissions, sendTo: entry.sendTo, readFrom: entry.readFrom } : READ_ONLY;
+  return entry ? { permissions: entry.permissions, readFrom: entry.readFrom } : READ_ONLY;
 }
 
 /** Returns a copy of the config with one account's entry replaced or added. */
@@ -106,7 +110,7 @@ function configProblem(value: unknown): string | undefined {
 function accountProblem(value: unknown): string | undefined {
   if (!isObject(value)) return "not an object";
   const keys = Object.keys(value);
-  if (!REQUIRED_KEYS.every((k) => keys.includes(k)) || !keys.every((k) => REQUIRED_KEYS.includes(k) || OPTIONAL_KEYS.includes(k))) {
+  if (!REQUIRED_KEYS.every((k) => keys.includes(k)) || !keys.every((k) => REQUIRED_KEYS.includes(k) || OPTIONAL_KEYS.includes(k) || LEGACY_KEYS.includes(k))) {
     return `fields must be ${REQUIRED_KEYS.join(", ")} and optionally ${OPTIONAL_KEYS.join(", ")}`;
   }
   if (!PROVIDER_IDS.includes(value.provider as ProviderId)) return "unknown provider";
@@ -116,7 +120,6 @@ function accountProblem(value: unknown): string | undefined {
   if (!Array.isArray(permissions) || new Set(permissions).size !== permissions.length || !permissions.every((p) => OPERATIONS.includes(p as Operation))) {
     return `permissions must be distinct values of ${OPERATIONS.join(", ")}`;
   }
-  if (!isStringList(value.sendTo)) return "sendTo must be a list of non-empty strings";
   if (value.readFrom !== undefined && !isStringList(value.readFrom)) return "readFrom must be a list of non-empty strings";
   return undefined;
 }
