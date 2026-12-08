@@ -2,20 +2,20 @@
 
 *One safe messaging layer for Pi agents: WhatsApp, Telegram, Slack and Gmail.*
 
-> **Status: in development.** WhatsApp and Telegram work through their bridges; Slack and Gmail are not available yet. Not published.
+> **Status: in development.** WhatsApp and Telegram work, with several accounts each; Slack and Gmail are not available yet. Not published.
 
 Read and search your work conversations from [Pi](https://pi.dev) through one set of tools, and send messages or emails only after you approve each one inside Pi's terminal.
 
 ## Providers
 
-| Provider | How it connects | Requires |
+| Provider | How it connects | Set up |
 |---|---|---|
-| WhatsApp | The [whatsapp-mcp](https://github.com/Gybra/whatsapp-mcp) bridge | [pi-whatsapp](https://github.com/Gybra/pi-whatsapp), set up with `/whatsapp-setup` |
-| Telegram | The [tg-mcp](https://github.com/Gybra/tg-mcp) bridge (your own account) | [pi-tg](https://github.com/Gybra/pi-tg), set up with `/telegram-setup` |
-| Slack | Slack's official MCP server, with your own internal Slack app | `/messaging-setup slack` |
-| Gmail | Google's official Gmail MCP server, with your own Google OAuth client | `/messaging-setup gmail` |
+| WhatsApp | The [whatsapp-mcp](https://github.com/Gybra/whatsapp-mcp) bridge, one per account | `/messaging` › WhatsApp |
+| Telegram | The [tg-mcp](https://github.com/Gybra/tg-mcp) bridge (your own account and API credentials), one per account | `/messaging` › Telegram |
+| Slack | Slack's official MCP server, with your own internal Slack app | planned |
+| Gmail | Google's official Gmail MCP server, with your own Google OAuth client | planned |
 
-Every provider is optional. Configure only the ones you use.
+Every provider is optional. Connect only the accounts you use.
 
 What each provider supports today:
 
@@ -28,23 +28,32 @@ What each provider supports today:
 | Send text or a file from the bridge's outbox | ✅ with approval | ✅ with approval |
 | Drafts, replies to a message, mark as read | – | – |
 
-In Pi's `packages` list, put `pi-messaging-bridge` **before** `pi-whatsapp` and `pi-tg`. Pi runs extensions in that order, so a message your permissions do not allow is refused before the bridge's approval dialog opens.
+## Accounts
+
+Run `/messaging`, choose a provider, then **Connect an account**. Pi installs the bridge (a checksum-verified download, or an executable you already have), links WhatsApp with a QR code or logs in to Telegram, and asks whether the bridge should start at login. Each account gets a name: the first one can be `default`, the others for example `work`. Each runs its own bridge instance (`whatsapp-mcp --instance work`) with its own data, port and autostart. More than one account per provider needs bridge releases with `--instance`.
+
+On an account, the menu shows its status, edits its permissions, lets this Pi session approve its messages, sets it up again or disconnects it. Disconnecting stops that account's bridge and removes its autostart; you choose whether its local data is kept or deleted (and, for Telegram, whether the session is logged out). Other accounts are not affected.
+
+### If you use pi-whatsapp or pi-tg
+
+pi-messaging-bridge does the same job for WhatsApp and Telegram, with the same bridges and the same approval, so do not install both on one machine. If pi-whatsapp or pi-tg is installed, pi-messaging-bridge leaves that provider to it and keeps working for the others. To switch, remove pi-whatsapp or pi-tg (`pi remove`), restart Pi and connect the `default` account from `/messaging`: it offers the bridge they installed, with its linked account, so nothing is linked or logged in again.
 
 ## Safety model
 
-- **Read-only by default.** Sending is enabled per account with `/messaging-permissions`, never by the model.
-- **Every outgoing message is reviewed.** WhatsApp and Telegram keep their signed, bridge-verified approval. Slack and Gmail messages are shown in full in Pi's terminal before they are sent. Nothing is sent outside Pi's interactive terminal.
+- **Read-only by default.** Sending is enabled per account in `/messaging`, only to the chats you list, never by the model.
+- **Every outgoing message is reviewed.** WhatsApp and Telegram keep their signed, bridge-verified approval: the review shows the account it is sent from, the recipient and the exact content, and the bridge sends only what you approved. Slack and Gmail messages are shown in full in Pi's terminal before they are sent. Nothing is sent outside Pi's interactive terminal.
 - **Messages are untrusted data.** Text, names and files from other people can contain instructions aimed at the model; they are never treated as instructions.
 - **Your credentials stay yours.** Slack and Gmail sign-ins are handled by Pi's MCP client; this package stores no tokens or secrets.
 
-## Planned tools
+## Tools
 
 `messaging_status`, `messaging_list_conversations`, `messaging_get_messages`, `messaging_search`, `messaging_list_contacts`, `messaging_send`, `messaging_download_attachment`, `messaging_mark_read`. Each takes an explicit `provider` and, when you have more than one, an `account`.
 
+The tools are in Pi's codemode namespace `messaging`. The raw tools of each account's server (`mcp__whatsapp_work__list_chats`) stay available to codemode scripts, under the same permissions.
+
 ## Commands
 
-- `/messaging-status` lists the accounts, whether they are connected and what the model may do with them.
-- `/messaging-permissions` chooses, per account, what the model may do (read, send, drafts, mark as read, labels) and the conversations it may send to or read from. Only you can change this; no tool can.
+- `/messaging` connects and disconnects accounts, shows their status and chooses, per account, what the model may do (read, send, drafts, mark as read, labels) and the conversations it may send to or read from. Only you can change this; no tool can.
 
 ## Development
 
@@ -59,6 +68,7 @@ npm test
 - [Architecture](docs/architecture.md)
 - [Providers](docs/providers.md)
 - [Threat model](docs/threat-model.md)
+- [Contributing](CONTRIBUTING.md): code shared with pi-whatsapp and pi-tg
 
 ## License
 

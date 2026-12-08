@@ -8,7 +8,7 @@ Legend: ✅ supported and reliable today · 🟡 technically possible, not suppo
 
 | | WhatsApp | Telegram | Slack | Gmail |
 |---|---|---|---|---|
-| Backend (MVP) | whatsapp-mcp via pi-whatsapp | tg-mcp via pi-tg | Official Slack MCP server | Official Gmail MCP server |
+| Backend (MVP) | whatsapp-mcp, one instance per account, managed by this package | tg-mcp, one instance per account, managed by this package | Official Slack MCP server | Official Gmail MCP server |
 | API kind | Unofficial (whatsmeow, multi-device) | Official MTProto API, third-party client (gotd) | Official | Official |
 | Identity | Personal account, linked device | Personal account (user session) | User token of the user's own internal Slack app | User's Google account, user's own OAuth client |
 | Auth | QR pairing | QR or phone + code + 2FA, user's `api_id`/`api_hash` | OAuth 2.0 (confidential client, PKCE available) | OAuth 2.0 (Personal mode or Internal/External client) |
