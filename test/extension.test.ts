@@ -5,13 +5,14 @@ import { join } from "node:path";
 import test from "node:test";
 import { setup } from "../extensions/index.ts";
 import { configPath } from "../src/config.ts";
+import type { BridgeAccounts } from "../src/types/bridges.ts";
 import { fakeProvider } from "./helpers.ts";
 
 type Tool = { name: string; exposure: string; execute: (...args: unknown[]) => Promise<{ content: { text: string }[]; isError?: boolean }> };
 type Handler = (event: unknown, ctx: unknown) => Promise<{ block: boolean; reason: string } | undefined>;
 
 /** A Pi stand-in: records tools, handlers and commands; MCP tools are listed by name. */
-function fakePi(mcpTools: string[]) {
+function fakePi(mcpTools: string[], otherCommands: string[] = []) {
   const tools = new Map<string, Tool>();
   const handlers = new Map<string, Handler[]>();
   const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
@@ -20,6 +21,7 @@ function fakePi(mcpTools: string[]) {
     registerTool: (tool: Tool) => void tools.set(tool.name, tool),
     on: (event: string, handler: Handler) => void handlers.set(event, [...(handlers.get(event) ?? []), handler]),
     registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => Promise<void> }) => void commands.set(name, command),
+    getCommands: () => [...otherCommands, ...commands.keys()].map((name) => ({ name })),
     getAllTools: () => {
       if (loading) throw new Error("Extension runtime not initialized");
       return [...mcpTools, ...tools.keys()].map((name) => ({ name }));
@@ -28,17 +30,40 @@ function fakePi(mcpTools: string[]) {
   return { pi, tools, handlers, commands, loaded: () => void (loading = false) };
 }
 
-function start(mcpTools = ["mcp__whatsapp__list_chats", "mcp__whatsapp__list_messages", "mcp__whatsapp__send_message"], config?: unknown) {
+/** A bridge account manager that records what the extension asks of it. */
+function fakeBridges() {
+  const log: string[] = [];
+  const bridge: BridgeAccounts = {
+    provider: "whatsapp",
+    register: async (_ctx, accounts) => void log.push(`register ${accounts.join(",")}`),
+    approve: async (event, _ctx, account, tool) => {
+      if (tool !== "send_message") return undefined; // like the real one: only sends need approval
+      log.push(`approve ${account} ${tool}`);
+      (event.input as Record<string, unknown>).approval = { draft_id: "d", signature_b64: "s" };
+      return undefined;
+    },
+    connect: async () => {},
+    disconnect: async () => {},
+    status: async () => "ok",
+    pair: async () => {},
+    shutdown: async (reason) => void log.push(`shutdown ${reason}`),
+    guard: (event) => (JSON.stringify(event.input).includes("whatsapp-mcp/approver") ? "Blocked by the WhatsApp guard" : undefined),
+  };
+  return { bridge, log };
+}
+
+function start(mcpTools = ["mcp__whatsapp__list_chats", "mcp__whatsapp__list_messages", "mcp__whatsapp__send_message"], config?: unknown, otherCommands: string[] = []) {
   const agentDir = mkdtempSync(join(tmpdir(), "pmb-ext-"));
   // A connected WhatsApp account, read-only, unless the test brings its own config.
   const settings = config ?? { version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read"], sendTo: [] }] };
   writeFileSync(configPath(agentDir), typeof settings === "string" ? settings : JSON.stringify(settings));
-  const fake = fakePi(mcpTools);
-  setup(fake.pi as never, { agentDir, providers: [fakeProvider] });
+  const fake = fakePi(mcpTools, otherCommands);
+  const bridges = fakeBridges();
+  setup(fake.pi as never, { agentDir, providers: [fakeProvider], bridges: () => [bridges.bridge] });
   fake.loaded();
   const notices: string[] = [];
   const ctx = { ui: { notify: (m: string) => notices.push(m) } };
-  return { ...fake, agentDir, notices, ctx, sessionStart: () => fake.handlers.get("session_start")![0]({}, ctx) };
+  return { ...fake, agentDir, notices, ctx, log: bridges.log, sessionStart: () => fake.handlers.get("session_start")![0]({}, ctx) };
 }
 
 /** Runs a facade tool with an executeTool that first passes through the registered tool_call hook, as Pi does. */
@@ -99,7 +124,9 @@ test("an allowed send goes through once; provider errors are passed on unchanged
   await env.sessionStart();
   const ok = await run(env, "messaging_send", { provider: "whatsapp", conversationId: "123", text: "hi" });
   assert.equal(ok.isError, false);
-  assert.deepEqual(ok.calls, [{ name: "mcp__whatsapp__send_message", args: { recipient: "123", message: "hi" } }]);
+  // The policy allowed it, then the account's approval step added its proof to the same call.
+  assert.deepEqual(env.log.filter((l) => l.startsWith("approve")), ["approve default send_message"]);
+  assert.deepEqual(ok.calls, [{ name: "mcp__whatsapp__send_message", args: { recipient: "123", message: "hi", approval: { draft_id: "d", signature_b64: "s" } } }]);
   const outside = await run(env, "messaging_send", { provider: "whatsapp", conversationId: "999", text: "hi" });
   assert.deepEqual(outside.calls, []);
   assert.match(outside.text, /"999" is not in the send allowlist/);
@@ -146,4 +173,47 @@ test("unknown providers and accounts are explained to the model", async () => {
   await env.sessionStart();
   assert.match((await run(env, "messaging_search", { provider: "whatsapp", query: "x" })).text, /No whatsapp account is connected/);
   assert.match((await run(env, "messaging_search", { provider: "gmail", query: "x" })).text, /Unknown provider "gmail"/);
+});
+
+test("each configured bridge account is registered; sends of every account go to that account's approval", async () => {
+  const config = {
+    version: 1,
+    accounts: [
+      { provider: "whatsapp", account: "default", permissions: ["read"], sendTo: [] },
+      { provider: "whatsapp", account: "work", permissions: ["read", "send"], sendTo: ["123"] },
+    ],
+  };
+  const env = start(["mcp__whatsapp__list_chats", "mcp__whatsapp_work__list_chats", "mcp__whatsapp_work__send_message"], config);
+  await env.sessionStart();
+  assert.deepEqual(env.log, ["register default,work"]);
+  const hook = env.handlers.get("tool_call")![0];
+  const input = { recipient: "123", message: "hi", approval: { draft_id: "forged", signature_b64: "x" } };
+  assert.equal(await hook({ toolName: "mcp__whatsapp_work__send_message", input }, {}), undefined);
+  assert.deepEqual(env.log.at(-1), "approve work send_message");
+  assert.match((await hook({ toolName: "mcp__whatsapp__send_message", input: { recipient: "123", message: "hi" } }, {}))!.reason, /Sending is not enabled for the whatsapp account "default"/);
+  assert.equal(env.log.filter((l) => l.startsWith("approve")).length, 1, "a send the policy blocks never reaches the approval step");
+  await env.handlers.get("session_shutdown")![0]({ reason: "quit" }, {});
+  assert.equal(env.log.at(-1), "shutdown quit");
+});
+
+test("with pi-whatsapp installed, WhatsApp is left to it and the other providers keep working", async () => {
+  const env = start(undefined, undefined, ["whatsapp-setup"]);
+  await env.sessionStart();
+  assert.deepEqual(env.log, ["register "], "no WhatsApp server is registered");
+  assert.match(env.notices.join("\n"), /pi-whatsapp is installed, so this package leaves whatsapp to it/);
+  const hook = env.handlers.get("tool_call")![0];
+  assert.equal(await hook({ toolName: "mcp__whatsapp__send_message", input: { recipient: "1", message: "x" } }, {}), undefined, "pi-whatsapp's own approval handles its sends");
+  assert.match((await run(env, "messaging_search", { provider: "whatsapp", query: "x" })).text, /Unknown provider "whatsapp"/);
+  assert.equal(env.tools.get("messaging_send")!.exposure, "hidden");
+  const silent = start(undefined, { version: 1, accounts: [] }, ["whatsapp-setup"]);
+  await silent.sessionStart();
+  assert.deepEqual(silent.notices, [], "no notice when this package has no WhatsApp account");
+});
+
+test("the bridges' guards apply to every file and shell call; /messaging replaces the old commands", async () => {
+  const env = start();
+  await env.sessionStart();
+  const hook = env.handlers.get("tool_call")![0];
+  assert.match((await hook({ toolName: "read", input: { path: "~/.local/share/whatsapp-mcp/approver.json" } }, {}))!.reason, /WhatsApp guard/);
+  assert.deepEqual([...env.commands.keys()], ["messaging"]);
 });

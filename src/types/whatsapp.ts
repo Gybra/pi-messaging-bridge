@@ -1,5 +1,6 @@
 // Types of the whatsapp bridge code, copied from pi-whatsapp (541a222), src/types/.
 import type { BRIDGE_STATES } from "../bridges/whatsapp/bridge-client.ts";
+import type { Config } from "./config.ts";
 import type { ExtensionContext, ToolCallEvent, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import type { KINDS } from "../bridges/whatsapp/protocol.ts";
 export type SendKind = (typeof KINDS)[number];
@@ -83,13 +84,19 @@ export type BridgeRelease = { version: string | null; assets: Record<string, { f
 
 export type ConfiguredServer = { source: string; command?: unknown; args?: unknown };
 
-export type Deps = {
+/** What the WhatsApp accounts need from Pi and the system; tests replace the OS-facing parts. */
+export type WhatsAppDeps = {
   agentDir: string;
+  /** The default account's data directory, or "" when it cannot be determined. */
   dataDir(): string;
   release: BridgeRelease;
   platform: NodeJS.Platform;
   arch: string;
   fetchImpl?: typeof fetch;
   createSigner(): SessionSigner;
-  connect(): BridgeClient | Promise<BridgeClient>;
+  /** Opens the API client of an account's bridge. */
+  connect(bridgePath: string, account: string, dataDir: string): Promise<BridgeClient>;
+  config(): Config;
+  /** Saves the config and refreshes the accounts, servers and tools of this session. */
+  save(next: Config): Promise<void>;
 };
