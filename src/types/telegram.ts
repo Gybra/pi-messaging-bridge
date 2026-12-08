@@ -1,5 +1,6 @@
 // Types of the telegram bridge code, copied from pi-tg (48c1af8), src/types/.
 import type { CODE_TYPES, STATES as BRIDGE_STATES } from "../bridges/telegram/bridge-cli.ts";
+import type { Config } from "./config.ts";
 import type { ExtensionContext, ToolCallEvent, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import type { KINDS, PEER_KINDS } from "../bridges/telegram/protocol.ts";
 import type { STATES as RUNTIME_STATES } from "../bridges/telegram/bridge-client.ts";
@@ -90,13 +91,21 @@ export type LoginProcess = {
 
 export type BridgeRelease = { version: string | null; assets: Record<string, { file: string; sha256: string }> };
 
-export type Deps = {
+export type ConfiguredServer = { source: string; command?: unknown; args?: unknown };
+
+/** What the Telegram accounts need from Pi and the system; tests replace the OS-facing parts. */
+export type TelegramDeps = {
   agentDir: string;
+  /** The default account's data directory, or "" when it cannot be determined. */
   dataDir(): string;
   release: BridgeRelease;
   platform: NodeJS.Platform;
   arch: string;
   fetchImpl?: typeof fetch;
   createSigner(): SessionSigner;
-  connect(bridgePath: string): BridgeClient | Promise<BridgeClient>;
+  /** Opens the API client of an account's bridge. */
+  connect(bridgePath: string, account: string, dataDir: string): Promise<BridgeClient>;
+  config(): Config;
+  /** Saves the config and refreshes the accounts, servers and tools of this session. */
+  save(next: Config): Promise<void>;
 };

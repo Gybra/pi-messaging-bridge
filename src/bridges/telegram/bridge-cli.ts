@@ -1,6 +1,7 @@
 // Copied from pi-tg (48c1af8), src/bridge-cli.ts; keep in sync (CONTRIBUTING.md).
 import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { instanceArgs } from "../instance.ts";
 import type { BridgeStatus, LoginEvent, LoginProcess } from "../../types/telegram.ts";
 
 // Runs the installed tg-mcp executable directly, never through a shell.
@@ -50,13 +51,13 @@ function parseStatus(text: string): BridgeStatus {
   return s as BridgeStatus;
 }
 
-export async function bridgeStatus(bridgePath: string): Promise<BridgeStatus> {
-  return parseStatus(await runBridgeCommand(bridgePath, ["status", "--json"], { timeoutMs: 15_000 }));
+export async function bridgeStatus(bridgePath: string, account: string): Promise<BridgeStatus> {
+  return parseStatus(await runBridgeCommand(bridgePath, [...instanceArgs(account), "status", "--json"], { timeoutMs: 15_000 }));
 }
 
 /** Trusts this Pi session's public key to approve messages. Returns the bridge's fingerprint of it. */
-export async function pairPi(bridgePath: string, publicKeyB64: string): Promise<string> {
-  const out = await runBridgeCommand(bridgePath, ["pair-pi"], { input: publicKeyB64 + "\n" });
+export async function pairPi(bridgePath: string, account: string, publicKeyB64: string): Promise<string> {
+  const out = await runBridgeCommand(bridgePath, [...instanceArgs(account), "pair-pi"], { input: publicKeyB64 + "\n" });
   try {
     const id = (JSON.parse(out) as { approver_id?: unknown }).approver_id;
     if (typeof id === "string" && /^[0-9a-f]{64}$/.test(id)) return id;
@@ -67,8 +68,8 @@ export async function pairPi(bridgePath: string, publicKeyB64: string): Promise<
 }
 
 /** Stores the user's Telegram API credentials in the bridge's private config. */
-export async function setApp(bridgePath: string, credentials: { api_id: number; api_hash: string }): Promise<void> {
-  await runBridgeCommand(bridgePath, ["set-app"], { input: JSON.stringify(credentials) + "\n" });
+export async function setApp(bridgePath: string, account: string, credentials: { api_id: number; api_hash: string }): Promise<void> {
+  await runBridgeCommand(bridgePath, [...instanceArgs(account), "set-app"], { input: JSON.stringify(credentials) + "\n" });
 }
 
 const text = (value: unknown, max: number) => (typeof value === "string" && PLAIN.test(value) ? value.slice(0, max) : "");
@@ -103,8 +104,8 @@ function parseLoginEvent(line: string): LoginEvent | undefined {
 }
 
 /** Runs `tg-mcp login --json`, passing each valid event to onEvent. */
-export function startLogin(bridgePath: string, method: "qr" | "phone", onEvent: (event: LoginEvent) => void): LoginProcess {
-  const child = spawn(bridgePath, ["login", "--json", "--method", method], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+export function startLogin(bridgePath: string, account: string, method: "qr" | "phone", onEvent: (event: LoginEvent) => void): LoginProcess {
+  const child = spawn(bridgePath, [...instanceArgs(account), "login", "--json", "--method", method], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-4000)));
   child.stdin.on("error", () => {}); // the process may exit before reading an answer

@@ -39,9 +39,10 @@ export function createProof(draft: ReviewedDraft, signer: SessionSigner, nowSeco
 }
 
 const OUTGOING_TOOLS = {
-  mcp__telegram__send_message: "text",
-  mcp__telegram__send_file: "file",
-  mcp__telegram__send_audio_message: "voice",
+  // Raw tool names: every account's server has them under its own prefix; the caller strips it.
+  send_message: "text",
+  send_file: "file",
+  send_audio_message: "voice",
 } as const;
 
 export function isOutgoingTelegramCall(event: { toolName: string }): boolean {
@@ -75,7 +76,7 @@ function bridgeFailure(error: unknown): string {
   if (error instanceof BridgeError && error.detail) return `${error.detail} ${NOT_SENT}`;
   switch (code) {
     case "not_paired":
-      return `This Pi session is not paired with the Telegram bridge, so it cannot approve messages; the user can run /telegram-pair. ${NOT_SENT}`;
+      return `This Pi session is not paired with the Telegram bridge, so it cannot approve messages; the user is asked to allow it before the first message, or can allow it from /messaging. ${NOT_SENT}`;
     case "unreachable":
     case "offline":
     case "timeout":

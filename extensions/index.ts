@@ -6,6 +6,11 @@ import { createSessionSigner } from "../src/bridges/whatsapp/approval.ts";
 import { bridgeStatus } from "../src/bridges/whatsapp/bridge-cli.ts";
 import { createBridgeClient } from "../src/bridges/whatsapp/bridge-client.ts";
 import { bridgeDataDir, loadBridgeToken } from "../src/bridges/whatsapp/paths.ts";
+import { createTelegramAccounts } from "../src/bridges/telegram/accounts.ts";
+import { createSessionSigner as createTelegramSigner } from "../src/bridges/telegram/approval.ts";
+import { bridgeStatus as telegramStatus } from "../src/bridges/telegram/bridge-cli.ts";
+import { createBridgeClient as createTelegramClient } from "../src/bridges/telegram/bridge-client.ts";
+import { bridgeDataDir as telegramDataDir, loadBridgeToken as loadTelegramToken } from "../src/bridges/telegram/paths.ts";
 import { configPath, EMPTY_CONFIG, loadConfig, saveConfig } from "../src/config.ts";
 import { protectedToolCall } from "../src/guard.ts";
 import { messagingMenu } from "../src/menu.ts";
@@ -61,6 +66,20 @@ function defaultDeps(): Deps {
           const port = (await bridgeStatus(path, account)).api_port || (account === DEFAULT_ACCOUNT ? 8080 : 0);
           if (!port) throw new Error("its bridge has not run yet");
           return createBridgeClient(await loadBridgeToken(dataDir), { port });
+        },
+        ...access,
+      }),
+      createTelegramAccounts(pi, {
+        agentDir,
+        dataDir: () => orEmpty(() => telegramDataDir()),
+        release: JSON.parse(readFileSync(new URL("../telegram-bridge-release.json", import.meta.url), "utf8")) as BridgeRelease,
+        platform: process.platform,
+        arch: process.arch,
+        createSigner: () => createTelegramSigner(),
+        connect: async (path, account, dataDir) => {
+          const port = (await telegramStatus(path, account)).api_port;
+          if (!port) throw new Error("its bridge has no API port yet");
+          return createTelegramClient(await loadTelegramToken(dataDir), { port });
         },
         ...access,
       }),

@@ -25,7 +25,7 @@ function fileDraft(name: string, mime: string, content: Uint8Array, message = ""
 }
 
 /** Runs reviewDraft with a fake Pi UI and returns the live review component. */
-function startReview(draft: ReviewedDraft, options: { mode?: string; preview?: Uint8Array; rows?: number; signal?: AbortSignal } = {}) {
+function startReview(draft: ReviewedDraft, options: { mode?: string; preview?: Uint8Array; rows?: number; signal?: AbortSignal; from?: string } = {}) {
   let view: (DraftReview & { dispose?(): void }) | undefined;
   let customCalls = 0;
   let customOptions: unknown;
@@ -44,7 +44,7 @@ function startReview(draft: ReviewedDraft, options: { mode?: string; preview?: U
         }),
     },
   };
-  const result = reviewDraft(ctx as never, draft, options.signal ?? new AbortController().signal, options.preview);
+  const result = reviewDraft(ctx as never, draft, options.signal ?? new AbortController().signal, options.preview, options.from);
   return { result, view: () => view!, opened, customCalls: () => customCalls, customOptions: () => customOptions };
 }
 
@@ -94,6 +94,12 @@ test("makes hidden characters in the recipient's name visible", () => {
   const { view } = startReview(draftWith({ peer_name: "Ada\u202Eecila" }));
   const screen = view().render(120).join("\n");
   assert.ok(screen.includes("⟨U+202E⟩") && !screen.includes("\u202E") && /1 hidden or control character/.test(screen), screen);
+});
+
+test("names the account in Pi next to the account ID the bridge signed, escaped", () => {
+  const screen = startReview(draftWith({}), { from: 'account "work"\u202E in Pi' }).view().render(80).join("\n");
+  assert.match(screen, /From your Telegram account \d+ · account "work"⟨U\+202E⟩ in Pi/);
+  assert.doesNotMatch(startReview(draftWith({})).view().render(80).join("\n"), / · account/);
 });
 
 test("cancel is the default and approval needs a deliberate choice", async () => {

@@ -180,14 +180,14 @@ export class DraftReview implements Component {
  * Shows the exact operation the bridge froze and asks the user to approve it.
  * Resolves false on cancel, abort, missing interactive TUI or a preview that does not match.
  */
-export async function reviewDraft(ctx: ExtensionContext, draft: ReviewedDraft, signal: AbortSignal, preview?: Uint8Array): Promise<boolean> {
+export async function reviewDraft(ctx: ExtensionContext, draft: ReviewedDraft, signal: AbortSignal, preview?: Uint8Array, from?: string): Promise<boolean> {
   if (ctx.mode !== "tui" || !ctx.hasUI || signal.aborted) return false;
   const attachment = draft.payload.attachment;
   if (attachment && !matchesAttachment(attachment, preview)) return false;
   const prepared = attachment && preview ? await preparePreview(attachment, preview) : undefined;
   try {
     if (signal.aborted) return false;
-    const lines = reviewLines(draft, prepared);
+    const lines = reviewLines(draft, prepared, from);
     return await ctx.ui.custom<boolean>((tui, theme, _keybindings, done) => {
       let finished = false;
       const onAbort = () => finish(false);
@@ -212,7 +212,8 @@ export async function reviewDraft(ctx: ExtensionContext, draft: ReviewedDraft, s
   }
 }
 
-function reviewLines(draft: ReviewedDraft, preview?: PreparedPreview): ReviewLine[] {
+/** `from` names the account in this package (one approval controller per account); the ID comes from the bridge. */
+function reviewLines(draft: ReviewedDraft, preview?: PreparedPreview, from?: string): ReviewLine[] {
   const p = draft.payload;
   // The name is the peer's own text: untrusted, so escaped. IDs and usernames are validated by the protocol.
   const name = escapeReviewText(p.peer_name || "(no name)");
@@ -222,7 +223,7 @@ function reviewLines(draft: ReviewedDraft, preview?: PreparedPreview): ReviewLin
   const lines: ReviewLine[] = [
     { text: `Send this ${KIND_LABEL[p.kind]} to ${name.text}${username}`, tone: "title" },
     { text: `Recipient: ${AUDIENCE[p.peer_kind]} · ${p.peer_id}` },
-    { text: `From your Telegram account ${p.account_id}`, tone: "muted" },
+    { text: `From your Telegram account ${p.account_id}${from ? ` · ${escapeReviewText(from).text}` : ""}`, tone: "muted" },
   ];
   let hidden = name.hidden + message.hidden + (inline?.hidden ?? 0);
   if (p.attachment) {
