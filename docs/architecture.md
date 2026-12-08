@@ -96,7 +96,7 @@ No `src/providers/<p>/` directory contains network code in the MVP: each is a ma
 | WhatsApp | `mcp__whatsapp__*` registered by **pi-whatsapp** | pi-whatsapp (`/whatsapp-setup`), signed approval verified by whatsapp-mcp | none needed |
 | Telegram | `mcp__telegram__*` registered by **pi-tg** | pi-tg (`/telegram-setup`), signed approval verified by tg-mcp | none needed |
 | Slack | Official Slack MCP server, registered by **this package** per workspace | This package: `/messaging-setup slack`, Pi OAuth, review in policy hook | `@slack/web-api` provider (mark read, workspaces that block MCP) |
-| Gmail | Official Gmail MCP server, registered by **this package** per mailbox | This package: `/messaging-setup gmail`, Pi OAuth, review in policy hook | Notifications already use Gmail REST with this package's own sign-in (D8); the same path can cover attachment download and a true read-only scope |
+| Gmail | Official Gmail MCP server, registered by **this package** per mailbox | This package: `/messaging-setup gmail`, Pi OAuth, review in policy hook `@googleapis/gmail` provider, only if the read-only MCP test (S2) shows a gap that matters (D8) |
 
 Why MCP first for Slack and Gmail:
 
@@ -159,10 +159,10 @@ type Call = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
 | contacts | ✅ | ✅ | ✅ | – (participants from mail) |
 | unread | – | ✅ | – | ✅ |
 | mark_read | – | – (implicit) | – (fallback) | ✅ |
-| download | ✅ | ✅ | ✅ | – (fallback) |
+| download | ✅ | ✅ | later | later |
 | send / reply | ✅ / – | ✅ / – | ✅ / ✅ | ✅ / ✅ |
 | draft | – | – | ✅ | ✅ |
-| attach (outbound) | ✅ outbox | ✅ outbox | later | ✅ |
+| attach (outbound) | ✅ outbox | ✅ outbox | later | later |
 | labels | – | – | – | ✅ (raw tools) |
 
 ## 6. Common data model and identifiers
@@ -254,7 +254,8 @@ sequenceDiagram
 - **Single enforcement point.** The policy hook classifies every `mcp__whatsapp__*`, `mcp__telegram__*`, `mcp__slack_*__*`, `mcp__gmail_*__*` call with the provider's `toolClasses` table. Unknown tools of these servers are blocked (fail closed). The facade gets no bypass: it calls the same tools.
 - **Read-only default.** New accounts get `read` only. `send`, `draft`, `mark_read`, `labels` are granted per account in `/messaging-permissions` (TUI only, never by a tool).
 - **Allowlists.** Per account: `sendTo` (required for `send`; conversation IDs or email addresses/domains) and optional `readFrom`. When `readFrom` is set, raw read tools of that account are blocked and reads must go through the facade, which filters results.
-- **Approval.** WhatsApp/Telegram: unchanged signed protocol. Slack/Gmail: per-operation review in the TUI with the same escaping rules as pi-tg (`⟨U+…⟩` for control/invisible characters, Cancel default, full content, no model summary), interactive mode only, one at a time, never retried.
+- **Approval.** WhatsApp/Telegram: unchanged signed protocol (the bridge freezes account, recipient, text and file bytes). Slack/Gmail: per-operation review in the TUI with the same escaping rules as pi-tg (`⟨U+…⟩` for control/invisible characters, Cancel default, full content, no model summary), interactive mode only, one at a time, never retried. The review shows the **account** (label plus email address or workspace), **every recipient** (to, cc, bcc; channel and thread), the subject and the **exact text** that will be sent. The approval covers exactly those values for that one call: any difference is a new call and a new review, and an approval is never reused.
+- **The MCP server's own confirmations.** Pi declares no MCP elicitation support, so a server cannot ask the user to confirm through Pi; our review is the only confirmation. Whether the Slack and Gmail send tools depend on elicitation is checked in S2/S4 before any send is built.
 - **Untrusted content.** Facade results wrap message text and names in an explicit untrusted-data envelope and truncate long bodies; tool descriptions repeat that content is data, not instructions.
 
 ## 9. New-message notifications
@@ -267,8 +268,8 @@ Pi constraint: `ctx.executeTool` exists only inside a running tool (`extensions.
 |---|---|---|---|
 | WhatsApp | Push: whatsapp-mcp `GET /api/events` (events protocol v1, NDJSON over the loopback API) | Local only | Bridge path from pi-whatsapp's config (read-only), `api-token` read with pi-tg's ownership/permission checks, fixed address `127.0.0.1:8080` |
 | Telegram | Push: tg-mcp `GET /api/events` (same protocol, Telegram identifiers) | Local only | Bridge path from pi-tg's config, port from `tg-mcp status --json` (`api_port`), same token checks |
-| Slack | Push: Socket Mode WebSocket, user-scope message events | Slack | App-level token (`xapp-`, `connections:write`) in an environment variable; Node's built-in `WebSocket` |
-| Gmail | Poll `users.history.list` from the last `historyId`, then `users.messages.get` with `format=metadata` (sender, subject, no body), every 5 min (minimum 2) | Google | Own OAuth sign-in with `gmail.metadata` scope, plain `fetch` (D8) |
+| Slack | **Deferred.** Later: Socket Mode push, user-scope message events | Slack | App-level token (`xapp-`, `connections:write`) in an environment variable |
+| Gmail | **Deferred.** Later: poll `users.history.list` every 5 min (minimum 2) with `format=metadata` | Google | Needs direct API access (D8) |
 
 The bridges' event stream (events protocol v1, documented in each bridge's `docs/events-protocol-v1.md`):
 
@@ -327,6 +328,7 @@ AGENTS.md was copied faithfully from pi-tg; these rules conflicted with the requ
 | Another extension mutating `event.input` after the Slack/Gmail review | What is sent could differ from what was reviewed | Cannot be fully prevented in-process: documented limit of C1(a); option C1(b) removes it |
 | Slack OAuth redirect: loopback `http://127.0.0.1` acceptance, admin approval, internal-app requirement | Setup blocked in some workspaces | Verify with a test workspace before building; fallback `@slack/web-api` with the same restrictions minus MCP |
 | Gmail MCP: tools still rolling out, offline access with Pi's OAuth flow, no attachment download | Hourly re-sign-in or missing features | Verify before building; fallback REST provider for downloads |
+| Slack/Gmail send tools may expect MCP elicitation, which Pi does not support | A send could fail, or the server could skip a confirmation we rely on | Our review is the confirmation either way; S2/S4 check tool annotations and server capabilities before sends are built |
 | Gmail MCP scopes are all restricted and include modify/compose | Read-only only by policy, not by grant | Document; SDK fallback with `gmail.readonly` for strict read-only accounts |
 | WhatsApp unofficial client | Account restriction | Unchanged from pi-whatsapp; README warning |
 | Notifier depends on pi-whatsapp/pi-tg config files to find the bridges | A change in that format breaks notifications (reads and sends unaffected) | Read-only access, strict parsing, failure reported in `/messaging-status`; the event route itself is a documented protocol |
@@ -366,4 +368,4 @@ AGENTS.md was copied faithfully from pi-tg; these rules conflicted with the requ
 | D5 | Client secret storage | **Decided:** environment variable on every OS |
 | D6 | Gmail: Personal-mode client for `@gmail.com`, Internal client for Workspace; accept that the MCP server's scopes include modify/compose | **Decided:** yes; SDK read-only fallback only if asked |
 | D7 | Slack: user token via internal app; who creates the app in each workspace (you or the workspace admin) | **Decided:** user token, internal app per workspace |
-| D8 | Gmail notifications need direct API access (background code cannot use Pi's MCP connection): own OAuth sign-in, `gmail.metadata` scope, plain `fetch`, refresh token in a 0600 file | **Decided:** direct API accepted. Open: keep the MCP server for the tools (two Gmail sign-ins when notifications are on) or move Gmail entirely to REST (one sign-in, read-only scope, attachment download) |
+| D8 | Direct REST adapters for Gmail or Slack | **Decided:** none before the official MCP servers have been tried read-only (S2 on a test Gmail mailbox, S4 on an authorized internal Slack workspace). Slack and Gmail attachments and background sync (notifications) are deferred; a REST adapter is written only for a gap S2/S4 shows to matter |
