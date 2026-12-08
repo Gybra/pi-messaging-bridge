@@ -286,30 +286,66 @@ test("a declined pairing blocks the send without retrying", async () => {
   assert.equal(reviews.length, 0);
 });
 
+/** A draft the bridge prepared for another Pi session's key. */
+const otherSessionDraft = (message: string) => ({
+  version: 1,
+  draft_id: "1".repeat(32),
+  recipient_jid: "x@s.whatsapp.net",
+  message,
+  kind: "text",
+  attachment: null,
+  expires_at: NOW + 120,
+});
+
 test("a bridge that trusts another session's key asks to pair this one, and drops that draft", async () => {
   const other = createSessionSigner();
+  const cancelled: string[] = [];
   let paired = false;
   const h = setup({
     ensurePaired: async () => (paired = true),
     client: {
       async prepare(input, signal) {
-        if (!paired) return wireFor(((message: string) => ({ version: 1, draft_id: "1".repeat(32), recipient_jid: "x@s.whatsapp.net", message, kind: "text", attachment: null, expires_at: NOW + 120 }))(input.message), other.publicKeyB64);
-        return fakeClient(sessionSigner!).client.prepare(input, signal);
+        if (!paired) return wireFor(otherSessionDraft(input.message), other.publicKeyB64);
+        return fakeClient(h.signer).client.prepare(input, signal);
       },
       async cancel(id) {
         cancelled.push(id);
       },
     },
   });
-  const cancelled: string[] = [];
-  const sessionSigner: SessionSigner | undefined = h.signer;
   const event = sendEvent({ recipient: "12025550123", message: "hi" });
   assert.equal(await h.controller.handle(event as never, tuiCtx()), undefined);
   assert.ok(paired);
   assert.deepEqual(cancelled, ["1".repeat(32)]);
   assert.equal(h.reviews.length, 1);
   assert.ok(event.input.approval);
-  const declined = setup({ ensurePaired: async () => false, client: { prepare: async (input) => wireFor(((message: string) => ({ version: 1, draft_id: "1".repeat(32), recipient_jid: "x@s.whatsapp.net", message, kind: "text", attachment: null, expires_at: NOW + 120 }))(input.message), other.publicKeyB64) } });
-  assert.match((await declined.controller.handle(sendEvent({ recipient: "12025550123", message: "hi" }) as never, tuiCtx()))?.reason ?? "", /not paired/);
-  assert.equal(declined.reviews.length, 0);
+});
+
+test("a declined pairing after another session's draft blocks without a review", async () => {
+  const other = createSessionSigner();
+  const h = setup({
+    ensurePaired: async () => false,
+    client: { prepare: async (input) => wireFor(otherSessionDraft(input.message), other.publicKeyB64) },
+  });
+  const result = await h.controller.handle(sendEvent({ recipient: "12025550123", message: "hi" }) as never, tuiCtx());
+  assert.match(result?.reason ?? "", /not paired/);
+  assert.equal(h.reviews.length, 0);
+});
+
+test("a send stopped while another session's draft is cancelled does not ask to pair", async () => {
+  const other = createSessionSigner();
+  const turn = new AbortController();
+  let asked = 0;
+  const h = setup({
+    ensurePaired: async () => (asked++, true),
+    client: {
+      prepare: async (input) => wireFor(otherSessionDraft(input.message), other.publicKeyB64),
+      async cancel() {
+        turn.abort();
+      },
+    },
+  });
+  assert.equal((await h.controller.handle(sendEvent({ recipient: "12025550123", message: "hi" }) as never, tuiCtx(turn.signal)))?.block, true);
+  assert.equal(asked, 0);
+  assert.equal(h.reviews.length, 0);
 });

@@ -130,6 +130,7 @@ export function createApprovalController(
       if (!(error instanceof BridgeError && error.code === "not_paired")) throw error;
       refusal = error;
     }
+    signal.throwIfAborted(); // the user stopped the send: do not ask to pair
     if (!ensurePaired || !(await ensurePaired(ctx))) throw refusal;
     return client.prepare(input, signal);
   }
