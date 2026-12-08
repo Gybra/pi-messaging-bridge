@@ -213,3 +213,16 @@ test("the bridges' guards apply to every file and shell call; /messaging replace
   assert.match((await hook({ toolName: "read", input: { path: "~/.local/share/whatsapp-mcp/approver.json" } }, {}))!.reason, /WhatsApp guard/);
   assert.deepEqual([...env.commands.keys()], ["messaging"]);
 });
+
+test("a provider's server that is not an account here is blocked, also while the config is unreadable", async () => {
+  const env = start(["mcp__whatsapp__list_chats", "mcp__whatsapp_old__list_chats"]);
+  await env.sessionStart();
+  const hook = env.handlers.get("tool_call")![0];
+  assert.match((await hook({ toolName: "mcp__whatsapp_old__list_chats", input: {} }, {}))!.reason, /not a connected account of pi-messaging-bridge/);
+  assert.equal(await hook({ toolName: "mcp__whatsapp__list_chats", input: {} }, {}), undefined);
+  assert.equal(await hook({ toolName: "mcp__github__list_issues", input: {} }, {}), undefined, "other servers are not this package's business");
+  const broken = start(undefined, "{ broken");
+  await broken.sessionStart();
+  const brokenHook = broken.handlers.get("tool_call")![0];
+  assert.match((await brokenHook({ toolName: "mcp__whatsapp__list_messages", input: { chat_jid: "a@s.whatsapp.net" } }, {}))!.reason, /not a connected account/);
+});

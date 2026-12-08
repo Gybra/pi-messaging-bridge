@@ -17,7 +17,15 @@ const DATA_DIR_SUFFIXES = ["application support/tg-mcp", ".local/share/tg-mcp", 
 // Bridge commands that pair an approver, store credentials, log in or out, or delete data.
 const PROTECTED_COMMAND = /(^|[\s/"'])pair-pi\b|tg-mcp(\.exe)?["']?\s+(--instance\s+\S+\s+)?(set-app|login|logout|uninstall|setup)\b/;
 
-const normalize = (s: string) => s.replace(/\\ /g, " ").replace(/\\/g, "/").replace(/\/{2,}/g, "/").toLowerCase();
+// Adapted: "." and "dir/.." segments are resolved, so an equivalent spelling of a protected path still matches.
+function normalize(s: string): string {
+  let text = s.replace(/\\ /g, " ").replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/\/\.(?=\/|$)/g, "").toLowerCase();
+  for (let before = ""; before !== text; ) {
+    before = text;
+    text = text.replace(/\/(?!\.\.(?:\/|$))[^/\s"'`;|&]+\/\.\.(?=\/|$)/, "");
+  }
+  return text;
+}
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Returns why the call is blocked, or undefined when it may run. */

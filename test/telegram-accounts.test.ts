@@ -35,7 +35,7 @@ function bridgeWithState(dir: string) {
   };
 }
 
-function fakeCtx(answers: { confirm?: boolean[]; select?: string[] } = {}) {
+function fakeCtx(answers: { confirm?: boolean[]; select?: string[]; input?: string[] } = {}) {
   const notices: { message: string; level: string }[] = [];
   const asked: string[] = [];
   const ctx = {
@@ -50,7 +50,7 @@ function fakeCtx(answers: { confirm?: boolean[]; select?: string[] } = {}) {
         const answer = answers.select?.shift();
         return answer === undefined ? undefined : options.find((o) => o.startsWith(answer));
       },
-      input: async (title: string) => (asked.push(title), undefined),
+      input: async (title: string) => (asked.push(title), answers.input?.shift()),
     },
   };
   return { ctx: ctx as never, notices, asked };
@@ -179,4 +179,44 @@ test("the guard covers every account's data and its login commands", () => {
   assert.ok(blocked(`cat ${join(env.dataRoot, "tg-mcp-work")}/session.json`));
   assert.ok(blocked("tg-mcp --instance work logout"));
   assert.equal(blocked("tg-mcp --instance work status --json"), undefined);
+});
+
+test("overlapping first sends of an account share one approval and its one-at-a-time lock", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let prepares = 0;
+  const bridgeClient = {
+    prepare: async () => {
+      prepares++;
+      await gate;
+      throw new BridgeError("unreachable");
+    },
+    cancel: async () => {},
+  } as unknown as BridgeClient;
+  const env = setup({ version: 1, accounts: [account("work")], bridges: { telegram: "/opt/tg-mcp" } }, async () => (await new Promise((resolve) => setTimeout(resolve, 20)), bridgeClient));
+  const { ctx } = fakeCtx();
+  await env.accounts.register(ctx, []); // creates the session's approval key
+  const send = () => env.accounts.approve({ toolName: "mcp__telegram_work__send_message", input: { recipient: "user:1000002", message: "hi" } } as never, ctx, "work", "send_message");
+  const first = send();
+  const pending = send();
+  // Without a shared controller the second send would wait for the bridge too: give up after 2 s.
+  const second = await Promise.race([pending, new Promise<undefined>((resolve) => setTimeout(resolve, 2000))]);
+  release();
+  await pending;
+  assert.match(second?.reason ?? "", /Another Telegram message is waiting for approval/);
+  assert.equal((await first)?.block, true);
+  assert.equal(prepares, 1);
+  assert.equal(env.connects.length, 1, "one connection and one controller for the account");
+});
+
+test("a bridge that serves one account can be swapped for another executable when adding a second", posix, async () => {
+  const old = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-tg-old-")));
+  const next = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-tg-new-")));
+  next.setStatus("work", { running: true, configured: true, logged_in: true });
+  const env = setup({ version: 1, accounts: [account("default")], bridges: { telegram: old.path } });
+  const { ctx, asked } = fakeCtx({ confirm: [true], select: ["Use an existing"], input: [next.path] });
+  await env.accounts.connect(ctx, "work");
+  assert.match(asked[0], /cannot run more than one Telegram account: it needs a tg-mcp release with --instance/);
+  assert.equal(env.config().bridges?.telegram, next.path);
+  assert.deepEqual(env.config().accounts.map((a) => a.account), ["default", "work"]);
 });

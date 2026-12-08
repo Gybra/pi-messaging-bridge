@@ -123,6 +123,15 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     },
   };
   const bridges = deps.bridges(pi, access);
+
+  // A provider's server that is not one of its accounts here (an old mcp.json entry, or every
+  // server while the config is unreadable) is blocked, so no raw call skips the permissions.
+  // A provider another package manages is left to that package.
+  function unmanagedServer(toolName: string): { block: true; reason: string } | undefined {
+    const provider = deps.providers.find((p) => !managedElsewhere.has(p.id) && toolName.startsWith(`mcp__${p.id}_`));
+    if (!provider) return undefined;
+    return { block: true, reason: `${toolName} belongs to a ${provider.id} server that is not a connected account of pi-messaging-bridge, so it is blocked. The user can connect or check the account with /messaging.` };
+  }
   // Pi lists tools only after loading, so the accounts are known from session_start on.
   registerTools(pi, registry, facadeCalls, []);
 
@@ -152,7 +161,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     const guarded = protectedToolCall(call, file) ?? bridges.map((b) => b.guard(call)).find(Boolean);
     if (guarded) return { block: true, reason: guarded };
     const target = registry.byTool(event.toolName);
-    if (!target) return undefined;
+    if (!target) return unmanagedServer(event.toolName);
     const reason = policyBlock(target, input, event.parentToolCallId !== undefined && facadeCalls.has(event.parentToolCallId));
     if (reason) return { block: true, reason };
     // Allowed by the policy: a send still needs the user's approval, which its bridge verifies.

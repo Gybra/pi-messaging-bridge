@@ -5,7 +5,8 @@ import type { BridgeClient, RuntimeStatus } from "../../types/telegram.ts";
 // The bridge listens on 127.0.0.1 at its configured port and rejects any other Host header.
 export const DEFAULT_API_PORT = 8081;
 const JSON_LIMIT = 4 * 1024 * 1024;
-const PREVIEW_LIMIT = 16 * 1024 * 1024;
+// Adapted: tg-mcp accepts attachments up to 50 MiB, and the review needs all of their bytes.
+export const PREVIEW_LIMIT = 50 * 1024 * 1024;
 const TIMEOUT_MS = 180_000;
 const DRAFT_ID = /^[0-9a-f]{32}$/;
 export const STATES = ["not_logged_in", "connecting", "online", "offline", "action_required", "stopped"] as const;

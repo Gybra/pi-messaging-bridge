@@ -31,7 +31,7 @@ export function createTelegramAccounts(pi: ExtensionAPI, deps: TelegramDeps): Br
   // with each account's bridge on first use, and is destroyed (its trust revoked) on quit or reload.
   let signer: SessionSigner | undefined;
   const clients = new Map<string, BridgeClient>();
-  const controllers = new Map<string, ApprovalController>();
+  const controllers = new Map<string, Promise<ApprovalController>>();
   const registered = new Map<string, string>(); // account → the command line registered for it
   const installDir = join(deps.agentDir, "pi-messaging-bridge-telegram");
 
@@ -63,30 +63,38 @@ export function createTelegramAccounts(pi: ExtensionAPI, deps: TelegramDeps): Br
     return ok && (await pairPi(path, account, signer.publicKeyB64)) === signer.approverID;
   };
 
-  async function controller(path: string, account: string): Promise<ApprovalController> {
-    let found = controllers.get(account);
-    if (!found) {
-      if (!signer) throw new Error("this Pi session has no approval key yet");
+  /** One controller per account, cached before it is ready, so overlapping first sends share its one-at-a-time lock. */
+  function controller(path: string, account: string): Promise<ApprovalController> {
+    const cached = controllers.get(account);
+    if (cached) return cached;
+    const current = signer;
+    const created = (async () => {
+      if (!current) throw new Error("this Pi session has no approval key yet");
       const from = `account "${named(account)}" in Pi`;
-      found = createApprovalController(await client(path, account), signer, (ctx, draft, signal, preview) => reviewDraft(ctx, draft, signal, preview, from), undefined, ensurePaired(account));
-      controllers.set(account, found);
-    }
-    return found;
+      return createApprovalController(await client(path, account), current, (ctx, draft, signal, preview) => reviewDraft(ctx, draft, signal, preview, from), undefined, ensurePaired(account));
+    })();
+    controllers.set(account, created);
+    created.catch(() => {
+      if (controllers.get(account) === created) controllers.delete(account); // retry on the next send
+    });
+    return created;
   }
+
+  const cancelAll = async (pending: Promise<ApprovalController> | undefined) => (await pending?.catch(() => undefined))?.cancelAll();
 
   /** Drops an account from this Pi process: its MCP tools, connection and pending approvals. */
   async function forget(account: string): Promise<void> {
-    await controllers.get(account)?.cancelAll();
+    await cancelAll(controllers.get(account));
     controllers.delete(account);
     clients.delete(account);
     if (registered.delete(account)) pi.unregisterMcpServer(serverName("telegram", account));
   }
 
   /** Finds the bridge executable: the configured one, pi-tg's, a verified download or the user's. */
-  async function chooseBridge(ctx: ExtensionContext): Promise<string | undefined> {
+  async function chooseBridge(ctx: ExtensionContext, reuse = true): Promise<string | undefined> {
     const configured = bridgePath();
-    if (configured && !(await checkBridgeExecutable(configured))) return configured;
-    const legacy = await legacyBridgePath(deps.agentDir);
+    if (reuse && configured && !(await checkBridgeExecutable(configured))) return configured;
+    const legacy = reuse ? await legacyBridgePath(deps.agentDir) : undefined;
     if (legacy && !(await checkBridgeExecutable(legacy))) {
       const reuse = await ctx.ui.confirm("Use the Telegram bridge pi-tg set up?", `${legacy}\n\nIts API credentials, login and cached chats are kept; nothing is logged in again.`);
       if (reuse) return legacy;
@@ -183,16 +191,23 @@ export function createTelegramAccounts(pi: ExtensionAPI, deps: TelegramDeps): Br
     async connect(ctx, account) {
       if (!interactive(ctx)) return ctx.ui.notify("Connecting Telegram needs Pi's interactive terminal.", "error");
       try {
-        const path = await chooseBridge(ctx);
+        let path = await chooseBridge(ctx);
         if (!path) return;
-        if (path !== bridgePath()) await deps.save(withBridge(deps.config(), "telegram", path));
         let status: BridgeStatus;
         try {
           status = await bridgeStatus(path, account);
         } catch (error) {
           if (account === DEFAULT_ACCOUNT) throw error;
-          throw new Error(`${path} cannot run more than one Telegram account (${(error as Error).message}). It needs a tg-mcp release with --instance.`);
+          const single = `${path} cannot run more than one Telegram account: it needs a tg-mcp release with --instance`;
+          // The configured bridge would otherwise be reused for ever: let the user pick a newer one.
+          if (!(await ctx.ui.confirm(`${single}.`, `Choose another tg-mcp executable? Every Telegram account will then use it.`))) {
+            return ctx.ui.notify(`The account "${account}" was not connected: ${single}.`, "warning");
+          }
+          path = await chooseBridge(ctx, false);
+          if (!path) return;
+          status = await bridgeStatus(path, account);
         }
+        if (path !== bridgePath()) await deps.save(withBridge(deps.config(), "telegram", path));
         if (!status.configured) {
           const credentials = await askCredentials(ctx);
           if (!credentials) return ctx.ui.notify("Telegram is not set up yet: it needs your API credentials. Connect it again from /messaging when you have them.", "info");
@@ -289,7 +304,7 @@ export function createTelegramAccounts(pi: ExtensionAPI, deps: TelegramDeps): Br
     },
 
     async shutdown(reason) {
-      for (const c of controllers.values()) await c.cancelAll();
+      for (const pending of controllers.values()) await cancelAll(pending);
       if (reason !== "quit" && reason !== "reload") return;
       const current = signer;
       signer = undefined;

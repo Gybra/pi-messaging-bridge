@@ -261,3 +261,45 @@ test("the guard covers every account's data and the downloaded bridge", () => {
   assert.ok(blocked("ls ~/.pi/agent/pi-messaging-bridge-whatsapp"));
   assert.equal(blocked(`cp a.pdf ${join(env.dataRoot, "whatsapp-mcp-work")}/outbox/a.pdf`), undefined);
 });
+
+test("overlapping first sends of an account share one approval and its one-at-a-time lock", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let prepares = 0;
+  const bridgeClient = {
+    prepare: async () => {
+      prepares++;
+      await gate;
+      throw new BridgeError("unreachable");
+    },
+    cancel: async () => {},
+  } as unknown as BridgeClient;
+  const env = setup({ version: 1, accounts: [account("work")], bridges: { whatsapp: "/opt/whatsapp-mcp" } }, {
+    connect: async () => (await new Promise((resolve) => setTimeout(resolve, 20)), bridgeClient),
+  });
+  const { ctx } = fakeCtx();
+  await env.accounts.register(ctx, []); // creates the session's approval key
+  const send = () => env.accounts.approve({ toolName: "mcp__whatsapp_work__send_message", input: { recipient: "12025550123", message: "hi" } } as never, ctx, "work", "send_message");
+  const first = send();
+  const pending = send();
+  // Without a shared controller the second send would wait for the bridge too: give up after 2 s.
+  const second = await Promise.race([pending, new Promise<undefined>((resolve) => setTimeout(resolve, 2000))]);
+  release();
+  await pending;
+  assert.match(second?.reason ?? "", /Another WhatsApp message is waiting for approval/);
+  assert.equal((await first)?.block, true);
+  assert.equal(prepares, 1);
+  assert.equal(env.connects.length, 1, "one connection and one controller for the account");
+});
+
+test("a bridge that serves one account can be swapped for another executable when adding a second", posix, async () => {
+  const old = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-wa-old-")));
+  const next = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-wa-new-")));
+  next.setStatus("work", { running: true, linked: true });
+  const env = setup({ version: 1, accounts: [account("default")], bridges: { whatsapp: old.path } });
+  const { ctx, asked } = fakeCtx({ confirm: [true], select: ["Use an existing"], input: [next.path] });
+  await env.accounts.connect(ctx, "work");
+  assert.match(asked[0], /cannot run more than one WhatsApp account: it needs a whatsapp-mcp release with --instance/);
+  assert.equal(env.config().bridges?.whatsapp, next.path);
+  assert.deepEqual(env.config().accounts.map((a) => a.account), ["default", "work"]);
+});

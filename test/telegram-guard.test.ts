@@ -75,3 +75,18 @@ test("ignores other tools, including the Telegram MCP tools themselves", () => {
   assert.equal(call("mcp__telegram__list_messages", { query: "session.json" }), undefined);
   assert.equal(call("mcp__github__search", { q: "approver.json" }), undefined);
 });
+
+test("equivalent spellings with . and .. segments are still recognised", () => {
+  const root = "/Users/ada/Library/Application Support";
+  for (const path of [
+    `${root}/./tg-mcp/session.json`,
+    `${root}/x/../tg-mcp/session.json`,
+    `${root}/tg-mcp/./downloads/../session.json`,
+    `${root}/./tg-mcp-work/session.json`,
+  ]) {
+    assert.ok(call("read", { path }), path);
+  }
+  assert.ok(call("bash", { command: "cat ~/.local/share/x/../tg-mcp/session.json" }));
+  assert.equal(call("read", { path: `${root}/tg-mcp/./outbox/report.pdf` }), undefined);
+  assert.equal(call("read", { path: "/Users/ada/Documents/notes/../todo.md" }), undefined);
+});

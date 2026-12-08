@@ -14,7 +14,15 @@ const COMMAND_TOOLS = new Set(["bash", "powershell"]);
 // The bridge data directory as written with ~, $HOME or %LOCALAPPDATA%, on each OS.
 const DATA_DIR_SUFFIXES = ["application support/whatsapp-mcp", ".local/share/whatsapp-mcp", "appdata/local/whatsapp-mcp", "localappdata/whatsapp-mcp"];
 
-const normalize = (s: string) => s.replace(/\\ /g, " ").replace(/\\/g, "/").replace(/\/{2,}/g, "/").toLowerCase();
+// Adapted: "." and "dir/.." segments are resolved, so an equivalent spelling of a protected path still matches.
+function normalize(s: string): string {
+  let text = s.replace(/\\ /g, " ").replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/\/\.(?=\/|$)/g, "").toLowerCase();
+  for (let before = ""; before !== text; ) {
+    before = text;
+    text = text.replace(/\/(?!\.\.(?:\/|$))[^/\s"'`;|&]+\/\.\.(?=\/|$)/, "");
+  }
+  return text;
+}
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Returns why the call is blocked, or undefined when it may run. */

@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
-import { BridgeError, createBridgeClient } from "../src/bridges/telegram/bridge-client.ts";
+import { BridgeError, createBridgeClient, PREVIEW_LIMIT } from "../src/bridges/telegram/bridge-client.ts";
 
 const TOKEN = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
 const INPUT = { kind: "text", recipient: "user:1000002", message: "hi", media_id: "" } as const;
@@ -163,5 +163,22 @@ test("passes on the bridge's guidance with its error code", async () => {
     await assert.rejects(noisy.client.prepare(INPUT, AbortSignal.timeout(5000)), (error: unknown) => error instanceof BridgeError && error.detail === undefined);
   } finally {
     noisy.close();
+  }
+});
+
+test("previews accept attachments up to tg-mcp's 50 MiB limit, and nothing larger", async () => {
+  assert.equal(PREVIEW_LIMIT, 50 * 1024 * 1024);
+  let size = PREVIEW_LIMIT;
+  const bridge = await fakeBridge((_req, res) => {
+    res.writeHead(200, { "Content-Type": "application/octet-stream" });
+    res.end(Buffer.alloc(size));
+  });
+  const id = "0123456789abcdef0123456789abcdef";
+  try {
+    assert.equal((await bridge.client.preview(id, AbortSignal.timeout(20_000))).length, PREVIEW_LIMIT);
+    size = PREVIEW_LIMIT + 1;
+    await assert.rejects(bridge.client.preview(id, AbortSignal.timeout(20_000)), BridgeError);
+  } finally {
+    bridge.close();
   }
 });

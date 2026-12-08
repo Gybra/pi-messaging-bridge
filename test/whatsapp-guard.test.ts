@@ -65,3 +65,18 @@ test("ignores other tools, including the WhatsApp MCP tools themselves", () => {
   assert.equal(call("mcp__whatsapp__list_messages", { query: "api-token" }), undefined);
   assert.equal(call("mcp__github__search", { q: "approver.json" }), undefined);
 });
+
+test("equivalent spellings with . and .. segments are still recognised", () => {
+  const root = "/Users/ada/Library/Application Support";
+  for (const path of [
+    `${root}/./whatsapp-mcp/session.json`,
+    `${root}/x/../whatsapp-mcp/session.json`,
+    `${root}/whatsapp-mcp/./downloads/../session.json`,
+    `${root}/./whatsapp-mcp-work/session.json`,
+  ]) {
+    assert.ok(call("read", { path }), path);
+  }
+  assert.ok(call("bash", { command: "cat ~/.local/share/x/../whatsapp-mcp/session.json" }));
+  assert.equal(call("read", { path: `${root}/whatsapp-mcp/./outbox/report.pdf` }), undefined);
+  assert.equal(call("read", { path: "/Users/ada/Documents/notes/../todo.md" }), undefined);
+});
