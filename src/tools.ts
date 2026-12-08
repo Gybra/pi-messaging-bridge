@@ -197,14 +197,26 @@ function usable(spec: Spec, accounts: AccountStatus[]): boolean {
 
 /** Calls the account's raw MCP tools, checking the policy first so a blocked call never reaches an approval dialog. */
 function callFor(ctx: ExtensionToolContext, target: ResolvedAccount, signal: AbortSignal | undefined): Call {
-  return async (tool, args) => {
+  return async (tool, rawArgs) => {
+    // Optional filters left undefined are not sent at all.
+    const args = Object.fromEntries(Object.entries(rawArgs).filter(([, value]) => value !== undefined));
     const blocked = policyBlock({ ...target, tool }, args, true);
     if (blocked) throw new MessagingError("not_permitted", blocked);
     const outcome = await ctx.executeTool(toolPrefix(target.server) + tool, args, { signal });
     const text = outcome.result.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
     if (outcome.isError) throw new MessagingError("provider_error", text || `${target.provider.id} reported an error.`);
-    return outcome.result.structuredContent ?? text;
+    return mcpOutput(outcome.result.structuredContent, text);
   };
+}
+
+/** For MCP tools Pi passes the whole MCP result as structuredContent; the server's own structured output is inside it. */
+function mcpOutput(result: unknown, text: string): unknown {
+  if (typeof result === "object" && result !== null && "structuredContent" in result) return result.structuredContent;
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new MessagingError("provider_error", "The provider returned an unexpected response.");
+  }
 }
 
 function requireReadable(target: ResolvedAccount, conversationId: string): string {
