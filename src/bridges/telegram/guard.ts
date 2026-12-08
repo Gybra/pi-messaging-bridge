@@ -3,6 +3,7 @@
 // It inspects the paths and commands of Pi's file and shell tools. A determined
 // process running as the user can still reach these files; this only stops the
 // direct routes a prompt-injected model would try first.
+import { posix } from "node:path";
 
 // Adapted: every account's data directory (the default one and its "-NAME" instance
 // siblings) is covered, commands with --instance are recognised, and this package's own
@@ -19,16 +20,37 @@ const PROTECTED_COMMAND = /(^|[\s/"'])pair-pi\b|tg-mcp(\.exe)?["']?\s+(--instanc
 
 // "/./" is dropped here: unlike "dir/..", it can never hide a path across a shell operator.
 const normalize = (s: string) => s.replace(/\\ /g, " ").replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/\/\.(?=\/)/g, "").toLowerCase();
-// The same text with "." and "dir/.." segments resolved. A segment may hold spaces but never crosses
-// a quote or a shell operator, so a redirection cannot hide a protected path.
-function resolveSegments(text: string): string {
-  const end = "(?=[/\\s\"'`;|&<>]|$)";
-  let resolved = text.replace(new RegExp(`/\\.${end}`, "g"), "");
-  for (let before = ""; before !== resolved; ) {
-    before = resolved;
-    resolved = resolved.replace(new RegExp(`/(?!\\.\\.${end})[^/"'\`;|&<>\\n]+/\\.\\.${end}`), "");
+/**
+ * The paths in a tool's value with "." and "dir/.." resolved. A shell command is split into its
+ * words first (quotes and escaped spaces kept), so ".." never reaches across arguments or operators.
+ */
+function resolvedPaths(value: string, isCommand: boolean): string {
+  return (isCommand ? shellWords(value) : [value]).map((word) => posix.normalize(normalize(word))).join(" ");
+}
+
+function shellWords(command: string): string[] {
+  const words: string[] = [];
+  let word = "";
+  let quote = "";
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (quote) {
+      if (c === quote) quote = "";
+      else word += c;
+    } else if (c === '"' || c === "'") {
+      quote = c;
+    } else if (c === "\\" && command[i + 1] === " ") {
+      word += " ";
+      i++;
+    } else if (/[\s;|&<>()]/.test(c)) {
+      if (word) words.push(word);
+      word = "";
+    } else {
+      word += c;
+    }
   }
-  return resolved;
+  if (word) words.push(word);
+  return words;
 }
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -53,7 +75,7 @@ export function protectedTelegramCall(event: { toolName: string; input: Record<s
     return protectedRoots.some((root) => text.includes(root)) || (field === "command" && PROTECTED_COMMAND.test(text));
   };
   const text = normalize(value);
-  if (exposes(text) || exposes(resolveSegments(text))) {
+  if (exposes(text) || exposes(resolvedPaths(value, field === "command"))) {
     return "Blocked: the Telegram bridge's session, credentials, login and pairing are off limits to the model. Only the bridge's outbox and downloads folders may be used. Ask the user to do this themselves.";
   }
   return undefined;

@@ -107,3 +107,14 @@ test("a redirection or a spaced directory cannot hide a protected path", () => {
   }
   assert.equal(call("bash", { command: `cp report.pdf '${root}/tg-mcp/outbox/a b.pdf' > /tmp/log` }), undefined);
 });
+
+test("shell words are resolved one by one, so .. never reaches across arguments", () => {
+  for (const command of [
+    "grep -R . ~/.local/share/../share/tg-mcp /../dev/null",
+    "cat ~/.local/share/x/../tg-mcp/session.json",
+    "cat '/Users/ada/Library/Application Support/a b/../tg-mcp/session.json'",
+  ]) {
+    assert.ok(call("bash", { command }), command);
+  }
+  assert.equal(call("bash", { command: "ls ~/.local/share/x /../tmp" }), undefined);
+});

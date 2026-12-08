@@ -97,3 +97,27 @@ test("a redirection or a spaced directory cannot hide a protected path", () => {
   }
   assert.equal(call("bash", { command: `cp report.pdf '${root}/whatsapp-mcp/outbox/a b.pdf' > /tmp/log` }), undefined);
 });
+
+test("shell words are resolved one by one, so .. never reaches across arguments", () => {
+  for (const command of [
+    "grep -R . ~/.local/share/../share/whatsapp-mcp /../dev/null",
+    "cat ~/.local/share/x/../whatsapp-mcp/session.json",
+    "cat '/Users/ada/Library/Application Support/a b/../whatsapp-mcp/session.json'",
+  ]) {
+    assert.ok(call("bash", { command }), command);
+  }
+  assert.equal(call("bash", { command: "ls ~/.local/share/x /../tmp" }), undefined);
+});
+
+test("bridge commands that set up, link, import or uninstall are blocked, also for named instances", () => {
+  for (const command of [
+    "/usr/local/bin/whatsapp-mcp --instance work uninstall",
+    "whatsapp-mcp uninstall --purge --yes",
+    "whatsapp-mcp link",
+    "whatsapp-mcp --instance work setup",
+    "whatsapp-mcp import /tmp/old",
+  ]) {
+    assert.ok(call("bash", { command }), command);
+  }
+  assert.equal(call("bash", { command: "whatsapp-mcp --instance work status --json" }), undefined);
+});
