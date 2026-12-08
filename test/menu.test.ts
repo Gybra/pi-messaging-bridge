@@ -9,15 +9,18 @@ import { fakeProvider } from "./helpers.ts";
 /** Scripted UI: each select answers with the first option starting with the queued text; undefined closes the menu. */
 function ui(selects: (string | undefined)[], inputs: (string | undefined)[] = [], confirms: boolean[] = []) {
   const shown: string[][] = [];
+  const titles: string[] = [];
   const notices: string[] = [];
   return {
     shown,
+    titles,
     notices,
     ctx: {
       mode: "tui",
       hasUI: true,
       ui: {
-        select: async (_title: string, options: string[]) => {
+        select: async (title: string, options: string[]) => {
+          titles.push(title);
           shown.push(options);
           const answer = selects.shift();
           return answer === undefined ? undefined : options.find((o) => o.startsWith(answer));
@@ -37,8 +40,10 @@ function env(config: Config, managedElsewhere = new Map<string, string>()) {
     provider: "whatsapp",
     register: async () => {},
     approve: async () => undefined,
-    connect: async (_ctx, account) => {
+    connect: async (ctx, account) => {
       calls.push(`connect ${account}`);
+      ctx.ui.notify(`"${account}" is ready`, "info");
+      if (current.accounts.some((a) => a.account === account)) return;
       current = { ...current, accounts: [...current.accounts, { provider: "whatsapp", account, permissions: ["read"] }] };
     },
     disconnect: async (_ctx, account) => {
@@ -61,13 +66,23 @@ function env(config: Config, managedElsewhere = new Map<string, string>()) {
   return { deps, calls, config: () => current };
 }
 
-test("connects a first account named default, with an optional label", async () => {
+test("the first account is default without asking a name; only its label is asked", async () => {
   const e = env({ version: 1, accounts: [] });
-  const u = ui(["WhatsApp", "+ Connect", undefined, undefined], ["default", "Personal phone"]);
+  const u = ui(["WhatsApp", "+ Connect", undefined, undefined], ["Personal phone"]);
   await messagingMenu(u.ctx, e.deps);
   assert.deepEqual(u.shown[0], ["WhatsApp · no account"]);
   assert.deepEqual(e.calls, ["connect default"]);
   assert.equal(e.config().accounts[0].label, "Personal phone");
+  assert.match(u.titles[2], /WhatsApp accounts\n\n"default" is ready/, "the result shows in the next menu");
+});
+
+test("the account menu shows its status and the result of the last action in its title", async () => {
+  const e = env({ version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read"] }] });
+  const u = ui(["WhatsApp", "default", "Check the setup", undefined, undefined, undefined]);
+  await messagingMenu(u.ctx, e.deps);
+  assert.ok(!u.shown[2].includes("Status"));
+  assert.match(u.titles[2], /^WhatsApp account "default"\nstatus of default\nAllowed: read$/);
+  assert.match(u.titles[3], /\nAllowed: read\n\n"default" is ready$/);
 });
 
 test("refuses invalid or duplicate account names before touching the bridge", async () => {
@@ -80,11 +95,10 @@ test("refuses invalid or duplicate account names before touching the bridge", as
   assert.deepEqual(e.calls, []);
 });
 
-test("an account offers status, permissions, pairing and disconnect", async () => {
+test("an account offers pairing and disconnect", async () => {
   const e = env({ version: 1, accounts: [{ provider: "whatsapp", account: "work", label: "Work", permissions: ["read"] }] });
-  const u = ui(["WhatsApp", "work (Work)", "Status", "Allow this Pi session", "Disconnect", undefined, undefined]);
+  const u = ui(["WhatsApp", "work (Work)", "Allow this Pi session", "Disconnect", undefined, undefined]);
   await messagingMenu(u.ctx, e.deps);
-  assert.match(u.notices[0], /status of work/);
   assert.deepEqual(e.calls, ["pair work", "disconnect work"]);
   assert.deepEqual(e.config().accounts, []);
 });
