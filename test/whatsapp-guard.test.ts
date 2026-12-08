@@ -98,15 +98,19 @@ test("a redirection or a spaced directory cannot hide a protected path", () => {
   assert.equal(call("bash", { command: `cp report.pdf '${root}/whatsapp-mcp/outbox/a b.pdf' > /tmp/log` }), undefined);
 });
 
-test("shell words are resolved one by one, so .. never reaches across arguments", () => {
+test(".. near the bridge folder is blocked however the command is quoted or split", () => {
   for (const command of [
     "grep -R . ~/.local/share/../share/whatsapp-mcp /../dev/null",
     "cat ~/.local/share/x/../whatsapp-mcp/session.json",
     "cat '/Users/ada/Library/Application Support/a b/../whatsapp-mcp/session.json'",
+    "grep -R . \\\" ~/.local/share/x/../whatsapp-mcp ; /../tmp \\\"",
+    "bash -c 'cat ~/.local/share/../share/whatsapp-mcp/session.json; echo /../../tmp'",
+    "cat /Users/ada/Library/Application\\ Support/a\\ b/../whatsapp-mcp/session.json /../../x",
   ]) {
     assert.ok(call("bash", { command }), command);
   }
   assert.equal(call("bash", { command: "ls ~/.local/share/x /../tmp" }), undefined);
+  assert.equal(call("bash", { command: "cd ../whatsapp-mcp && go test ./..." }), undefined, "working on the bridge's source stays possible");
 });
 
 test("bridge commands that set up, link, import or uninstall are blocked, also for named instances", () => {

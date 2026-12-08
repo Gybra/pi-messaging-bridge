@@ -22,7 +22,7 @@ The WhatsApp and Telegram setup, approval and uninstall code is copied from [pi-
 | `src/bridges/<p>/bridge-cli.ts` | `src/bridge-cli.ts` | `src/bridge-cli.ts` | `--instance`, `api_port` |
 | `src/bridges/<p>/bridge-client.ts` | `src/bridge-client.ts` | `src/bridge-client.ts` | WhatsApp: the account's port as `Host`; Telegram: previews up to tg-mcp's 50 MiB attachment limit |
 | `src/bridges/<p>/paths.ts` | `src/config.ts` | `src/config.ts` | settings read only to reuse an installed bridge |
-| `src/bridges/<p>/guard.ts` | `src/guard.ts` | `src/guard.ts` | instance directories and commands; `.` and `dir/..` path segments resolved |
+| `src/bridges/<p>/guard.ts` | `src/guard.ts` | `src/guard.ts` | instance directories |
 | `src/bridges/<p>/install.ts` | `src/install.ts` | `src/install.ts` | unchanged |
 | `src/bridges/whatsapp/link-view.ts` | `src/link-view.ts` | – | unchanged |
 | `src/bridges/telegram/login-view.ts`, `wizard.ts` | – | `src/login-view.ts`, `src/wizard.ts` | unchanged |

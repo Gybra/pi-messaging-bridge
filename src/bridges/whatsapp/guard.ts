@@ -3,7 +3,6 @@
 // It inspects the paths and commands of Pi's file and shell tools. A determined
 // process running as the user can still reach these files; this only stops the
 // direct routes a prompt-injected model would try first.
-import { posix } from "node:path";
 
 // Adapted: every account's data directory (the default one and its "-NAME" instance
 // siblings) is covered, and this package's own config file is guarded by src/guard.ts.
@@ -19,38 +18,9 @@ const DATA_DIR_SUFFIXES = ["application support/whatsapp-mcp", ".local/share/wha
 
 // "/./" is dropped here: unlike "dir/..", it can never hide a path across a shell operator.
 const normalize = (s: string) => s.replace(/\\ /g, " ").replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/\/\.(?=\/)/g, "").toLowerCase();
-/**
- * The paths in a tool's value with "." and "dir/.." resolved. A shell command is split into its
- * words first (quotes and escaped spaces kept), so ".." never reaches across arguments or operators.
- */
-function resolvedPaths(value: string, isCommand: boolean): string {
-  return (isCommand ? shellWords(value) : [value]).map((word) => posix.normalize(normalize(word))).join(" ");
-}
-
-function shellWords(command: string): string[] {
-  const words: string[] = [];
-  let word = "";
-  let quote = "";
-  for (let i = 0; i < command.length; i++) {
-    const c = command[i];
-    if (quote) {
-      if (c === quote) quote = "";
-      else word += c;
-    } else if (c === '"' || c === "'") {
-      quote = c;
-    } else if (c === "\\" && command[i + 1] === " ") {
-      word += " ";
-      i++;
-    } else if (/[\s;|&<>()]/.test(c)) {
-      if (word) words.push(word);
-      word = "";
-    } else {
-      word += c;
-    }
-  }
-  if (word) words.push(word);
-  return words;
-}
+// A ".." path segment, and the bridge's folder name (with an optional "-NAME" instance suffix) as a path component.
+const DOT_DOT = /(^|[/\s"'=])\.\.($|[/\s"';|&<>])/;
+const DATA_NAME = /(^|[/\s"'=])whatsapp-mcp(-[a-z0-9-]+)?($|[/\s"';|&<>])/;
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Returns why the call is blocked, or undefined when it may run. */
@@ -62,7 +32,10 @@ export function protectedWhatsAppCall(event: { toolName: string; input: Record<s
   const installDir = normalize(paths.installDir);
   // The install directory also matches by its name, so ~ or $HOME spellings are caught.
   const protectedRoots = [...dataRoots, installDir, installDir.split("/").pop() ?? "", "pi-whatsapp-bridge", "pi-whatsapp.json"].filter(Boolean);
-  // The text as written and with its segments resolved: either one reaching a protected path blocks the call.
+  const parents = [...DATA_DIR_SUFFIXES, normalize(paths.dataDir)].filter(Boolean).map((dir) => dir.slice(0, dir.lastIndexOf("/"))).filter(Boolean);
+  // ".." can join a parent folder and the bridge's folder in endless spellings (spaces, quotes,
+  // nested shells). Instead of resolving them, text with a ".." segment that names both is blocked.
+  const viaDotDot = (text: string) => DOT_DOT.test(text) && DATA_NAME.test(text) && parents.some((parent) => text.includes(parent));
   const exposes = (written: string): boolean => {
     let text = written;
     // The outbox holds files staged for sending (each still reviewed by the user) and
@@ -71,10 +44,9 @@ export function protectedWhatsAppCall(event: { toolName: string; input: Record<s
     for (const root of dataRoots) {
       text = text.replace(new RegExp(`${escapeRegExp(root)}(?:-[a-z0-9-]+)?/(?:outbox|downloads)(?:/[^\\s"'\`;|&<>]*)?`, "g"), (match) => (match.includes("..") ? match : ""));
     }
-    return protectedRoots.some((root) => text.includes(root)) || (field === "command" && PROTECTED_COMMAND.test(text));
+    return protectedRoots.some((root) => text.includes(root)) || (field === "command" && PROTECTED_COMMAND.test(text)) || viaDotDot(text);
   };
-  const text = normalize(value);
-  if (exposes(text) || exposes(resolvedPaths(value, field === "command"))) {
+  if (exposes(normalize(value))) {
     return "Blocked: the WhatsApp bridge's credentials, session and pairing are off limits to the model. Only the bridge's outbox and downloads folders may be used. Ask the user to do this themselves.";
   }
   return undefined;
