@@ -1,5 +1,6 @@
 import type { ExtensionContext, ToolCallEvent, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import type { Config } from "./config.ts";
+import type { ChatChoice } from "./notifications.ts";
 import type { ProviderId, Registry } from "./provider.ts";
 
 /** Transactional hooks that run inside the cross-process config lock once the snapshot check passes. */
@@ -78,4 +79,6 @@ export type MenuDeps = {
   notificationStatus?(provider: ProviderId, account: string): string | undefined;
   /** Retries a watcher that stopped after a 404 once the user repairs or updates its bridge. */
   restartNotifications?(provider: ProviderId, account: string): void;
+  /** The account's recent chats from its local bridge, for the user's chat picker (WhatsApp and Telegram). */
+  recentChats?(provider: ProviderId, account: string, ids?: readonly string[]): Promise<ChatChoice[]>;
 };

@@ -11,7 +11,7 @@ export const OPERATIONS = ["read", "send", "draft", "mark_read", "labels"] as co
 const ACCOUNT_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const BRIDGE_PROVIDERS = ["whatsapp", "telegram"];
 const REQUIRED_KEYS = ["account", "permissions", "provider"];
-const OPTIONAL_KEYS = ["label", "readFrom", "clientId", "notifications"];
+const OPTIONAL_KEYS = ["label", "readFrom", "clientId", "notifications", "notifyFrom"];
 // Configs written before the send allowlist was removed; the field is dropped on load.
 const LEGACY_KEYS = ["sendTo"];
 const MAX_LIST = 500;
@@ -315,6 +315,12 @@ export function accountSettings(config: Config, provider: ProviderId, account: s
 }
 
 /** Returns a copy of the config with one account's entry replaced or added. */
+/** The chats an account's notifications may come from (and be read for): Read only from, narrowed by Notify only from. */
+export function notificationScope(entry: Pick<AccountConfig, "readFrom" | "notifyFrom">): string[] | undefined {
+  if (!entry.notifyFrom) return entry.readFrom;
+  return entry.readFrom ? entry.notifyFrom.filter((id) => entry.readFrom!.includes(id)) : entry.notifyFrom;
+}
+
 export function withAccount(config: Config, entry: AccountConfig): Config {
   const others = config.accounts.filter((a) => !(a.provider === entry.provider && a.account === entry.account));
   return { ...config, accounts: [...others, entry] };
@@ -392,6 +398,9 @@ function accountProblem(value: unknown): string | undefined {
   }
   if (value.notifications !== undefined && (typeof value.notifications !== "boolean" || !BRIDGE_PROVIDERS.includes(value.provider as string))) {
     return "notifications must be true or false, for WhatsApp and Telegram accounts only";
+  }
+  if (value.notifyFrom !== undefined && (!isStringList(value.notifyFrom) || !BRIDGE_PROVIDERS.includes(value.provider as string))) {
+    return "notifyFrom must be a list of non-empty strings, for WhatsApp and Telegram accounts only";
   }
   return undefined;
 }

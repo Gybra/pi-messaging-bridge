@@ -19,6 +19,8 @@ export type AccountConfig = {
   clientId?: string;
   /** WhatsApp / Telegram: show in-session notifications when new messages arrive (opt-in, off by default). */
   notifications?: boolean;
+  /** WhatsApp / Telegram: when set, notifications come only from these conversations (reads are not limited by it). */
+  notifyFrom?: string[];
 };
 
 /** The bridge executable this package runs for WhatsApp and Telegram accounts (absolute paths). */

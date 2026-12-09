@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
-import { BridgeConnectError, createNotifier, formatNotification, NOTIFICATION_CUSTOM_TYPE, parseBridgeEvent } from "../src/notifications.ts";
+import { BridgeConnectError, createNotifier, formatNotification, listRecentChats, NOTIFICATION_CUSTOM_TYPE, parseBridgeEvent } from "../src/notifications.ts";
 import type { NotificationDetails } from "../src/types/notifications.ts";
 
 const TOKEN = randomBytes(32);
@@ -1261,6 +1261,74 @@ test("initial catch-up with unknown direction does not suppress the same ID conf
     assert.match(emitted[0].content, /confirmed/);
   } finally {
     notifier.stop();
+    await bridge.close();
+  }
+});
+
+test("listRecentChats reads one list_chats page per provider wire format, with chat kinds", async () => {
+  const bodies: { url?: string; body: string }[] = [];
+  const bridge = await startFakeBridge((req, res, body) => {
+    bodies.push({ url: req.url, body });
+    res.writeHead(200, { "Content-Type": "application/json" });
+    const wa = [
+      { jid: "39333@s.whatsapp.net", name: "Ada" },
+      { jid: "1203@g.us", name: "Team" },
+      { jid: "99@newsletter", name: "News" },
+      { name: "no id" },
+    ];
+    const tg = {
+      chats: [
+        { chat_id: "user:100", kind: "user", name: "Bob" },
+        { chat_id: "channel:200", kind: "supergroup", name: "RIP Club" },
+        { chat_id: "channel:300", kind: "channel", name: "Offers" },
+        { chat_id: "channel:400", kind: "forum", name: "Forum" },
+        { chat_id: "user:1", kind: "saved_messages", name: "Saved Messages" },
+      ],
+    };
+    const parsed = JSON.parse(body) as { page?: number; chat_id?: string; chat_jid?: string };
+    if (req.url === "/api/read/get_chat") {
+      if (parsed.chat_id === "user:404") return void res.end(JSON.stringify({ chat: null }));
+      return void res.end(JSON.stringify(parsed.chat_jid ? { jid: parsed.chat_jid, name: "Team" } : { chat: { chat_id: parsed.chat_id, kind: "user", name: "Bob" } }));
+    }
+    res.end(JSON.stringify(parsed.page === 0 ? wa : tg));
+  });
+  try {
+    const endpoint = { port: bridge.port, token: TOKEN };
+    const signal = new AbortController().signal;
+    assert.deepEqual(await listRecentChats(endpoint, "whatsapp", 100, signal), [
+      { id: "39333@s.whatsapp.net", name: "Ada", kind: "contact" },
+      { id: "1203@g.us", name: "Team", kind: "group" },
+      { id: "99@newsletter", name: "News", kind: "channel" },
+    ]);
+    assert.deepEqual(await listRecentChats(endpoint, "telegram", 100, signal), [
+      { id: "user:100", name: "Bob", kind: "contact" },
+      { id: "channel:200", name: "RIP Club", kind: "group" },
+      { id: "channel:300", name: "Offers", kind: "channel" },
+      { id: "channel:400", name: "Forum", kind: "group" },
+      { id: "user:1", name: "Saved Messages", kind: "saved" },
+    ]);
+    // Limited to given chats: one get_chat each, never list_chats; an unknown chat keeps its ID as its name.
+    assert.deepEqual(await listRecentChats(endpoint, "telegram", 100, signal, ["user:100", "user:404"]), [
+      { id: "user:100", name: "Bob", kind: "contact" },
+      { id: "user:404", name: "user:404" },
+    ]);
+    assert.deepEqual(await listRecentChats(endpoint, "whatsapp", 100, signal, ["1203@g.us"]), [{ id: "1203@g.us", name: "Team", kind: "group" }]);
+    // Past the lookup limit, or once the deadline passed, chats are still returned by ID, unnamed.
+    const before = bodies.length;
+    assert.deepEqual(await listRecentChats(endpoint, "telegram", 1, signal, ["user:100", "user:9"]), [{ id: "user:100", name: "Bob", kind: "contact" }, { id: "user:9", name: "user:9" }]);
+    assert.equal(bodies.length, before + 1);
+    assert.deepEqual(await listRecentChats(endpoint, "telegram", 100, AbortSignal.abort(), ["user:100"]), [{ id: "user:100", name: "user:100" }]);
+    assert.equal(bodies.length, before + 1, "nothing is asked once aborted");
+    // Names and IDs only: no message bodies are requested.
+    assert.deepEqual(bodies.map((b) => [b.url, JSON.parse(b.body)]), [
+      ["/api/read/list_chats", { limit: 100, page: 0, include_last_message: false }],
+      ["/api/read/list_chats", { limit: 100, include_last_message: false }],
+      ["/api/read/get_chat", { chat_id: "user:100", include_last_message: false }],
+      ["/api/read/get_chat", { chat_id: "user:404", include_last_message: false }],
+      ["/api/read/get_chat", { chat_jid: "1203@g.us", include_last_message: false }],
+      ["/api/read/get_chat", { chat_id: "user:100", include_last_message: false }],
+    ]);
+  } finally {
     await bridge.close();
   }
 });

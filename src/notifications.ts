@@ -8,7 +8,7 @@ import { BRIDGE_STATES as WA_STATES } from "./bridges/whatsapp/bridge-client.ts"
 import { STATES as TG_STATES } from "./bridges/telegram/bridge-cli.ts";
 import { escapeReviewText } from "./bridges/telegram/review.ts";
 import { untrusted } from "./envelope.ts";
-import type { BridgeEndpoint, BridgeEvent, ConnectErrorCode, NotificationDetails, NotificationTarget, Notifier, NotifierDeps, NotifyProvider } from "./types/notifications.ts";
+import type { BridgeEndpoint, BridgeEvent, ChatChoice, ConnectErrorCode, NotificationDetails, NotificationTarget, Notifier, NotifierDeps, NotifyProvider } from "./types/notifications.ts";
 
 export const NOTIFICATION_CUSTOM_TYPE = "pi-messaging-bridge:notification";
 
@@ -397,6 +397,58 @@ type Watcher = {
   state: string;
   stoppedUnsupported: boolean;
 };
+
+function chatKind(provider: NotifyProvider, id: string, chat: Record<string, unknown>): ChatChoice["kind"] {
+  if (provider === "whatsapp") return id.endsWith("@g.us") ? "group" : id.endsWith("@newsletter") ? "channel" : id.endsWith("@s.whatsapp.net") || id.endsWith("@lid") ? "contact" : undefined;
+  // tg-mcp ChatRecord.kind (v0.2.0): user, bot, saved_messages, group, supergroup, forum or channel.
+  const kind = str(chat.kind);
+  if (kind === "user" || kind === "bot") return "contact";
+  if (kind === "group" || kind === "supergroup" || kind === "forum") return "group";
+  return kind === "channel" ? "channel" : kind === "saved_messages" ? "saved" : undefined;
+}
+
+function toChoice(provider: NotifyProvider, chat: Record<string, unknown>): ChatChoice | undefined {
+  const summary = parseChatSummary(provider, chat);
+  return summary?.conversationId ? { id: summary.conversationId, name: summary.chatName, kind: chatKind(provider, summary.conversationId, chat) } : undefined;
+}
+
+/**
+ * Chats for the user's picker in /messaging (never shown to the model): names and IDs only, without
+ * message bodies, and nothing is marked read. With `ids`, only those chats are described (get_chat each),
+ * so a picker limited to Read only from never reads outside it; otherwise the most recent chats.
+ */
+export async function listRecentChats(
+  endpoint: BridgeEndpoint,
+  provider: NotifyProvider,
+  limit: number,
+  signal: AbortSignal,
+  ids?: readonly string[],
+  timeoutMs = DEFAULT_READ_TIMEOUT_MS,
+): Promise<ChatChoice[]> {
+  if (ids) {
+    // Names are optional: every ID is returned, named when the bridge answered in time (the first `limit`).
+    const out: ChatChoice[] = [];
+    for (const [i, id] of ids.entries()) {
+      let choice: ChatChoice | undefined;
+      if (i < limit && !signal.aborted) {
+        const body = provider === "whatsapp" ? { chat_jid: id, include_last_message: false } : { chat_id: id, include_last_message: false };
+        try {
+          const raw = await readBridge(endpoint, "get_chat", body, signal, timeoutMs);
+          const chat = provider === "telegram" && isRecord(raw) ? raw.chat : raw;
+          choice = isRecord(chat) ? toChoice(provider, chat) : undefined;
+        } catch {
+          // Unnamed: the chat stays offered by its ID.
+        }
+      }
+      out.push(choice?.id === id ? choice : { id, name: id });
+    }
+    return out;
+  }
+  const body = provider === "whatsapp" ? { limit, page: 0, include_last_message: false } : { limit, include_last_message: false };
+  const raw = await readBridge(endpoint, "list_chats", body, signal, timeoutMs);
+  const list = provider === "whatsapp" ? (Array.isArray(raw) ? raw : []) : isRecord(raw) && Array.isArray(raw.chats) ? raw.chats : [];
+  return list.filter(isRecord).map((c) => toChoice(provider, c)).filter((c): c is ChatChoice => Boolean(c));
+}
 
 type QueueTask =
   | { kind: "catchup"; isReconnect: boolean }
