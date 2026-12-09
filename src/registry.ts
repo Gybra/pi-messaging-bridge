@@ -20,7 +20,7 @@ export function capabilitiesOf(provider: Provider): Capability[] {
  */
 export function createRegistry(
   allProviders: readonly Provider[],
-  deps: { toolNames(): string[]; config(): Config; enabled?(provider: Provider): boolean },
+  deps: { toolNames(): string[]; config(): Config; enabled?(provider: Provider): boolean; usable?(provider: Provider, account: string): boolean },
 ): Registry {
   const providers = () => allProviders.filter((p) => deps.enabled?.(p) ?? true);
   function known(): ResolvedAccount[] {
@@ -40,7 +40,7 @@ export function createRegistry(
       account,
       label: config.accounts.find((a) => a.provider === provider.id && a.account === account)?.label,
       server,
-      available: tools.some((name) => name.startsWith(toolPrefix(server))),
+      available: tools.some((name) => name.startsWith(toolPrefix(server))) && (deps.usable?.(provider, account) ?? true),
       permissions: settings.permissions,
       capabilities: capabilitiesOf(provider),
     }));

@@ -107,6 +107,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     toolNames: () => pi.getAllTools().map((t) => t.name),
     config: () => config,
     enabled: (p) => !managedElsewhere.has(p.id),
+    usable: (p, account) => bridges.find((b) => b.provider === p.id)?.usable?.(account) ?? true,
   });
 
   async function refresh(): Promise<void> {

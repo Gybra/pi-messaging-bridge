@@ -22,6 +22,8 @@ export type BridgeAccounts = {
    * did not remove for a retry.
    */
   uninstall(ctx: ExtensionContext, choices: UninstallChoices): Promise<UninstallResult>;
+  /** False when the account's server in Pi is not the one this package set up (for example an mcp.json server of the same name). */
+  usable?(account: string): boolean;
   /** One line about an account's bridge, login and pairing. */
   status(account: string): Promise<string>;
   /** Cancels pending approvals; on quit or reload also revokes this session's pairing. */

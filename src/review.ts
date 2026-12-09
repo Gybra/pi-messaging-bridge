@@ -37,7 +37,7 @@ export function gmailWriteProblem(tool: GmailWrite, input: Record<string, unknow
   if (!Array.isArray(input.to) || input.to.length === 0) return "to must name at least one recipient, also for a reply. Nothing was sent.";
   if (typeof input.body !== "string" || input.body.trim() === "") return "body must be the plain text of the email. Nothing was sent.";
   // A subject is one header line: a line break or control character could pass for another review row.
-  if (input.subject !== undefined && (typeof input.subject !== "string" || input.subject.length > 500 || escapeReviewText(input.subject).hidden > 0 || /\n/.test(input.subject))) {
+  if (input.subject !== undefined && (typeof input.subject !== "string" || input.subject.length > 500 || escapeReviewText(input.subject).hidden > 0 || /[\t\n]/.test(input.subject))) {
     return "subject must be one line of text without control characters. Nothing was sent.";
   }
   for (const field of ["replyToMessageId", "replyThreadId"]) {

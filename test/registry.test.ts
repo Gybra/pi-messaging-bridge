@@ -41,6 +41,12 @@ test("accounts are the configured ones, connected when their tools exist", () =>
   assert.deepEqual(createRegistry([fakeProvider], { toolNames: () => ["mcp__whatsapp__list_chats"], config: () => ({ version: 1, accounts: [] }) }).accounts(), [], "no implicit account");
 });
 
+test("an account whose server is not the one this package set up is not connected, even with tools", () => {
+  const r = createRegistry([fakeProvider, reviewProvider], { toolNames: () => ["mcp__whatsapp__list_chats", "mcp__asana_acme__post"], config: () => config, usable: (p, account) => !(p.id === "asana" && account === "acme") });
+  assert.deepEqual(r.accounts().filter((a) => a.available).map((a) => `${a.provider}/${a.account}`), ["whatsapp/default"]);
+  assert.equal(code(() => r.resolve("asana", "acme")), "unavailable");
+});
+
 test("a provider this package does not manage now has no accounts and no tools", () => {
   const r = registry(["mcp__whatsapp__list_chats", "mcp__asana_acme__post"], (p) => p.id !== "whatsapp");
   assert.deepEqual(r.accounts().map((a) => a.provider), ["asana", "asana"]);

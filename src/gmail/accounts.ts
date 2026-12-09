@@ -4,7 +4,8 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isGoogleClientId, withAccount, withoutAccount } from "../config.ts";
 import { DEFAULT_ACCOUNT } from "../bridges/instance.ts";
-import { findConfiguredServer } from "../bridges/whatsapp/paths.ts";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { forgetMailbox, gmail, pendingReply } from "../providers/gmail/index.ts";
 import { gmailWriteProblem, isGmailWrite, reviewGmail } from "../review.ts";
 import type { BridgeAccounts } from "../types/bridges.ts";
@@ -31,6 +32,21 @@ export function secretVariable(account: string): string {
 }
 
 const interactive = (ctx: ExtensionContext) => ctx.mode === "tui" && ctx.hasUI;
+// Pi tells servers apart by their tool namespace, where every character other than letters, digits and _ is _.
+const namespace = (name: string) => name.replace(/[^A-Za-z0-9_]/g, "_");
+
+/** The mcp.json that defines a server Pi would take for `name`: the project's or the user's. */
+async function configuredElsewhere(agentDir: string, cwd: string, name: string): Promise<string | undefined> {
+  for (const source of [join(cwd, ".pi", "mcp.json"), join(agentDir, "mcp.json")]) {
+    try {
+      const servers = (JSON.parse(await readFile(source, "utf8")) as { mcpServers?: Record<string, unknown> }).mcpServers ?? {};
+      if (Object.keys(servers).some((other) => namespace(other) === namespace(name))) return source;
+    } catch {
+      // Missing or malformed files are Pi's to report.
+    }
+  }
+  return undefined;
+}
 
 export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAccounts {
   const registered = new Map<string, string>(); // account → the registration, as JSON
@@ -64,10 +80,10 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
           continue;
         }
         // A server of the same name in an mcp.json would replace this one, with another mailbox or tools.
-        const existing = await findConfiguredServer(deps.agentDir, ctx.cwd, server(account));
-        if (existing) {
+        const source = await configuredElsewhere(deps.agentDir, ctx.cwd, server(account));
+        if (source) {
           unregister(account);
-          ctx.ui.notify(`${existing.source} already defines a "${server(account)}" server, which Pi would use instead. The Gmail account "${named(account)}" stays blocked until that server is renamed or removed.`, "warning");
+          ctx.ui.notify(`${source} already defines a server Pi would use instead of "${server(account)}". The Gmail account "${named(account)}" stays blocked until that server is renamed or removed.`, "warning");
           continue;
         }
         const config = {
@@ -79,8 +95,13 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
         };
         const key = JSON.stringify(config);
         if (registered.get(account) === key) continue;
-        pi.registerMcpServer(server(account), config);
-        registered.set(account, key);
+        unregister(account); // a changed client may sign in to another mailbox: forget what was read
+        try {
+          pi.registerMcpServer(server(account), config);
+          registered.set(account, key);
+        } catch (error) {
+          ctx.ui.notify(`The Gmail account "${named(account)}" could not be added to Pi: ${(error as Error).message}`, "warning");
+        }
       }
     },
 
@@ -95,13 +116,15 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
       if (problem) return { block: true, reason: problem };
       const nothing = tool === "send_message" ? "Nothing was sent." : "No draft was saved.";
       const replyTo = typeof input.replyToMessageId === "string" ? input.replyToMessageId : undefined;
-      const original = replyTo === undefined ? undefined : pendingReply(server(account), replyTo);
+      const parent = event.parentToolCallId;
+      const original = replyTo === undefined || parent === undefined ? undefined : pendingReply(server(account), parent, replyTo);
       if (replyTo !== undefined && !original) {
         return { block: true, reason: `Gmail replies are sent with messaging_send, which shows the answered message in the review. ${nothing}` };
       }
       if (!interactive(ctx)) return { block: true, reason: `Gmail messages are reviewed in Pi's interactive terminal, which this session does not have. ${nothing}` };
       const controller = new AbortController();
       const stop = () => controller.abort();
+      if (ctx.signal?.aborted) stop();
       ctx.signal?.addEventListener("abort", stop, { once: true });
       open.add(controller);
       const review = reviews.then(() => reviewGmail(ctx, tool, input, `Gmail account "${named(account)}"`, original, controller.signal));
@@ -177,6 +200,8 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
         complete: true,
       };
     },
+
+    usable: (account) => registered.has(account),
 
     async status(account) {
       const variable = secretVariable(account);

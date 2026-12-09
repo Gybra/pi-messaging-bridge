@@ -28,12 +28,12 @@ function fakeCall(server = "gmail", searchResult: unknown = THREADS, messages = 
     if (tool === "search_threads") return searchResult;
     if (tool === "get_message") return messages[String(args.messageId)];
     if (tool === "send_message" || tool === "create_draft") {
-      if (typeof args.replyToMessageId === "string") pending.push(pendingReply(server, args.replyToMessageId)?.text);
+      if (typeof args.replyToMessageId === "string") pending.push(pendingReply(server, "call-1", args.replyToMessageId)?.text);
       return tool === "send_message" ? { id: "sent-1", threadId: "t9" } : { id: "draft-1" };
     }
     throw new Error(`unexpected ${tool}`);
   };
-  const call: Call = Object.assign(fn, { server });
+  const call: Call = Object.assign(fn, { server, callId: "call-1" });
   return { call, calls, pending };
 }
 
@@ -129,6 +129,8 @@ test("search adds time operators and leaves out the messages of a matching threa
   const { call, calls } = fakeCall();
   const page = await gmail.search!(call, { query: "release", after: "2026-12-02T12:00:00Z", before: "2026-12-05T00:00:00Z", limit: 10 });
   assert.equal(calls[0][1].query, `release after:${Date.parse("2026-12-02T12:00:00Z") / 1000} before:${Date.parse("2026-12-05T00:00:00Z") / 1000}`);
+  await gmail.search!(call, { query: "x", before: "2026-12-05T00:00:00.500Z", limit: 1 });
+  assert.equal(calls.filter(([tool]) => tool === "search_threads").at(-1)?.[1].query, `x before:${Date.parse("2026-12-05T00:00:00Z") / 1000 + 1}`, "an exclusive upper limit rounds up");
   assert.deepEqual(page.items.map((m) => m.id), ["m4", "m3"], "m1 and m2 are older than after");
   const one = await gmail.search!(fakeCall().call, { query: "release", conversationId: "t2", limit: 10 });
   assert.deepEqual(one.items.map((m) => m.id), ["m4"]);
@@ -140,14 +142,14 @@ test("a send names its recipients; a reply reads the answered message, which the
   const { call, calls, pending } = fakeCall();
   assert.deepEqual(await gmail.send!(call, { to: ["ada@example.com"], cc: ["grace@example.com"], subject: "Release", text: "Done.", mode: "send" }), { status: "sent", id: "sent-1" });
   assert.deepEqual(await gmail.send!(call, { conversationId: "t1", replyTo: "m3", to: ["ada@example.com"], text: "Thanks.", mode: "send" }), { status: "sent", id: "sent-1" });
-  assert.deepEqual(await gmail.send!(call, { replyTo: "m3", to: ["ada@example.com"], text: "Draft.", mode: "draft" }), { status: "draft", id: "draft-1" });
+  assert.deepEqual(await gmail.send!(call, { conversationId: "t1", replyTo: "m3", to: ["ada@example.com"], text: "Draft.", mode: "draft" }), { status: "draft", id: "draft-1" });
   assert.deepEqual(calls.filter(([tool]) => tool !== "get_message"), [
     ["send_message", { to: ["ada@example.com"], cc: ["grace@example.com"], subject: "Release", body: "Done." }],
     ["send_message", { to: ["ada@example.com"], body: "Thanks.", replyToMessageId: "m3", replyThreadId: "t1" }],
     ["create_draft", { to: ["ada@example.com"], body: "Draft.", replyToMessageId: "m3" }],
   ]);
   assert.deepEqual(pending, ["third", "third"], "the original is available while the send runs");
-  assert.equal(pendingReply("gmail", "m3"), undefined, "and forgotten after");
+  assert.equal(pendingReply("gmail", "call-1", "m3"), undefined, "and forgotten after");
 });
 
 test("a send without recipients, with an attachment, in a thread without replyTo or with a reply from another thread is refused", async () => {
@@ -155,8 +157,13 @@ test("a send without recipients, with an attachment, in a thread without replyTo
   assert.equal(await code(gmail.send!(call, { text: "x", mode: "send" })), "invalid_request");
   assert.equal(await code(gmail.send!(call, { to: ["a@example.com"], text: "x", attachment: "f.pdf", mode: "send" })), "unsupported");
   assert.equal(await code(gmail.send!(call, { to: ["a@example.com"], conversationId: "t1", text: "x", mode: "send" })), "invalid_request");
-  assert.equal(await code(gmail.send!(call, { to: ["a@example.com"], conversationId: "t1", replyTo: "m3", text: "x", mode: "draft" })), "invalid_request");
+  assert.equal(await code(gmail.send!(call, { to: ["a@example.com"], replyTo: "m3", text: "x", mode: "draft" })), "invalid_request");
   assert.equal(calls.length, 0);
   assert.equal(await code(gmail.send!(call, { to: ["a@example.com"], conversationId: "t2", replyTo: "m3", text: "x", mode: "send" })), "invalid_request");
-  assert.deepEqual(calls.map(([tool]) => tool), ["get_message"], "nothing sent");
+  // The original must be the message asked for, with a plain-text body the review can show.
+  const wrongId = fakeCall("gmail", THREADS, { ...MESSAGES, m3: { ...MESSAGES.m3, id: "m9" } });
+  assert.equal(await code(gmail.send!(wrongId.call, { to: ["a@example.com"], conversationId: "t1", replyTo: "m3", text: "x", mode: "send" })), "invalid_request");
+  const htmlOnly = fakeCall("gmail", THREADS, { ...MESSAGES, m3: { ...MESSAGES.m3, plaintextBody: undefined, snippet: "short" } });
+  assert.equal(await code(gmail.send!(htmlOnly.call, { to: ["a@example.com"], conversationId: "t1", replyTo: "m3", text: "x", mode: "draft" })), "unsupported");
+  assert.deepEqual([...calls, ...wrongId.calls, ...htmlOnly.calls].map(([tool]) => tool), ["get_message", "get_message", "get_message"], "nothing sent");
 });

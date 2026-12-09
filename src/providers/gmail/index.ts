@@ -32,9 +32,9 @@ export function forgetMailbox(server: string): void {
   for (const k of threads.keys()) if (k.startsWith(`${server}\0`)) threads.delete(k);
 }
 
-/** The message a pending send or draft of this mailbox answers, read just before it. */
-export function pendingReply(server: string, messageId: string): Message | undefined {
-  return replies.get(`${server}\0${messageId}`);
+/** The message a pending send or draft of this mailbox answers, read by that facade call just before it. */
+export function pendingReply(server: string, callId: string, messageId: string): Message | undefined {
+  return replies.get(`${server}\0${callId}\0${messageId}`);
 }
 
 /** "Ada Lovelace <ada@example.com>" or "ada@example.com". */
@@ -98,7 +98,8 @@ function timeOperator(name: "after" | "before", value: string | undefined): stri
   if (value === undefined) return undefined;
   const ms = Date.parse(value);
   if (Number.isNaN(ms)) throw new MessagingError("invalid_request", `${name} must be an ISO-8601 time or date.`);
-  return `${name}:${Math.floor(ms / 1000)}`;
+  // Whole seconds that never cut off a message inside the limits; inRange then compares exactly.
+  return `${name}:${name === "after" ? Math.floor(ms / 1000) : Math.ceil(ms / 1000)}`;
 }
 
 const inRange = (m: Message, after?: string, before?: string) =>
@@ -192,18 +193,23 @@ export const gmail: Provider = {
   async send(call, r) {
     if (r.attachment) throw unsupported("Gmail attachments are not supported yet: send the text only.");
     if (!r.to?.length) throw new MessagingError("invalid_request", "Gmail needs to: the recipients' email addresses, also for a reply.");
-    if (r.conversationId && !r.replyTo) throw new MessagingError("invalid_request", "To answer in a Gmail thread, also pass replyTo: the messageId you answer.");
-    if (r.mode === "draft" && r.conversationId) throw new MessagingError("invalid_request", "A Gmail draft is threaded by replyTo alone: leave out conversationId.");
+    if (Boolean(r.conversationId) !== Boolean(r.replyTo)) {
+      throw new MessagingError("invalid_request", "To answer in a Gmail thread, pass both conversationId (the thread) and replyTo (the messageId you answer).");
+    }
     const args = { to: r.to, cc: r.cc, bcc: r.bcc, subject: r.subject, body: r.text, replyToMessageId: r.replyTo };
     const tool = r.mode === "draft" ? "create_draft" : "send_message";
     const run = async () => str(record(await call(tool, r.mode === "draft" ? args : { ...args, replyThreadId: r.conversationId })).id);
     if (!r.replyTo) return { status: r.mode === "draft" ? "draft" : "sent", id: await run() };
-    // Gmail may quote the answered message: read it so the review shows it.
-    const original = await readMessage(call, r.replyTo);
-    if (r.conversationId && original.conversationId !== r.conversationId) {
+    // Gmail may quote the answered message: read it so the review shows it, and refuse when it cannot be shown.
+    const raw = record(await call("get_message", { messageId: r.replyTo, messageFormat: "PLAIN_TEXT" }));
+    const original = toMessage(raw);
+    if (raw.id !== r.replyTo || original.conversationId !== r.conversationId) {
       throw new MessagingError("invalid_request", "replyTo is not a message of the thread in conversationId.");
     }
-    const pending = key(call, r.replyTo);
+    if (typeof raw.plaintextBody !== "string") {
+      throw new MessagingError("unsupported", "Gmail gave no plain text of the message to answer, so its quote cannot be reviewed: send a new email in the thread instead.");
+    }
+    const pending = `${call.server ?? ""}\0${call.callId ?? ""}\0${r.replyTo}`;
     replies.set(pending, original);
     try {
       return { status: r.mode === "draft" ? "draft" : "sent", id: await run() };
