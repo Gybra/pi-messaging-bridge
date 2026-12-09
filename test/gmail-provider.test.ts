@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { MessagingError } from "../src/errors.ts";
-import { forgetMailbox, gmail } from "../src/providers/gmail/index.ts";
+import { forgetMailbox, gmail, isElicitationRefusal } from "../src/providers/gmail/index.ts";
 import type { Call } from "../src/types/provider.ts";
 
 // Fictional mailbox: search_threads and get_message shapes as Google's Gmail MCP server returns them.
@@ -27,7 +27,7 @@ function fakeCall(server = "gmail", searchResult: unknown = THREADS, messages = 
     if (tool === "search_threads") return searchResult;
     if (tool === "get_message") return messages[String(args.messageId)];
     if (tool === "send_message") return { id: "sent-1", threadId: "t9" };
-    if (tool === "create_draft") return { id: "draft-1" };
+    if (tool === "create_draft") return { id: "draft-1", ...(args.replyToMessageId ? { viewUrl: "https://mail.google.com/d" } : {}) };
     throw new Error(`unexpected ${tool}`);
   };
   const call: Call = Object.assign(fn, { server });
@@ -146,13 +146,75 @@ test("a send or draft is a new email to named recipients", async () => {
 });
 
 test("a send without recipients, with an attachment or as a reply in a thread is refused before any call", async () => {
-  const { call, calls } = fakeCall();
+  const { call, calls } = fakeCall("gmail-unread-mailbox");
   assert.equal(await code(gmail.send!(call, { text: "x", mode: "send" })), "invalid_request");
   assert.equal(await code(gmail.send!(call, { to: ["a@example.com"], text: "x", attachment: "f.pdf", mode: "send" })), "unsupported");
-  // Gmail's own replies quote the answered message, which the review could not show exactly.
+  // A reply is only ever a draft: Google asks a confirmation Pi cannot show to send it, and quotes the answered message.
   for (const reply of [{ conversationId: "t1" }, { replyTo: "m3" }, { conversationId: "t1", replyTo: "m3" }]) {
     assert.equal(await code(gmail.send!(call, { to: ["a@example.com"], text: "x", mode: "send", ...reply })), "unsupported", JSON.stringify(reply));
-    assert.equal(await code(gmail.send!(call, { to: ["a@example.com"], text: "x", mode: "draft", ...reply })), "unsupported", JSON.stringify(reply));
   }
+  assert.equal(await code(gmail.send!(call, { to: ["a@example.com"], text: "x", mode: "draft", replyTo: "m3" })), "invalid_request", "a reply names its thread");
+  assert.equal(await code(gmail.send!(call, { to: ["a@example.com"], text: "x", mode: "draft", conversationId: "t1" })), "invalid_request", "an unknown thread is found first");
   assert.equal(calls.length, 0);
+});
+
+test("a reply in a thread found before is a draft answering its newest message, or a named message of it", async () => {
+  const { call, calls } = fakeCall("gmail-replies");
+  await gmail.listConversations!(call, { limit: 20 });
+  calls.length = 0;
+  const receipt = await gmail.send!(call, { conversationId: "t1", to: ["ada@example.com"], subject: "Re: Release", text: "Thanks.", mode: "draft" });
+  assert.equal(receipt.status, "draft");
+  assert.equal(receipt.id, "draft-1");
+  assert.equal(receipt.viewUrl, "https://mail.google.com/d");
+  assert.match(receipt.note!, /answered message quoted.*Nothing was sent/);
+  await gmail.send!(call, { conversationId: "t1", replyTo: "m1", to: ["ada@example.com"], text: "Earlier.", mode: "draft" });
+  assert.deepEqual(calls, [
+    ["get_message", { messageId: "m3", messageFormat: "METADATA_ONLY" }],
+    ["create_draft", { to: ["ada@example.com"], subject: "Re: Release", body: "Thanks.", replyToMessageId: "m3" }],
+    ["get_message", { messageId: "m1", messageFormat: "METADATA_ONLY" }],
+    ["create_draft", { to: ["ada@example.com"], body: "Earlier.", replyToMessageId: "m1" }],
+  ]);
+  assert.equal(await code(gmail.send!(call, { conversationId: "t1", replyTo: "m4", to: ["a@example.com"], text: "x", mode: "draft" })), "invalid_request", "m4 is in another thread");
+  assert.equal(calls.length, 4);
+});
+
+test("a reply whose answered message moved to another thread is refused before any draft", async () => {
+  const moved = { ...MESSAGES, m3: { ...MESSAGES.m3, threadId: "t7" } };
+  const { call, calls } = fakeCall("gmail-moved", THREADS, moved);
+  await gmail.listConversations!(call, { limit: 20 });
+  calls.length = 0;
+  assert.equal(await code(gmail.send!(call, { conversationId: "t1", to: ["ada@example.com"], text: "x", mode: "draft" })), "invalid_request");
+  assert.deepEqual(calls.map(([tool]) => tool), ["get_message"], "only metadata was read, no draft created");
+  assert.equal(await code(gmail.send!(call, { conversationId: "t1", to: ["ada@example.com"], text: "x", mode: "draft" })), "invalid_request", "the thread is forgotten and must be found again");
+  assert.equal(calls.length, 1);
+});
+
+test("a send Google holds for a confirmation Pi cannot show says to create a draft instead", async () => {
+  const { MessagingError } = await import("../src/errors.ts");
+  const fn = async () => {
+    throw new MessagingError(
+      "provider_error",
+      'MCP HTTP request failed with status 400: {"error":{"code":-32021,"data":{"requiredCapabilities":{"elicitation":{"form":{}}}},"message":"Action could not be completed. This action requires user confirmation, which this client does not support."},"id":3,"jsonrpc":"2.0"}',
+    );
+  };
+  const call: Call = Object.assign(fn, { server: "gmail" });
+  const error = await gmail.send!(call, { to: ["ada@example.com"], text: "x", mode: "send" }).then(() => undefined, (e: MessagingError) => e);
+  assert.equal(error?.code, "unsupported");
+  assert.match(error!.message, /nothing was sent.*mode: draft/);
+  const other = async () => {
+    throw new MessagingError("provider_error", "quota exceeded");
+  };
+  const failed = await gmail.send!(Object.assign(other, { server: "gmail" }), { to: ["ada@example.com"], text: "x", mode: "send" }).then(() => undefined, (e: MessagingError) => e);
+  assert.equal(failed?.code, "provider_error", "other failures keep the provider's own message");
+  for (const text of [
+    "upstream timeout (request id 7f3a-32021)",
+    "This action requires user confirmation",
+    '{"error":{"code":-32000,"message":"-32021"}}',
+    "status 400: {broken",
+    '{"error":{"code":-32021,"data":{"requiredCapabilities":{"elicitation":null}}}}',
+    '{"error":{"code":-32021,"data":{"requiredCapabilities":{"elicitation":[]}}}}',
+    '{"error":{"code":-32021,"data":{"requiredCapabilities":{"elicitation":{"url":{}}}}}}',
+  ]) {
+    assert.equal(isElicitationRefusal(text), false, text);
+  }
 });

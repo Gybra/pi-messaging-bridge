@@ -18,6 +18,12 @@ export function policyBlock(target: ResolvedAccount & { tool: string }, args: Re
     return `${PERMISSION_NAMES[operation]} is not enabled for the ${where}. Only the user can enable it, with /messaging.`;
   }
   if (operation === "send" || operation === "draft") {
+    // A quoted reply copies a message's content: it needs reading, and only the facade checks that the message
+    // belongs to a thread found in this session and allowed by the read allowlist.
+    if (toolClass.quotesArg && args[toolClass.quotesArg] !== undefined) {
+      if (!settings.permissions.includes("read")) return `Reading is not enabled for the ${where}, and a reply quotes the answered message. Only the user can enable it, with /messaging.`;
+      if (!viaFacade) return `A reply in a thread of the ${where} must go through messaging_send, which checks the thread it quotes.`;
+    }
     // Any recipient: the user reviews each message, with its recipient, before it is sent.
     return undefined;
   }

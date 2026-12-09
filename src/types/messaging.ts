@@ -52,7 +52,7 @@ export type SendRequest = {
   mode: "send" | "draft";
 };
 
-export type SendReceipt = { status: "sent" | "draft"; id?: string };
+export type SendReceipt = { status: "sent" | "draft"; id?: string; viewUrl?: string; note?: string };
 
 export type AttachmentRequest = { conversationId: string; messageId: string; attachmentId?: string };
 

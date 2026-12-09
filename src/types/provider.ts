@@ -26,7 +26,8 @@ export type ToolClass = {
   operation: Operation;
   /** Argument naming the one conversation the call touches, when there is one. */
   conversationArg?: string;
-  /** Arguments naming recipients of a send or draft (a string or a list of strings). */
+  /** Argument naming an existing message whose content a write copies (a quoted reply); outside the facade it is blocked when the read allowlist is set. */
+  quotesArg?: string;
 };
 
 /** Calls one raw tool of the provider's MCP server for the resolved account; returns the tool's structured result. */

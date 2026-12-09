@@ -35,7 +35,8 @@ type Spec = {
   /** Permissions any of which makes the tool worth exposing. */
   permissions: Operation[];
   parameters: Record<string, TSchema>;
-  run(target: ResolvedAccount, call: Call, params: Params): Promise<string>;
+  /** `current` resolves the account again with the settings in force now, which /messaging may change mid-call. */
+  run(target: ResolvedAccount, call: Call, params: Params, current: () => ResolvedAccount): Promise<string>;
 };
 
 const SPECS: Spec[] = [
@@ -94,18 +95,26 @@ const SPECS: Spec[] = [
     parameters: {
       provider,
       account,
-      conversationId: Type.Optional(Type.String({ description: "chat; for Asana, the task to comment on; for Gmail leave it out (every email is new)" })),
+      conversationId: Type.Optional(Type.String({ description: "chat; for Asana, the task to comment on; for Gmail, the thread to reply in (as a draft only, mode: draft), or leave it out for a new email" })),
       to: recipients("recipients"),
       cc: recipients("copy recipients"),
       bcc: recipients("hidden copy recipients"),
       subject: Type.Optional(Type.String({ description: "email subject" })),
       text: Type.String({ description: "the exact text to send" }),
-      replyTo: Type.Optional(Type.String({ description: "messageId to reply to, where the provider supports it (not Gmail yet)" })),
+      replyTo: Type.Optional(Type.String({ description: "messageId to reply to, where the provider supports it; for Gmail, a message of conversationId (default: its newest)" })),
       attachment: Type.Optional(Type.String({ description: "file name in the provider's outbox folder" })),
       mode: Type.Optional(Type.Union([Type.Literal("send"), Type.Literal("draft")], { description: "send (default) or draft" })),
     },
-    async run(target, call, p) {
-      const receipt = await target.provider.send!(call, {
+    async run(target, call, p, current) {
+      // A Gmail reply quotes a message of the thread: the read allowlist applies to it, checked again before every
+      // call (the metadata check and the draft), since the user can narrow it while a call is in flight.
+      let send = call;
+      if (target.provider.id === "gmail" && p.conversationId !== undefined) {
+        const thread = String(p.conversationId);
+        requireReadable(target, thread);
+        send = Object.assign(async (tool: string, args: Record<string, unknown>) => (requireReadable(current(), thread), call(tool, args)), { server: call.server });
+      }
+      const receipt = await target.provider.send!(send, {
         conversationId: str(p.conversationId),
         to: list(p.to),
         cc: list(p.cc),
@@ -181,7 +190,7 @@ export function registerTools(pi: ExtensionAPI, registry: Registry, facadeCalls:
           if (spec.capability && typeof target.provider[spec.capability] !== "function") {
             throw new MessagingError("unsupported", `${target.provider.id} does not support ${spec.name}.`);
           }
-          const text = await spec.run(target, callFor(ctx, target, signal), p);
+          const text = await spec.run(target, callFor(ctx, target, signal), p, () => registry.resolve(target.provider.id, target.account));
           return { content: [{ type: "text", text }], details: undefined };
         } catch (error) {
           return { content: [{ type: "text", text: errorText(error, sending) }], details: undefined, isError: true };
