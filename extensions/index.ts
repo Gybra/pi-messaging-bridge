@@ -8,6 +8,7 @@ import { bridgeStatus } from "../src/bridges/whatsapp/bridge-cli.ts";
 import { createBridgeClient } from "../src/bridges/whatsapp/bridge-client.ts";
 import { bridgeDataDir, loadBridgeToken } from "../src/bridges/whatsapp/paths.ts";
 import { createTelegramAccounts } from "../src/bridges/telegram/accounts.ts";
+import { createGmailAccounts } from "../src/gmail/accounts.ts";
 import { createSessionSigner as createTelegramSigner } from "../src/bridges/telegram/approval.ts";
 import { bridgeStatus as telegramStatus } from "../src/bridges/telegram/bridge-cli.ts";
 import { createBridgeClient as createTelegramClient } from "../src/bridges/telegram/bridge-client.ts";
@@ -16,6 +17,7 @@ import { configPath, EMPTY_CONFIG, loadConfig, saveConfig } from "../src/config.
 import { protectedToolCall } from "../src/guard.ts";
 import { messagingMenu } from "../src/menu.ts";
 import { policyBlock } from "../src/policy.ts";
+import { gmail } from "../src/providers/gmail/index.ts";
 import { telegram } from "../src/providers/telegram/index.ts";
 import { whatsapp } from "../src/providers/whatsapp/index.ts";
 import { createRegistry } from "../src/registry.ts";
@@ -53,7 +55,7 @@ function defaultDeps(): Deps {
   const agentDir = getAgentDir();
   return {
     agentDir,
-    providers: [whatsapp, telegram],
+    providers: [whatsapp, telegram, gmail],
     bridges: (pi, access) => [
       createWhatsAppAccounts(pi, {
         agentDir,
@@ -84,6 +86,7 @@ function defaultDeps(): Deps {
         },
         ...access,
       }),
+      createGmailAccounts(pi, { ...access, env: process.env }),
     ],
   };
 }
@@ -175,8 +178,11 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     if (!target) return unmanagedServer(event.toolName);
     const reason = policyBlock(target, input, event.parentToolCallId !== undefined && facadeCalls.has(event.parentToolCallId));
     if (reason) return { block: true, reason };
-    // Allowed by the policy: a send still needs the user's approval, which its bridge verifies.
-    return bridges.find((b) => b.provider === target.provider.id)?.approve(event, ctx, target.account, target.tool);
+    // Allowed by the policy: a send still needs the user's approval, verified by the bridge or
+    // given in this package's review. A provider without its setup here is never called.
+    const manager = bridges.find((b) => b.provider === target.provider.id);
+    if (!manager) return { block: true, reason: `${target.provider.id} is not set up by pi-messaging-bridge, so its tools are blocked.` };
+    return manager.approve(event, ctx, target.account, target.tool);
   });
 
   pi.on("session_shutdown", async (event) => {
@@ -184,7 +190,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   });
 
   pi.registerCommand("messaging", {
-    description: "Messaging accounts: connect or disconnect WhatsApp and Telegram accounts, check them, choose what the model may do, or uninstall",
+    description: "Messaging accounts: connect or disconnect WhatsApp, Telegram and Gmail accounts, check them, choose what the model may do, or uninstall",
     handler: async (_args, ctx) => {
       session = ctx;
       const removeConfig = async () => {

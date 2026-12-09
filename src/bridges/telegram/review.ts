@@ -21,7 +21,7 @@ const AUDIENCE: Record<PeerKind, string> = {
 };
 
 type ReviewTheme = Pick<Theme, "fg" | "bold" | "inverse">;
-type ReviewLine = { text: string; tone?: "title" | "warning" | "muted"; quoted?: boolean };
+export type ReviewLine = { text: string; tone?: "title" | "warning" | "muted"; quoted?: boolean };
 type PreparedPreview = { inline?: string; path?: string; cleanup(): Promise<void> };
 
 /** Codepoints that render invisibly or change how surrounding text is displayed. */
@@ -62,6 +62,9 @@ export function escapeReviewText(text: string): { text: string; hidden: number }
 
 type DraftReviewOptions = {
   lines: ReviewLine[];
+  /** For the Gmail review, which reuses this screen. */
+  title?: string;
+  approveLabel?: string;
   theme: ReviewTheme;
   rows: () => number;
   finish: (approved: boolean) => void;
@@ -102,7 +105,7 @@ export class DraftReview implements Component {
     if (this.offset >= last) this.seenEnd = true;
     const visible = content.slice(this.offset, this.offset + this.pageSize);
     const footer = this.footer(wrapWidth, content.length, this.offset, visible.length, this.seenEnd, withHelp);
-    return [theme.fg("accent", theme.bold("Review outgoing Telegram message")), ...visible, ...footer, this.buttons()].map((row) =>
+    return [theme.fg("accent", theme.bold(this.options.title ?? "Review outgoing Telegram message")), ...visible, ...footer, this.buttons()].map((row) =>
       truncateToWidth(row, width),
     );
   }
@@ -171,7 +174,8 @@ export class DraftReview implements Component {
   private buttons(): string {
     const { theme } = this.options;
     const cancel = this.approveFocused ? "Cancel" : theme.inverse("Cancel");
-    const approve = !this.seenEnd ? theme.fg("dim", "Approve and send") : this.approveFocused ? theme.inverse("Approve and send") : "Approve and send";
+    const label = this.options.approveLabel ?? "Approve and send";
+    const approve = !this.seenEnd ? theme.fg("dim", label) : this.approveFocused ? theme.inverse(label) : label;
     return `  ${cancel}   ${approve}`;
   }
 }

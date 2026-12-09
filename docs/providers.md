@@ -2,11 +2,11 @@
 
 Scope: **WhatsApp, Telegram, Gmail, Asana**. No other provider is analyzed or planned. Slack was replaced by Asana, which the maintainer uses.
 
-Legend: ✅ supported and reliable today · 🟡 technically possible, not supported by the chosen backend yet · ❌ not available. For the planned Gmail and Asana providers the marks describe the vendor's MCP server, not this package; the Asana column is unverified until the read-only test S6.
+Legend: ✅ supported and reliable today · 🟡 technically possible, not supported by the chosen backend yet · ❌ not available. For Gmail and the planned Asana provider the marks describe the vendor's MCP server, not what this package exposes (see the README); the Asana column is unverified until the read-only test S6.
 
 ## Comparative matrix
 
-| | WhatsApp | Telegram | Gmail (planned) | Asana (planned, unverified) |
+| | WhatsApp | Telegram | Gmail | Asana (planned, unverified) |
 |---|---|---|---|---|
 | Backend (MVP) | whatsapp-mcp, one instance per account, managed by this package | tg-mcp, one instance per account, managed by this package | Official Gmail MCP server | Official Asana MCP server (V2) |
 | API kind | Unofficial (whatsmeow, multi-device) | Official MTProto API, third-party client (gotd) | Official | Official |
@@ -63,7 +63,7 @@ Two different products must stay separate:
 ## Gmail
 
 - **Libraries:** official REST API; Node client `@googleapis/gmail` (Apache-2.0) + `google-auth-library`. The `googleapis` monolith (246 MB) is rejected.
-- **Backend (MVP):** official Gmail MCP server, one Pi MCP server per mailbox (`gmail-<label>`). Account kind (`personal` / `work`) is user-declared metadata in our config, used for display and policy (for example "work only").
+- **Backend:** official Gmail MCP server (`https://gmailmcp.googleapis.com/mcp/v1`), one Pi MCP server per mailbox (`gmail`, `gmail-<account>`), registered by this package with the account's Client ID and its secret as `${PI_MESSAGING_GMAIL[_<ACCOUNT>]_CLIENT_SECRET}`.
 - **OAuth options:**
 
 | Client setup | Verification | Refresh token lifetime | Fit |
@@ -74,11 +74,12 @@ Two different products must stay separate:
 | External, "In production", public | Restricted-scope verification + possibly CASA assessment | Long-lived | Only for a future hosted/public client; avoided by "bring your own client" |
 
 - **Scopes required by the MCP server:** `gmail.readonly`, `gmail.compose`, `gmail.modify` (all **restricted**), `gmail.settings.basic` only for filters. There is no read-only install path through the MCP server: the read-only default must be enforced by this package. With the SDK fallback a true read-only grant (`gmail.readonly`) is possible.
-- **Offline access:** Google documents that Web clients need `access_type=offline` or the `offline_access` scope to avoid hourly re-sign-in. Whether Pi's OAuth client requests it is an **open check**.
+- **Offline access:** Google documents that Web clients need `access_type=offline` or the `offline_access` scope to avoid hourly re-sign-in. A Desktop (Personal mode) client signed in through Pi worked for reads, a draft and a send (S2, 2026-12-09); that the sign-in survives one hour and a Pi restart is **still being checked**.
 - **Model fit:** Gmail is not a chat. Conversation = **thread**, message = **email**, participants = From/To/Cc/Bcc, plus subject, labels, drafts. The common model keeps these as Gmail-specific fields instead of flattening them.
 - **Limits:** 25 MB total attachments per send; no attachment download in the MCP server (fallback needed: `users.messages.attachments.get`); some MCP tools are still rolling out; quota 250 units/user/second (REST).
 - **Distribution:** any future public OAuth client would require Google verification. Keeping "each user brings their own client" avoids it and matches the tg-mcp rule that API credentials belong to each user.
-- **Reliable today:** search, read message/thread, drafts, send, reply, forward, labels, unread/read. **Not supported in MCP:** attachment download.
+- **Reliable today:** search, read one message, drafts, send, reply, forward, labels, unread/read. **Not usable from Pi:** `get_thread`, which requires an MCP confirmation (form elicitation, error -32021) that Pi does not support, in every format; `send_message` and `create_draft` ask for none (S2). **Not supported in MCP:** attachment download.
+- **This package (0.2):** threads from `search_threads` (whose result lists every message ID of each thread) and messages from `get_message`; a thread is read with the IDs found in the same Pi process. Sends and drafts are plain text only (`to` required, plain addresses, no `htmlBody`, attachments, signature or `draftId`), each one reviewed. Labels, mark as read, attachments, `reply`, `forward` and `update_draft` are not supported yet: hidden and blocked.
 
 ## Asana
 

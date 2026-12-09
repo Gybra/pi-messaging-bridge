@@ -8,6 +8,8 @@ export type AccountConfig = {
   permissions: Operation[];
   /** When set, reads are limited to these conversations. */
   readFrom?: string[];
+  /** Gmail: the account's Google OAuth Client ID (not a secret; the secret is in an environment variable). */
+  clientId?: string;
 };
 
 /** The bridge executable this package runs for WhatsApp and Telegram accounts (absolute paths). */

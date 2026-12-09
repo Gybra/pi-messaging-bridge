@@ -1,13 +1,13 @@
 import type { ExtensionContext, ToolCallEvent, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import type { Config } from "./config.ts";
-import type { Registry } from "./provider.ts";
+import type { ProviderId, Registry } from "./provider.ts";
 
-/** The providers whose accounts run on a local bridge this package installs and manages. */
-export type BridgeProviderId = "whatsapp" | "telegram";
-
-/** Setup, approval and removal of one bridge provider's accounts, as the /messaging menu uses them. */
+/**
+ * Setup, approval and removal of one provider's accounts, as the /messaging menu uses them: the
+ * WhatsApp and Telegram bridges, and the Gmail mailboxes.
+ */
 export type BridgeAccounts = {
-  provider: BridgeProviderId;
+  provider: ProviderId;
   /** Registers the MCP server of each account and drops the others'. */
   register(ctx: ExtensionContext, accounts: string[]): Promise<void>;
   /** The approval step of an outgoing raw tool call of an account; undefined when it is not a send. */

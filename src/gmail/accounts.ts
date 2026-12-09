@@ -1,0 +1,167 @@
+// Gmail mailboxes: one registration of Google's Gmail MCP server per account, signed in through
+// Pi's MCP OAuth with the user's own Google OAuth client. The Client ID is in this package's
+// settings; the Client Secret only in an environment variable, referenced as ${VAR}.
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { isGoogleClientId, withAccount, withoutAccount } from "../config.ts";
+import { DEFAULT_ACCOUNT } from "../bridges/instance.ts";
+import { gmail } from "../providers/gmail/index.ts";
+import { gmailWriteProblem, isGmailWrite, reviewGmail } from "../review.ts";
+import type { BridgeAccounts } from "../types/bridges.ts";
+import type { Config } from "../types/config.ts";
+
+export const GMAIL_MCP_URL = "https://gmailmcp.googleapis.com/mcp/v1";
+// The loopback port of Pi's OAuth callback; a Desktop app client accepts any.
+const CALLBACK_PORT = 53682;
+const SETUP_GUIDE = "https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server";
+const REVOKE_PAGE = "https://myaccount.google.com/connections";
+// Tools this package does not support stay hidden; the policy blocks them anyway.
+const TOOL_EXPOSURE: Record<string, "hidden" | "codemode"> = { "*": "hidden", ...Object.fromEntries(Object.keys(gmail.toolClasses).map((tool) => [tool, "codemode" as const])) };
+
+export type GmailDeps = {
+  config(): Config;
+  save(next: Config): Promise<void>;
+  env: NodeJS.ProcessEnv;
+};
+
+/** The environment variable holding an account's Client Secret. */
+export function secretVariable(account: string): string {
+  return account === DEFAULT_ACCOUNT ? "PI_MESSAGING_GMAIL_CLIENT_SECRET" : `PI_MESSAGING_GMAIL_${account.toUpperCase().replaceAll("-", "_")}_CLIENT_SECRET`;
+}
+
+const interactive = (ctx: ExtensionContext) => ctx.mode === "tui" && ctx.hasUI;
+
+export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAccounts {
+  const registered = new Map<string, string>(); // account → the registration, as JSON
+  let reviews: Promise<unknown> = Promise.resolve(); // one review at a time
+
+  const accounts = () => deps.config().accounts.filter((a) => a.provider === "gmail");
+  const entry = (account: string) => accounts().find((a) => a.account === account);
+  const named = (account: string) => {
+    const label = entry(account)?.label;
+    return label ? `${label} (${account})` : account;
+  };
+  const server = (account: string) => gmail.server(account);
+
+  function unregister(account: string): void {
+    if (registered.delete(account)) pi.unregisterMcpServer(server(account));
+  }
+
+  return {
+    provider: "gmail",
+
+    async register(_ctx, names) {
+      for (const account of [...registered.keys()]) if (!names.includes(account)) unregister(account);
+      for (const account of names) {
+        const clientId = entry(account)?.clientId;
+        const variable = secretVariable(account);
+        // Without its secret the sign-in cannot work: the account shows as not connected.
+        if (!clientId || !deps.env[variable]) {
+          unregister(account);
+          continue;
+        }
+        const config = {
+          url: GMAIL_MCP_URL,
+          oauth: { clientId, clientSecret: `\${${variable}}`, callbackPort: CALLBACK_PORT },
+          exposure: "codemode" as const,
+          toolExposure: TOOL_EXPOSURE,
+          description: `Gmail mailbox "${named(account)}" (pi-messaging-bridge)`,
+        };
+        const key = JSON.stringify(config);
+        if (registered.get(account) === key) continue;
+        pi.registerMcpServer(server(account), config);
+        registered.set(account, key);
+      }
+    },
+
+    async approve(event, ctx, account, tool) {
+      if (!isGmailWrite(tool)) return undefined;
+      const input = event.input as Record<string, unknown>;
+      const problem = gmailWriteProblem(tool, input);
+      if (problem) return { block: true, reason: problem };
+      const nothing = tool === "send_message" ? "Nothing was sent." : "No draft was saved.";
+      if (!interactive(ctx)) return { block: true, reason: `Gmail messages are reviewed in Pi's interactive terminal, which this session does not have. ${nothing}` };
+      const review = reviews.then(() => reviewGmail(ctx, tool, input, `Gmail account "${named(account)}"`));
+      reviews = review.catch(() => undefined);
+      const approved = await review.catch(() => false);
+      return approved ? undefined : { block: true, reason: `The user did not approve this email. ${nothing} Do not retry unless the user asks.` };
+    },
+
+    async connect(ctx, account) {
+      if (!interactive(ctx)) return ctx.ui.notify("Connecting Gmail needs Pi's interactive terminal.", "error");
+      const variable = secretVariable(account);
+      const current = entry(account)?.clientId;
+      const steps = [
+        "Gmail uses Google's official Gmail MCP server with your own Google OAuth client. In a browser:",
+        `1. Open ${SETUP_GUIDE}, section "Quick setup for personal use", and open the personal mode setup for a Desktop app. For a Google Workspace account, follow the guide's Workspace section instead.`,
+        '2. Choose or create a project, keep Application type "Desktop app" and "Use this client for an AI-powered agent", agree and continue.',
+        `3. Put the Client Secret in your shell profile, never in Pi: export ${variable}='…', then start Pi again from a new terminal.`,
+        current ? "4. Paste the Client ID, or leave it empty to keep the saved one." : "4. Paste the Client ID (it ends with .apps.googleusercontent.com).",
+      ];
+      const typed = await ctx.ui.input(steps.join("\n"), current ?? "");
+      if (typed === undefined) return ctx.ui.notify("Nothing was changed.", "info");
+      const clientId = typed.trim() || current;
+      if (!clientId || !isGoogleClientId(clientId)) {
+        return ctx.ui.notify(`"${typed.trim()}" is not a Google OAuth Client ID: it looks like 1234567890-abc123.apps.googleusercontent.com. Nothing was changed.`, "error");
+      }
+      await deps.save(withAccount(deps.config(), { ...(entry(account) ?? { provider: "gmail", account, permissions: ["read"] }), clientId }));
+      const name = server(account);
+      if (!deps.env[variable]) {
+        return ctx.ui.notify(
+          `Saved. Pi cannot sign in until ${variable} holds the Client Secret: add export ${variable}='…' to your shell profile, start Pi again from a new terminal, then run /mcp login ${name}.`,
+          "warning",
+        );
+      }
+      ctx.ui.notify(
+        `Saved. Now sign in: run /mcp login ${name} and approve in the browser. Google asks for read, compose and modify access; the model may only read until you allow more in /messaging.`,
+        "info",
+      );
+    },
+
+    async disconnect(ctx, account) {
+      const name = server(account);
+      const go = await ctx.ui.confirm(
+        `Disconnect the Gmail account "${named(account)}"?`,
+        [
+          "Pi stops offering this mailbox and forgets its Client ID. Your mail is not touched.",
+          `Pi keeps its sign-in until you run /mcp logout ${name}: to delete it, cancel and do that first. You can also revoke the access at ${REVOKE_PAGE}.`,
+          `The Client Secret stays in your shell profile (${secretVariable(account)}) until you remove it.`,
+        ].join("\n\n"),
+      );
+      if (!go) return;
+      await deps.save(withoutAccount(deps.config(), "gmail", account));
+      unregister(account);
+      ctx.ui.notify(`Disconnected the Gmail account "${named(account)}".`, "info");
+    },
+
+    async uninstall() {
+      const all = accounts();
+      if (!all.length) return { notes: [], complete: true };
+      await deps.save(all.reduce((config, a) => withoutAccount(config, "gmail", a.account), deps.config()));
+      for (const a of all) unregister(a.account);
+      return {
+        notes: [
+          `The Gmail sign-ins stay in Pi until you revoke them at ${REVOKE_PAGE}. Remove ${all.map((a) => secretVariable(a.account)).join(", ")} from your shell profile.`,
+        ],
+        complete: true,
+      };
+    },
+
+    async status(account) {
+      const variable = secretVariable(account);
+      const name = server(account);
+      if (!entry(account)?.clientId) return "No Client ID saved: choose Check the setup.";
+      if (!deps.env[variable]) return `${variable} is not set in Pi's environment: add it to your shell profile and start Pi again from a new terminal.`;
+      return `Gmail MCP server "${name}". If it is not connected, sign in with /mcp login ${name}.`;
+    },
+
+    async shutdown() {},
+
+    guard(event) {
+      const command = event.toolName === "bash" || event.toolName === "powershell" ? event.input.command : undefined;
+      if (typeof command === "string" && /pi_messaging_gmail\w*client_secret/i.test(command)) {
+        return "Blocked: the Gmail OAuth Client Secret is off limits to the model.";
+      }
+      return undefined;
+    },
+  };
+}

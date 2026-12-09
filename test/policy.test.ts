@@ -17,9 +17,10 @@ test("sends need the permission, then go to any recipient", () => {
   assert.equal(policyBlock(wa("send_message", allowed), { recipient: "123" }, true), undefined);
 });
 
-test("review providers cannot send yet", () => {
-  const target = { provider: reviewProvider, account: "acme", server: "asana-acme", settings: settings({ permissions: ["send"] }), tool: "post" };
-  assert.match(policyBlock(target, { channels: ["C1"] }, false)!, /needs the review screen/);
+test("review providers' sends pass the policy with the permission; their review comes next", () => {
+  const target = (permissions: ("read" | "send")[]) => ({ provider: reviewProvider, account: "acme", server: "asana-acme", settings: settings({ permissions }), tool: "post" });
+  assert.match(policyBlock(target(["read"]), {}, false)!, /Sending is not enabled/);
+  assert.equal(policyBlock(target(["send"]), {}, false), undefined);
 });
 
 test("a read allowlist limits raw calls but leaves facade calls to the facade", () => {
