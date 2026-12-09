@@ -6,7 +6,7 @@ Give Pi agents one consistent, safe way to read, search and, with human approval
 
 **Not** a messaging client, not an inbox UI, not an autonomous agent that replies.
 
-**Status:** WhatsApp and Telegram are implemented (0.1), Gmail in 0.2 (verified by test S2), Asana in 0.3 (verified by read-only spike S6), and opt-in in-session push notifications for WhatsApp and Telegram in 0.4.
+**Status:** WhatsApp and Telegram are implemented (0.1), Gmail in 0.2 (verified by test S2), Asana in 0.3 (verified by read-only spike S6), opt-in in-session push notifications for WhatsApp and Telegram in 0.4, and Gmail thread-reply drafts, per-chat notification filtering and the recent-chats picker in 0.5.
 
 ### Goals
 
