@@ -35,34 +35,43 @@ const interactive = (ctx: ExtensionContext) => ctx.mode === "tui" && ctx.hasUI;
 // Pi tells servers apart by their tool namespace, where every character other than letters, digits and _ is _.
 const namespace = (name: string) => name.replace(/[^A-Za-z0-9_]/g, "_");
 
-/**
- * Why Pi might use another server than this package's for `name`: an mcp.json (the project's or
- * the user's) that defines a server with the same namespace, or one that cannot be read.
- */
-async function configuredElsewhere(agentDir: string, cwd: string, name: string): Promise<string | undefined> {
+/** The servers the project's and the user's mcp.json define, by namespace, and the files that cannot be read. */
+type Configured = { servers: Map<string, string>; unreadable?: string };
+
+async function readConfigured(agentDir: string, cwd: string): Promise<Configured> {
+  const configured: Configured = { servers: new Map() };
   for (const source of [join(cwd, ".pi", "mcp.json"), join(agentDir, "mcp.json")]) {
     let text: string;
     try {
       text = await readFile(source, "utf8");
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      return `${source} cannot be read, so it may define a server Pi would use instead of "${name}"`;
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") configured.unreadable ??= `${source} cannot be read`;
+      continue;
     }
     try {
       const servers = (JSON.parse(text.replace(/^\uFEFF/, "")) as { mcpServers?: Record<string, unknown> }).mcpServers ?? {};
-      if (Object.keys(servers).some((other) => namespace(other) === namespace(name))) return `${source} already defines a server Pi would use instead of "${name}"`;
+      for (const name of Object.keys(servers)) if (!configured.servers.has(namespace(name))) configured.servers.set(namespace(name), source);
     } catch {
-      return `${source} is not valid JSON, so it may define a server Pi would use instead of "${name}"`;
+      configured.unreadable ??= `${source} is not valid JSON`;
     }
   }
-  return undefined;
+  return configured;
+}
+
+/** Why Pi might use another server than this package's for `name`, judged by these files. */
+function conflictIn(configured: Configured, name: string): string | undefined {
+  const source = configured.servers.get(namespace(name));
+  if (source) return `${source} defines a server Pi uses instead of "${name}"`;
+  return configured.unreadable && `${configured.unreadable}, so it may define a server Pi uses instead of "${name}"`;
 }
 
 export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAccounts {
   const registered = new Map<string, string>(); // account → the registration, as JSON
   let reviews: Promise<unknown> = Promise.resolve(); // one review at a time
   const open = new Set<AbortController>(); // reviews shown or waiting, closed on shutdown
-  // Pi reads mcp.json files when the session starts: a conflict seen once lasts until Pi reloads.
+  // Pi reads mcp.json files when it starts: what they defined then counts until Pi restarts, even
+  // for a mailbox added later, and so does a conflict seen once.
+  let atStart: Configured | undefined;
   const conflicts = new Map<string, string>(); // account → why
 
   const accounts = () => deps.config().accounts.filter((a) => a.provider === "gmail");
@@ -73,6 +82,9 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
   };
   const server = (account: string) => gmail.server(account);
 
+  const blockedNotice = (account: string, why: string) =>
+    `${why}. The Gmail account "${named(account)}" stays blocked, and /mcp login or logout for that name would act on the other server: rename or remove it, then restart Pi.`;
+
   function unregister(account: string): void {
     if (registered.delete(account)) pi.unregisterMcpServer(server(account));
     forgetMailbox(server(account));
@@ -82,6 +94,7 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
     provider: "gmail",
 
     async register(ctx, names) {
+      atStart ??= await readConfigured(deps.agentDir, ctx.cwd);
       for (const account of [...registered.keys()]) if (!names.includes(account)) unregister(account);
       for (const account of names) {
         const clientId = entry(account)?.clientId;
@@ -92,10 +105,10 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
           continue;
         }
         // A server of the same name in an mcp.json would replace this one, with another mailbox or tools.
-        const found = conflicts.get(account) ?? (await configuredElsewhere(deps.agentDir, ctx.cwd, server(account)));
+        const found = conflicts.get(account) ?? conflictIn(atStart, server(account)) ?? conflictIn(await readConfigured(deps.agentDir, ctx.cwd), server(account));
         if (found) {
           unregister(account);
-          if (!conflicts.has(account)) ctx.ui.notify(`${found}. The Gmail account "${named(account)}" stays blocked: rename or remove that server, then restart Pi.`, "warning");
+          if (!conflicts.has(account)) ctx.ui.notify(blockedNotice(account, found), "warning");
           conflicts.set(account, found);
           continue;
         }
@@ -164,6 +177,8 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
       await deps.save(withAccount(deps.config(), saved));
       const name = server(account);
       const allowed = saved.permissions.join(", ") || "nothing";
+      const conflict = conflicts.get(account);
+      if (conflict) return ctx.ui.notify(`Saved. ${blockedNotice(account, conflict)}`, "warning");
       if (!deps.env[variable]) {
         return ctx.ui.notify(
           `Saved. Pi cannot sign in until ${variable} holds the Client Secret: add export ${variable}='…' to your shell profile, start Pi again from a new terminal, then run /mcp login ${name}.`,
@@ -181,11 +196,14 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
 
     async disconnect(ctx, account) {
       const name = server(account);
+      const signIn = registered.has(account)
+        ? `Pi keeps its sign-in until you run /mcp logout ${name}: to delete it, cancel and do that first. You can also revoke the access at ${REVOKE_PAGE}.`
+        : `To delete a sign-in Pi may keep for it, revoke the access at ${REVOKE_PAGE}.`;
       const go = await ctx.ui.confirm(
         `Disconnect the Gmail account "${named(account)}"?`,
         [
           "Pi stops offering this mailbox and forgets its Client ID. Your mail is not touched.",
-          `Pi keeps its sign-in until you run /mcp logout ${name}: to delete it, cancel and do that first. You can also revoke the access at ${REVOKE_PAGE}.`,
+          signIn,
           `The Client Secret stays in your shell profile (${secretVariable(account)}) until you remove it.`,
         ].join("\n\n"),
       );
@@ -214,6 +232,8 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
       const variable = secretVariable(account);
       const name = server(account);
       if (!entry(account)?.clientId) return "No Client ID saved: choose Check the setup.";
+      const conflict = conflicts.get(account);
+      if (conflict) return blockedNotice(account, conflict);
       if (!deps.env[variable]) return `${variable} is not set in Pi's environment: add it to your shell profile and start Pi again from a new terminal.`;
       return `Gmail MCP server "${name}". If it is not connected, sign in with /mcp login ${name}.`;
     },

@@ -112,7 +112,7 @@ test("a server of the same name in an mcp.json keeps the mailbox blocked", async
   const flow = fakeCtx();
   await env.accounts.register(flow.ctx, ["default"]);
   assert.deepEqual([...env.servers.keys()], []);
-  assert.match(flow.notices[0], /already defines a server Pi would use instead of "gmail".*stays blocked/);
+  assert.match(flow.notices[0], /defines a server Pi uses instead of "gmail".*stays blocked, and \/mcp login or logout for that name would act on the other server/);
   assert.equal(env.accounts.usable!("default"), false, "messaging_status does not show it connected");
   const read = await env.accounts.approve(send({}, "search_threads"), fakeCtx().ctx, "default", "search_threads");
   assert.match(read!.reason!, /not connected through pi-messaging-bridge/);
@@ -135,12 +135,49 @@ test("a server of the same name in an mcp.json keeps the mailbox blocked", async
     const flow = fakeCtx();
     await other.accounts.register(flow.ctx, ["default"]);
     assert.deepEqual([...other.servers.keys()], [], text);
-    assert.match(flow.notices[0], /stays blocked: rename or remove that server, then restart Pi/);
+    assert.match(flow.notices[0], /stays blocked.*rename or remove it, then restart Pi/);
   }
   const unrelated = setupAccounts({ version: 1, accounts: [mailbox("default")] });
   writeFileSync(join(unrelated.agentDir, "mcp.json"), "\uFEFF" + JSON.stringify({ mcpServers: { notion: {} } }));
   await unrelated.accounts.register(fakeCtx().ctx, ["default"]);
   assert.deepEqual([...unrelated.servers.keys()], ["gmail"], "a byte order mark alone blocks nothing, as in Pi");
+});
+
+test("a mailbox added after Pi started is checked against the servers Pi loaded then", async () => {
+  const env = setupAccounts({ version: 1, accounts: [] });
+  writeFileSync(join(env.agentDir, "mcp.json"), JSON.stringify({ mcpServers: { "gmail-work": { url: "https://example.com/mcp" } } }));
+  await env.accounts.register(fakeCtx().ctx, []); // session start, no mailbox yet
+  writeFileSync(join(env.agentDir, "mcp.json"), JSON.stringify({ mcpServers: {} })); // removed on disk, still loaded in Pi
+  const flow = fakeCtx({ input: [CLIENT_ID] });
+  await env.accounts.connect(flow.ctx, "work"); // saving runs register, as the extension's save does
+  await env.accounts.register(flow.ctx, ["work"]);
+  assert.deepEqual([...env.servers.keys()], []);
+  assert.equal(env.accounts.usable!("work"), false);
+  assert.match(await env.accounts.status("work"), /stays blocked/);
+});
+
+test("a blocked mailbox never suggests signing in or out of the other server", async () => {
+  let current: Config = { version: 1, accounts: [] };
+  const fake = fakePi();
+  const agentDir = mkdtempSync(join(tmpdir(), "pmb-agent-"));
+  writeFileSync(join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: { gmail: { url: "https://example.com/mcp" } } }));
+  const flow = fakeCtx({ input: [CLIENT_ID], confirm: [false] });
+  // Like the extension: saving the config registers the accounts again.
+  const accounts: ReturnType<typeof createGmailAccounts> = createGmailAccounts(fake.pi as never, {
+    agentDir,
+    config: () => current,
+    save: async (next) => {
+      current = next;
+      await accounts.register(flow.ctx, current.accounts.map((a) => a.account));
+    },
+    env: SECRET,
+  });
+  await accounts.connect(flow.ctx, "default");
+  assert.doesNotMatch(flow.notices.at(-1)!, /Now sign in/);
+  assert.match(flow.notices.at(-1)!, /^Saved\. .*stays blocked/);
+  await accounts.disconnect(flow.ctx, "default");
+  assert.doesNotMatch(flow.shown.at(-1)!, /\/mcp logout/);
+  assert.match(flow.shown.at(-1)!, /revoke the access at https:\/\/myaccount\.google\.com\/connections/);
 });
 
 test("a registration Pi refuses, or a changed Client ID, leaves nothing of the old one", async () => {
@@ -270,7 +307,7 @@ test("the Client Secret variable is off limits to shell commands", () => {
   assert.equal(env.accounts.guard({ toolName: "read", input: { path: "PI_MESSAGING_GMAIL_CLIENT_SECRET" } }), undefined);
 });
 
-test("messaging_send to Gmail goes through the policy, then the review, then the server; a reply shows the answered message", async () => {
+test("messaging_send to Gmail goes through the policy, then the review, then the server; a reply is refused", async () => {
   const agentDir = mkdtempSync(join(tmpdir(), "pmb-gmail-"));
   writeFileSync(configPath(agentDir), JSON.stringify({ version: 1, accounts: [mailbox("default", { permissions: ["read", "send"] })] }));
   const tools = new Map<string, { execute: (...args: unknown[]) => Promise<{ content: { text: string }[]; isError?: boolean }> }>();

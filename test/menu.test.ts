@@ -190,10 +190,12 @@ test("a settings file that cannot be deleted still shows what was kept", async (
 
 test("uninstalling only Gmail mailboxes asks nothing about local data and names their logout", async () => {
   const e = env({ version: 1, accounts: [{ provider: "gmail", account: "default", permissions: ["read"] }, { provider: "gmail", account: "work", permissions: ["read"] }] });
-  e.deps.bridges = [...e.deps.bridges, e.bridge("gmail")];
+  // "work" is blocked by another server of that name: signing it out would sign out that server.
+  e.deps.bridges = [...e.deps.bridges, { ...e.bridge("gmail"), usable: (account: string) => account !== "work" }];
   const u = ui(["Uninstall", undefined], [], [true]);
   await messagingMenu(u.ctx, e.deps);
-  assert.match(u.asked[0], /Disconnect Gmail "default", Gmail "work"\.\n.*cancel and run \/mcp logout gmail, \/mcp logout gmail-work first/s);
+  assert.match(u.asked[0], /Disconnect Gmail "default", Gmail "work"\.\n.*cancel and run \/mcp logout gmail first/s);
+  assert.doesNotMatch(u.asked[0], /gmail-work/);
   assert.doesNotMatch(u.asked[0], /Stop each WhatsApp/);
   assert.equal(u.shown.length, 1, "no data choice");
   assert.ok(e.calls.includes('uninstall gmail {"purge":false,"logout":false}'));

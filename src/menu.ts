@@ -161,12 +161,13 @@ async function uninstallPackage(ctx: MenuContext, deps: MenuDeps): Promise<boole
   const accounts = ours();
   const bridged = accounts.filter((a) => BRIDGED(a.provider));
   const mailboxes = accounts.filter((a) => a.provider === "gmail");
+  // Only for servers this package registered: another server of that name would be signed out instead.
+  const gmail = bridges.find((b) => b.provider === "gmail");
+  const logouts = mailboxes.filter((a) => gmail?.usable?.(a.account) !== false).map((a) => `/mcp logout ${serverName("gmail", a.account)}`);
   const plan = [
     accounts.length ? `• Disconnect ${accounts.map((a) => `${TITLES[a.provider]} "${a.account}"`).join(", ")}.` : "• No account is connected.",
     ...(bridged.length ? ["• Stop each WhatsApp and Telegram bridge and remove its start at login."] : []),
-    ...(mailboxes.length
-      ? [`• Forget the Gmail mailboxes. Pi keeps their sign-in: to delete it, cancel and run ${mailboxes.map((a) => `/mcp logout ${serverName("gmail", a.account)}`).join(", ")} first.`]
-      : []),
+    ...(mailboxes.length ? [`• Forget the Gmail mailboxes.${logouts.length ? ` Pi keeps their sign-in: to delete it, cancel and run ${logouts.join(", ")} first.` : ""}`] : []),
     "• Delete the WhatsApp and Telegram bridges Pi downloaded, also those pi-whatsapp or pi-tg downloaded. A bridge you installed yourself is kept.",
     "• Delete this package's settings: accounts and permissions.",
     "• Leave your mcp.json files unchanged.",
