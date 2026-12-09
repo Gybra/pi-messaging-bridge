@@ -1,8 +1,9 @@
-// The review of an outgoing Gmail email or draft in Pi's terminal, before the MCP call runs.
-// Gmail has no bridge that verifies approvals: this review is the only confirmation
+// The review of an outgoing Gmail email/draft or Asana comment in Pi's terminal, before the MCP
+// call runs. Neither has a bridge that verifies approvals: this review is the only confirmation
 // (architecture C1(a)), so a call is allowed only with arguments the review shows in full.
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { DraftReview, escapeReviewText } from "./bridges/telegram/review.ts";
+import type { KnownTask } from "./providers/asana/index.ts";
 
 type GmailWrite = "send_message" | "create_draft";
 type ReviewLine = ConstructorParameters<typeof DraftReview>[0]["lines"][number];
@@ -11,11 +12,14 @@ const REVIEW_OVERLAY = { overlay: true, overlayOptions: { width: "100%", maxHeig
 const RECIPIENTS = ["to", "cc", "bcc"] as const;
 // Not replyToMessageId: Gmail would quote the answered message, which the review cannot show exactly.
 const ALLOWED = [...RECIPIENTS, "subject", "body"];
+const ASANA_ALLOWED = ["task_id", "text", "is_pinned"];
+const ASANA_GID = /^[0-9]{1,32}$/;
 // A plain address: anything that could add a header, a display name or a second address is refused.
 const EMAIL = /^[^\s@<>()[\]\\,;:"]+@[^\s@<>()[\]\\,;:".]+(\.[^\s@<>()[\]\\,;:".]+)+$/;
 const MAX_RECIPIENTS = 100;
 
 export const isGmailWrite = (tool: string): tool is GmailWrite => tool === "send_message" || tool === "create_draft";
+export const isAsanaWrite = (tool: string): tool is "add_comment" => tool === "add_comment";
 
 /** Why a Gmail write cannot be reviewed as given, or undefined. */
 export function gmailWriteProblem(tool: GmailWrite, input: Record<string, unknown>): string | undefined {
@@ -65,11 +69,8 @@ export function gmailReviewLines(tool: GmailWrite, input: Record<string, unknown
   return lines;
 }
 
-/** Shows the exact email and resolves true only when the user approves it; an abort closes it. */
-export async function reviewGmail(ctx: ExtensionContext, tool: GmailWrite, input: Record<string, unknown>, from: string, signal?: AbortSignal): Promise<boolean> {
-  if (ctx.mode !== "tui" || !ctx.hasUI || signal?.aborted) return false;
-  const lines = gmailReviewLines(tool, input, from);
-  const sending = tool === "send_message";
+function showReview(ctx: ExtensionContext, lines: ReviewLine[], title: string, approveLabel: string, signal?: AbortSignal): Promise<boolean> {
+  if (ctx.mode !== "tui" || !ctx.hasUI || signal?.aborted) return Promise.resolve(false);
   return ctx.ui.custom<boolean>((tui, theme, _keybindings, done) => {
     let finished = false;
     const finish = (approved: boolean) => {
@@ -83,12 +84,72 @@ export async function reviewGmail(ctx: ExtensionContext, tool: GmailWrite, input
     return new DraftReview({
       lines,
       theme,
-      title: sending ? "Review outgoing Gmail email" : "Review Gmail draft",
-      approveLabel: sending ? "Approve and send" : "Approve and save draft",
+      title,
+      approveLabel,
       rows: () => tui.terminal.rows,
       finish,
       requestRender: () => tui.requestRender(),
       dispose: () => signal?.removeEventListener("abort", onAbort),
     });
   }, REVIEW_OVERLAY);
+}
+
+/** Shows the exact email and resolves true only when the user approves it; an abort closes it. */
+export async function reviewGmail(ctx: ExtensionContext, tool: GmailWrite, input: Record<string, unknown>, from: string, signal?: AbortSignal): Promise<boolean> {
+  const sending = tool === "send_message";
+  return showReview(
+    ctx,
+    gmailReviewLines(tool, input, from),
+    sending ? "Review outgoing Gmail email" : "Review Gmail draft",
+    sending ? "Approve and send" : "Approve and save draft",
+    signal,
+  );
+}
+
+/** Why an Asana comment cannot be reviewed as given, or undefined. */
+export function asanaWriteProblem(input: Record<string, unknown>): string | undefined {
+  const extra = Object.keys(input).filter((key) => !ASANA_ALLOWED.includes(key));
+  if (extra.length) {
+    return `pi-messaging-bridge reviews only plain-text Asana comments, so ${extra.join(", ")} is not allowed (html_text and extra fields are not supported). Nothing was posted.`;
+  }
+  if (typeof input.task_id !== "string" || !ASANA_GID.test(input.task_id)) {
+    return "task_id must be an Asana task GID (digits only). Nothing was posted.";
+  }
+  if (typeof input.text !== "string" || input.text.trim() === "") {
+    return "text must be the plain text of the comment. Nothing was posted.";
+  }
+  if (input.is_pinned !== undefined && typeof input.is_pinned !== "boolean") {
+    return "is_pinned must be true or false. Nothing was posted.";
+  }
+  return undefined;
+}
+
+/** What the Asana comment review shows, every value escaped. */
+export function asanaReviewLines(input: Record<string, unknown>, from: string, task?: KnownTask): ReviewLine[] {
+  let hidden = 0;
+  const shown = (value: string) => {
+    const escaped = escapeReviewText(value);
+    hidden += escaped.hidden;
+    return escaped.text;
+  };
+  const oneLine = (value: string) => shown(value.replace(/\s+/g, " "));
+  const taskId = String(input.task_id);
+  const lines: ReviewLine[] = [
+    { text: "Post this comment on Asana", tone: "title" },
+    { text: `From your ${oneLine(from)}`, tone: "muted" },
+    { text: task ? `Task: ${oneLine(task.name)} (${shown(taskId)})` : `Task ID: ${shown(taskId)}` },
+  ];
+  if (task?.projects.length) lines.push({ text: `Projects: ${task.projects.map(oneLine).join(", ")}` });
+  if (!task) lines.push({ text: "Task name was not loaded in this session: verify the Task ID before approving.", tone: "muted" });
+  if (input.is_pinned === true) lines.push({ text: "Pinned: yes (stays at the top of the task)" });
+  const body = shown(String(input.text));
+  if (hidden > 0) lines.push({ text: `⚠ Contains ${hidden} hidden or control characters, shown as ⟨U+…⟩. Check them before approving.`, tone: "warning" });
+  lines.push({ text: "" }, { text: "Comment:", tone: "muted" });
+  for (const line of body.split("\n")) lines.push({ text: line, quoted: true });
+  return lines;
+}
+
+/** Shows the exact Asana comment and resolves true only when the user approves it; an abort closes it. */
+export async function reviewAsana(ctx: ExtensionContext, input: Record<string, unknown>, from: string, task?: KnownTask, signal?: AbortSignal): Promise<boolean> {
+  return showReview(ctx, asanaReviewLines(input, from, task), "Review outgoing Asana comment", "Approve and comment", signal);
 }

@@ -6,7 +6,7 @@ Give Pi agents one consistent, safe way to read, search and, with human approval
 
 **Not** a messaging client, not an inbox UI, not an autonomous agent that replies.
 
-**Status:** WhatsApp and Telegram are implemented (0.1), Gmail in 0.2 (verified by test S2). Asana is planned: what this document says about it is its design, verified by the read-only test S6 before it is built.
+**Status:** WhatsApp and Telegram are implemented (0.1), Gmail in 0.2 (verified by test S2), and Asana in 0.3 (verified by read-only spike S6).
 
 ### Goals
 
@@ -317,7 +317,7 @@ AGENTS.md was copied faithfully from pi-tg; these rules conflicted with the requ
 | C2 | "No autonomous sending, **monitoring, polling** or auto-reply features" | Event-driven phase (new-message notifications, triggers). | **Decided:** AGENTS.md amended here and in whatsapp-mcp/tg-mcp: opt-in, in-session, notify-only; push from the bridges, polling only for Gmail every few minutes. |
 | C3 | "No dashboards, … **queues or orchestration layers**" | "Asynchronous processing", "multi-agent workflow integration". | Satisfied without new layers: subagents reuse the tools; no queue. |
 | C4 | "Never commit **planning documents** (design specs, implementation plans)" | Requested roadmap, implementation plan and research documents. | Planning documents stay local and untracked; roadmap merged into the plan. Architecture, providers and threat model are tracked product docs. |
-| C5 | Login secrets "passed only to the bridge's standard input" | Gmail/Asana OAuth client secrets must be given to Pi's MCP client. | **Decided:** environment variable on every OS, referenced as `${VAR}` in the registration; for Gmail also a private file of this package, read from the client file Google lets the user download (D5), because editing a shell profile and restarting Pi was the step most users would fail. Never in `mcp.json`, settings, notices or logs. |
+| C5 | Login secrets "passed only to the bridge's standard input" | Gmail/Asana OAuth client secrets must be given to Pi's MCP client. | **Decided:** environment variable on every OS, referenced as `${VAR}` in the registration; for Gmail and Asana also a private file of this package (`pi-messaging-bridge-gmail/<account>.json`, `…-asana/<account>.json`, 0600 in a 0700 folder) because editing a shell profile and restarting Pi was the step most users would fail (D5). Never in `mcp.json`, settings, notices or logs. |
 
 ## 11. Alternatives considered
 
@@ -380,7 +380,7 @@ AGENTS.md was copied faithfully from pi-tg; these rules conflicted with the requ
 | D2 | C1: Gmail/Asana approval model | **Decided:** (a) in-process review in the TUI |
 | D3 | Facade exposure | **Decided:** `codemode` |
 | D4 | New-message notifications | **Decided:** push from whatsapp-mcp/tg-mcp (events protocol v1, released in v0.2.0); Gmail polled every 5 min; none for Asana |
-| D5 | Client secret storage | **Decided:** environment variable on every OS; **amended 2026-12-09 for Gmail:** or a private file of this package (`pi-messaging-bridge-gmail/<account>.json`, 0600 in a 0700 folder) filled from Google's downloaded client file, passed to Pi in the in-memory registration; the variable wins when set |
+| D5 | Client secret storage | **Decided:** environment variable on every OS; **amended 2026-12-09 for Gmail and Asana:** or a private file of this package (`pi-messaging-bridge-gmail/<account>.json`, `pi-messaging-bridge-asana/<account>.json`, 0600 in a 0700 folder) passed to Pi in the in-memory registration; the variable wins when set |
 | D6 | Gmail: Personal-mode client for `@gmail.com`, Internal client for Workspace; accept that the MCP server's scopes include modify/compose | **Decided:** yes; SDK read-only fallback only if asked |
 | D7 | Asana replaces Slack, which the maintainer does not use | **Decided:** the user's own Asana MCP app, one account per workspace; the only write is a comment on a task, after review |
 | D9 | WhatsApp/Telegram setup, login, approval, uninstall | **Decided:** absorbed into this package (code copied from pi-whatsapp/pi-tg); pi-whatsapp and pi-tg stay maintained and unchanged |

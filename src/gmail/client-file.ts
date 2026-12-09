@@ -8,8 +8,9 @@ import { basename, join } from "node:path";
 import { isGoogleClientId } from "../config.ts";
 import { escapeReviewText } from "../bridges/telegram/review.ts";
 
-// Google's Client Secrets are letters, digits, - and _: nothing Pi could read as a $VAR or a !command.
+// OAuth Client Secrets are letters, digits, - and _: nothing Pi could read as a $VAR or a !command.
 const CLIENT_SECRET = /^[A-Za-z0-9_-]{10,200}$/;
+export const isClientSecret = (value: string): boolean => CLIENT_SECRET.test(value);
 const MAX_CLIENT_FILE = 64 * 1024;
 export const CLIENT_FILE = /^client_secret_.*\.json$/;
 /** A downloaded client file named anywhere in a path or a shell command, also "client_secret_… (1).json". */
@@ -73,8 +74,10 @@ export async function newestClientFile(dir: string): Promise<string | undefined>
 }
 
 /** Keeps each account's Client ID and Secret, so a secret is only used with its own Client ID. */
-export function secretStore(dir: string) {
+export function secretStore(dir: string, isClientId: (value: string) => boolean = isGoogleClientId) {
   const file = (account: string) => join(dir, `${account}.json`);
+  const validPair = (value: { clientId?: unknown; clientSecret?: unknown }): value is Client =>
+    typeof value.clientId === "string" && isClientId(value.clientId) && typeof value.clientSecret === "string" && CLIENT_SECRET.test(value.clientSecret);
 
   /** Whether the folder is missing or a real folder: never act through a link put in its place. */
   async function safeDir(): Promise<boolean> {
@@ -86,7 +89,7 @@ export function secretStore(dir: string) {
     if (!(await safeDir())) return undefined;
     try {
       const value = JSON.parse(await readFile(file(account), "utf8")) as { clientId?: unknown; clientSecret?: unknown };
-      return isClient({ client_id: value.clientId, client_secret: value.clientSecret }) ? { clientId: value.clientId as string, clientSecret: value.clientSecret as string } : undefined;
+      return validPair(value) ? { clientId: value.clientId, clientSecret: value.clientSecret } : undefined;
     } catch {
       return undefined;
     }

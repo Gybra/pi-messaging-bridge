@@ -8,6 +8,7 @@ import { bridgeStatus } from "../src/bridges/whatsapp/bridge-cli.ts";
 import { createBridgeClient } from "../src/bridges/whatsapp/bridge-client.ts";
 import { bridgeDataDir, loadBridgeToken } from "../src/bridges/whatsapp/paths.ts";
 import { createTelegramAccounts } from "../src/bridges/telegram/accounts.ts";
+import { createAsanaAccounts } from "../src/asana/accounts.ts";
 import { createGmailAccounts } from "../src/gmail/accounts.ts";
 import { createSessionSigner as createTelegramSigner } from "../src/bridges/telegram/approval.ts";
 import { bridgeStatus as telegramStatus } from "../src/bridges/telegram/bridge-cli.ts";
@@ -17,6 +18,7 @@ import { configPath, EMPTY_CONFIG, loadConfig, saveConfig } from "../src/config.
 import { protectedToolCall } from "../src/guard.ts";
 import { messagingMenu } from "../src/menu.ts";
 import { policyBlock } from "../src/policy.ts";
+import { asana } from "../src/providers/asana/index.ts";
 import { gmail } from "../src/providers/gmail/index.ts";
 import { telegram } from "../src/providers/telegram/index.ts";
 import { whatsapp } from "../src/providers/whatsapp/index.ts";
@@ -55,7 +57,7 @@ function defaultDeps(): Deps {
   const agentDir = getAgentDir();
   return {
     agentDir,
-    providers: [whatsapp, telegram, gmail],
+    providers: [whatsapp, telegram, gmail, asana],
     bridges: (pi, access) => [
       createWhatsAppAccounts(pi, {
         agentDir,
@@ -87,6 +89,7 @@ function defaultDeps(): Deps {
         ...access,
       }),
       createGmailAccounts(pi, { agentDir, ...access, env: process.env }),
+      createAsanaAccounts(pi, { agentDir, ...access, env: process.env }),
     ],
   };
 }
@@ -191,7 +194,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   });
 
   pi.registerCommand("messaging", {
-    description: "Messaging accounts: connect or disconnect WhatsApp, Telegram and Gmail accounts, check them, choose what the model may do, or uninstall",
+    description: "Messaging accounts: connect or disconnect WhatsApp, Telegram, Gmail and Asana accounts, check them, choose what the model may do, or uninstall",
     handler: async (_args, ctx) => {
       session = ctx;
       const removeConfig = async () => {

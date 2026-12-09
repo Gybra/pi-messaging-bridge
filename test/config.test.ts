@@ -48,7 +48,11 @@ test("rejects anything unexpected", async () => {
     { version: 1, accounts: [], bridges: [] },
     { version: 1, accounts: [{ ...account, clientId: "1234567890-abc.apps.googleusercontent.com" }] },
     { version: 1, accounts: [{ provider: "gmail", account: "default", permissions: ["read"], clientId: "GOCSPX-not-an-id" }] },
+    { version: 1, accounts: [{ provider: "gmail", account: "default", permissions: ["read"], clientId: "1221313202338413" }] },
     { version: 1, accounts: [{ provider: "gmail", account: "default", permissions: ["read"], clientId: 12 }] },
+    { version: 1, accounts: [{ provider: "asana", account: "default", permissions: ["read"], clientId: "1234567890-abc.apps.googleusercontent.com" }] },
+    { version: 1, accounts: [{ provider: "asana", account: "default", permissions: ["read"], clientId: "123" }] },
+    { version: 1, accounts: [{ provider: "asana", account: "default", permissions: ["read"], clientId: "not-digits" }] },
   ];
   for (const value of bad) {
     const path = join(dir(), "pi-messaging-bridge.json");
@@ -58,11 +62,17 @@ test("rejects anything unexpected", async () => {
   await assert.rejects(saveConfig(join(dir(), "x.json"), { version: 1, accounts: [{ ...account, permissions: ["delete" as never] }] }), /invalid config/);
 });
 
-test("a Gmail account keeps its Client ID", async () => {
+test("Gmail and Asana accounts keep their Client IDs", async () => {
   const path = join(dir(), "pi-messaging-bridge.json");
-  const gmail: Config = { version: 1, accounts: [{ provider: "gmail", account: "work", permissions: ["read"], clientId: "1234567890-abc123.apps.googleusercontent.com" }] };
-  await saveConfig(path, gmail);
-  assert.deepEqual(await loadConfig(path), gmail);
+  const cfg: Config = {
+    version: 1,
+    accounts: [
+      { provider: "gmail", account: "work", permissions: ["read"], clientId: "1234567890-abc123.apps.googleusercontent.com" },
+      { provider: "asana", account: "acme", permissions: ["read"], clientId: "1221313202338413" },
+    ],
+  };
+  await saveConfig(path, cfg);
+  assert.deepEqual(await loadConfig(path), cfg);
 });
 
 test("account names follow the bridges' instance names", () => {
