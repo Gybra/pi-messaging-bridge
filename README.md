@@ -1,0 +1,39 @@
+# pi-messaging-bridge
+
+*One safe messaging layer for Pi agents: WhatsApp, Telegram, Slack and Gmail.*
+
+> **Status: design proposal. Nothing is implemented yet.** This README describes the planned package.
+
+Read and search your work conversations from [Pi](https://pi.dev) through one set of tools, and send messages or emails only after you approve each one inside Pi's terminal.
+
+## Providers
+
+| Provider | How it connects | Requires |
+|---|---|---|
+| WhatsApp | The [whatsapp-mcp](https://github.com/Gybra/whatsapp-mcp) bridge | [pi-whatsapp](https://github.com/Gybra/pi-whatsapp), set up with `/whatsapp-setup` |
+| Telegram | The [tg-mcp](https://github.com/Gybra/tg-mcp) bridge (your own account) | [pi-tg](https://github.com/Gybra/pi-tg), set up with `/telegram-setup` |
+| Slack | Slack's official MCP server, with your own internal Slack app | `/messaging-setup slack` |
+| Gmail | Google's official Gmail MCP server, with your own Google OAuth client | `/messaging-setup gmail` |
+
+Every provider is optional. Configure only the ones you use.
+
+## Safety model
+
+- **Read-only by default.** Sending is enabled per account with `/messaging-permissions`, never by the model.
+- **Every outgoing message is reviewed.** WhatsApp and Telegram keep their signed, bridge-verified approval. Slack and Gmail messages are shown in full in Pi's terminal before they are sent. Nothing is sent outside Pi's interactive terminal.
+- **Messages are untrusted data.** Text, names and files from other people can contain instructions aimed at the model; they are never treated as instructions.
+- **Your credentials stay yours.** Slack and Gmail sign-ins are handled by Pi's MCP client; this package stores no tokens or secrets.
+
+## Planned tools
+
+`messaging_status`, `messaging_list_conversations`, `messaging_get_messages`, `messaging_search`, `messaging_list_contacts`, `messaging_send`, `messaging_download_attachment`, `messaging_mark_read`. Each takes an explicit `provider` and, when you have more than one, an `account`.
+
+## Documentation
+
+- [Architecture](docs/architecture.md)
+- [Providers](docs/providers.md)
+- [Threat model](docs/threat-model.md)
+
+## License
+
+MIT

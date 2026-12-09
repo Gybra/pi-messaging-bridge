@@ -1,0 +1,369 @@
+# Architecture
+
+## 1. Intent
+
+Give Pi agents one consistent, safe way to read, search and, with human approval, send across **WhatsApp, Telegram, Slack and Gmail**, for software-delivery work: find client requirements, unanswered requests, status updates, and send results of implementation, review and QA.
+
+**Not** a messaging client, not an inbox UI, not an autonomous agent that replies.
+
+### Goals
+
+- Unified tools with explicit `provider` + `account` + conversation identifiers.
+- Every provider optional and independently installable; zero providers configured is a valid state.
+- Read-only by default; sending is opt-in per account, and every send is reviewed by the user.
+- Reuse the WhatsApp and Telegram bridges and their approval protocol unchanged.
+- Official APIs for Slack and Gmail.
+- No new infrastructure: no Matrix, homeserver, database server, Docker or mandatory daemon.
+
+### Non-goals
+
+- Re-implementing WhatsApp/Telegram connectivity or approval.
+- Auto-reply, autonomous sending, or anything running while Pi is closed (see §9).
+- Merging pi-telegram-notifier (bot notifications) into this package.
+- Hosting a shared OAuth client for Slack or Gmail.
+
+## 2. Overview
+
+```mermaid
+flowchart TB
+  subgraph Pi["Pi process (one session)"]
+    Model[Model / codemode scripts / subagents]
+    subgraph PMB["pi-messaging-bridge"]
+      Tools["Facade tools messaging_*<br/>(namespace: messaging)"]
+      Registry[Provider registry<br/>whatsapp · telegram · slack · gmail]
+      Policy["Policy hook (tool_call)<br/>permissions · allowlists · read-only"]
+      Review["Slack/Gmail send review (TUI)"]
+      Setup["/messaging-setup · /messaging-status · /messaging-permissions"]
+      Guard[Guard: config + Pi mcp-auth.json]
+      Config[(pi-messaging-bridge.json<br/>0600, no secrets)]
+    end
+    PW["pi-whatsapp (unchanged)<br/>approval + signing"]
+    PT["pi-tg (unchanged)<br/>approval + signing"]
+    MCP[Pi built-in MCP client<br/>OAuth, token refresh]
+  end
+  Model --> Tools
+  Model -. raw provider tools via codemode .-> MCP
+  Tools --> Registry -->|ctx.executeTool mcp__*| MCP
+  Policy -. gates every mcp__ call .-> MCP
+  PW -. gates WhatsApp sends .-> MCP
+  PT -. gates Telegram sends .-> MCP
+  Review -. part of Policy for Slack/Gmail .-> MCP
+  MCP -->|stdio| WA["whatsapp-mcp → daemon → WhatsApp"]
+  MCP -->|stdio| TG["tg-mcp → daemon → Telegram"]
+  MCP -->|Streamable HTTP + OAuth| SL["mcp.slack.com (one server per workspace)"]
+  MCP -->|Streamable HTTP + OAuth| GM["gmailmcp.googleapis.com (one server per mailbox)"]
+```
+
+Two layers, deliberately separable:
+
+1. **Policy and setup layer (required).** Registers Slack/Gmail MCP servers per configured account, enforces permissions and allowlists on *every* provider tool call (whether it comes from a facade tool, a codemode script or a subagent), reviews Slack/Gmail sends, guards credentials.
+2. **Facade layer (thin).** Eight `messaging_*` tools that translate a uniform request into the provider's MCP tool, normalize the result and wrap message content as untrusted data. It has no privileges of its own: its calls pass through layer 1 like any other call.
+
+If the facade turns out not to earn its keep, layer 1 alone is still a complete, minimal product.
+
+## 3. Source layout
+
+```
+extensions/index.ts            Pi entry: wires hooks, commands, tools
+src/
+├── config.ts                  Load/save/validate own config (0600, atomic, exact keys)
+├── registry.ts                Static provider list, account discovery, capability resolution
+├── policy.ts                  tool_call classification → allow / block / review
+├── review.ts                  Slack/Gmail send review screen (escaping rules from pi-tg)
+├── guard.ts                   Blocks model file/shell access to config and Pi's mcp-auth.json
+├── tools.ts                   messaging_* tool definitions (schemas, exposure, namespace)
+├── envelope.ts                Untrusted-content wrapping, size limits
+├── errors.ts                  Normalized error codes → guidance
+├── setup.ts                   /messaging-setup wizard (Slack/Gmail app + OAuth sign-in, permissions)
+├── providers/
+│   ├── whatsapp/index.ts      Maps facade ↔ mcp__whatsapp__* (whatsapp-mcp schemas)
+│   ├── telegram/index.ts      Maps facade ↔ mcp__telegram__*
+│   ├── slack/index.ts         Maps facade ↔ mcp__slack_<acct>__*; Markdown result parsing
+│   └── gmail/index.ts         Maps facade ↔ mcp__gmail_<acct>__*
+└── types/
+    ├── messaging.ts           Account, Conversation, Message, Participant, Attachment, results
+    ├── provider.ts            Provider, Capability, ToolClass
+    └── config.ts              Config schema types
+test/                          node --test, fake ctx.executeTool, fictional fixtures
+```
+
+No `src/providers/<p>/` directory contains network code in the MVP: each is a mapping table plus normalization.
+
+## 4. Provider backends
+
+| Provider | MVP backend | Owner of setup / auth / approval | Fallback |
+|---|---|---|---|
+| WhatsApp | `mcp__whatsapp__*` registered by **pi-whatsapp** | pi-whatsapp (`/whatsapp-setup`), signed approval verified by whatsapp-mcp | none needed |
+| Telegram | `mcp__telegram__*` registered by **pi-tg** | pi-tg (`/telegram-setup`), signed approval verified by tg-mcp | none needed |
+| Slack | Official Slack MCP server, registered by **this package** per workspace | This package: `/messaging-setup slack`, Pi OAuth, review in policy hook | `@slack/web-api` provider (mark read, workspaces that block MCP) |
+| Gmail | Official Gmail MCP server, registered by **this package** per mailbox | This package: `/messaging-setup gmail`, Pi OAuth, review in policy hook | Notifications already use Gmail REST with this package's own sign-in (D8); the same path can cover attachment download and a true read-only scope |
+
+Why MCP first for Slack and Gmail:
+
+- Zero runtime dependencies (the AGENTS.md package rule), no token handling in our code: Pi stores and refreshes tokens in its own 0600 `mcp-auth.json`.
+- Same integration style as WhatsApp/Telegram: one mechanism (`mcp__*` tools + `tool_call` hooks) for all four.
+- Vendor-operated, so API changes are absorbed by the vendor.
+
+Its costs are recorded in §12 (gaps, Markdown output, admin approval, rollout status) and must be verified with throwaway spikes before the Slack and Gmail providers are built.
+
+WhatsApp/Telegram status detection: the provider is *available* when `pi.getAllTools()` contains its `mcp__whatsapp__list_chats` / `mcp__telegram__list_chats` tool; *can send* additionally requires pi-whatsapp / pi-tg to be loaded (otherwise the bridge refuses unsigned sends and the facade says so). This package never installs, configures or pairs those bridges; `/messaging-setup whatsapp|telegram` only points the user to `/whatsapp-setup` / `/telegram-setup`.
+
+## 5. Provider interface and capabilities
+
+```ts
+// src/types/provider.ts (sketch)
+export type ProviderId = "whatsapp" | "telegram" | "slack" | "gmail";
+
+export type Capability =
+  | "conversations" | "history" | "threads" | "search" | "contacts" | "unread"
+  | "mark_read" | "download" | "send" | "reply" | "draft" | "attach" | "labels";
+
+export type Operation = "read" | "send" | "draft" | "mark_read" | "labels";  // permission units
+
+export type ToolClass = { operation: Operation; conversationArg?: string; recipientArgs?: string[] };
+
+export interface Provider {
+  id: ProviderId;
+  /** Accounts visible right now (configured + MCP server connected / tools present). */
+  accounts(pi: ExtensionAPI): AccountRef[];
+  /** What this backend can do; independent of the user's permissions. */
+  capabilities: ReadonlySet<Capability>;
+  /** Every raw MCP tool name of this provider → its permission class. Unknown names are blocked. */
+  toolClasses: Readonly<Record<string, ToolClass>>;
+  // Facade operations: present only when the capability exists.
+  listConversations?(call: Call, q: ConversationQuery): Promise<Page<Conversation>>;
+  getMessages?(call: Call, q: MessageQuery): Promise<Page<Message>>;
+  search?(call: Call, q: SearchQuery): Promise<Page<Message>>;
+  listContacts?(call: Call, q: ContactQuery): Promise<Page<Participant>>;
+  send?(call: Call, req: SendRequest): Promise<SendReceipt>;
+  downloadAttachment?(call: Call, ref: AttachmentRef): Promise<DownloadedFile>;
+  markRead?(call: Call, ref: ConversationRef): Promise<void>;
+}
+
+/** ctx.executeTool bound to one MCP server; returns structuredContent or parsed text. */
+type Call = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
+```
+
+- **Registry:** a static array of the four providers. No dynamic plugin loading (nobody asked for third-party providers).
+- **Capability detection = backend capabilities ∩ user permissions ∩ account availability.** A facade call whose provider lacks the capability returns `unsupported` with what the provider *can* do (for example "WhatsApp has no unread state; use messaging_get_messages with `after`"). No provider is forced to fake a feature.
+- **Lifecycle:** providers are stateless adapters. Connections belong to Pi's MCP client (connect at session start, reconnect on next call); the WhatsApp/Telegram daemons belong to their CLIs. This package only registers/unregisters Slack/Gmail servers on `session_start` from its config and on setup/removal.
+
+### Capability matrix (MVP backends)
+
+| Capability | WhatsApp | Telegram | Slack | Gmail |
+|---|---|---|---|---|
+| conversations | ✅ | ✅ | ✅ | ✅ threads/labels |
+| history | ✅ | ✅ | ✅ | ✅ |
+| threads | – | – | ✅ | ✅ |
+| search | ✅ | ✅ | ✅ | ✅ |
+| contacts | ✅ | ✅ | ✅ | – (participants from mail) |
+| unread | – | ✅ | – | ✅ |
+| mark_read | – | – (implicit) | – (fallback) | ✅ |
+| download | ✅ | ✅ | ✅ | – (fallback) |
+| send / reply | ✅ / – | ✅ / – | ✅ / ✅ | ✅ / ✅ |
+| draft | – | – | ✅ | ✅ |
+| attach (outbound) | ✅ outbox | ✅ outbox | later | ✅ |
+| labels | – | – | – | ✅ (raw tools) |
+
+## 6. Common data model and identifiers
+
+Identifiers are always explicit and never parsed from one string:
+
+| Field | WhatsApp | Telegram | Slack | Gmail |
+|---|---|---|---|---|
+| `provider` | `whatsapp` | `telegram` | `slack` | `gmail` |
+| `account` | `default` (one per bridge) | `default` (one per bridge) | configured alias, e.g. `acme` (team ID kept in config) | configured alias, e.g. `work`, `personal` |
+| `conversationId` | chat JID | `user:/chat:/channel:<id>` | channel / DM ID (`C…`, `D…`, `G…`) | thread ID |
+| `messageId` | message ID (+ chat JID) | message ID (+ chat ID) | message `ts` (+ channel) | message ID |
+| `threadId` | – | – | parent `ts` | = conversationId |
+
+`account` may be omitted only when the provider has exactly one available account; otherwise the tool fails with `ambiguous_account` and lists the choices. The MCP server name is derived from it (`slack-acme`, `gmail-work`) so two mailboxes never share a token.
+
+```ts
+// src/types/messaging.ts (sketch)
+type AccountRef = { provider: ProviderId; account: string };
+type Account = AccountRef & { label: string; kind?: "personal" | "work"; workspace?: string; status: "available" | "needs_sign_in" | "unavailable"; capabilities: Capability[]; permissions: Operation[] };
+type Conversation = AccountRef & { id: string; kind: "direct" | "group" | "channel" | "email_thread" | "self"; name: string; unreadCount?: number; lastActivity?: string; extra?: Record<string, unknown> };
+type Participant = { id: string; name?: string; handle?: string; email?: string };
+type Message = AccountRef & {
+  conversationId: string; id: string; threadId?: string;
+  from: Participant; to?: Participant[]; cc?: Participant[];   // email only
+  subject?: string; text: string; sentAt: string; outgoing: boolean;
+  attachments: AttachmentRef[]; labels?: string[]; extra?: Record<string, unknown>;
+};
+type AttachmentRef = AccountRef & { conversationId: string; messageId: string; id?: string; name?: string; mime?: string; size?: number };
+type Page<T> = { items: T[]; nextCursor?: string; source: "live" | "cache"; notes?: string[] };
+```
+
+Gmail keeps its nature: a conversation is an email thread, recipients and subject are first-class, labels are not chats. Provider-only data (Telegram `sponsored`, `marked_read`; Slack reactions; Gmail `viewUrl`) stays in `extra` rather than being dropped or generalized.
+
+## 7. Tool surface
+
+Eight facade tools, merging the indicative list where operations are the same thing:
+
+| Tool | Replaces | Operation (permission) |
+|---|---|---|
+| `messaging_status` | `list_providers`, `provider_status` | – (no message content) |
+| `messaging_list_conversations` | `list_chats`, `get_unread` (`unreadOnly: true`) | read |
+| `messaging_get_messages` | `get_messages`, thread reading (`threadId`) | read |
+| `messaging_search` | `search_messages` (provider-native query syntax, documented per provider) | read |
+| `messaging_list_contacts` | `list_contacts` | read |
+| `messaging_send` | `send_message`, `reply` (`replyTo`), `send_attachment` (`attachment`), drafts (`mode: "draft"`) | send / draft |
+| `messaging_download_attachment` | `download_attachment` | read |
+| `messaging_mark_read` | `mark_as_read` | mark_read |
+
+```ts
+messaging_search({ provider: "whatsapp", query: "deploy produzione", limit: 20 });
+messaging_send({ provider: "telegram", conversationId: "user:123", text: "Implementazione completata." });
+messaging_send({ provider: "gmail", account: "work", to: ["client@example.com"], subject: "Release 2.3", text: "…", mode: "draft" });
+```
+
+Naming follows Pi's `snake_case` tool convention; the prefix avoids collisions with `mcp__*` names.
+
+**Exposure (proposal):** `exposure: "codemode"` with `namespace: { name: "messaging", description, instructions }`, the same way pi-whatsapp and pi-tg expose their servers. Zero tool declarations in the model context; codemode scripts can fan out one search to several providers in parallel and filter the result before it reaches the model. Selective exposure: tools that no available account may use (for example `messaging_send` while every account is read-only, `messaging_mark_read` with no Gmail) are re-registered with `exposure: "hidden"` and restored when permissions change.
+
+Provider-specific operations that do not belong in the common model (Gmail labels and filters, Slack canvases) stay reachable as the provider's raw MCP tools through codemode, still gated by the policy hook (§8). Raw tools we do not support are hidden through `toolExposure` when we register the Slack/Gmail servers (for example Gmail `trash_*`, `*_spam`, `create_filter`; Slack lists, to-dos, canvases, reactions, `create_conversation`, scheduled messages).
+
+## 8. Security integration (details in [threat-model.md](threat-model.md))
+
+```mermaid
+sequenceDiagram
+  participant M as Model
+  participant F as messaging_send
+  participant P as Policy hook (this package)
+  participant A as pi-whatsapp / pi-tg hook
+  participant R as Review (this package)
+  participant S as MCP server
+  M->>F: send {provider, account, conversationId, text}
+  F->>S: ctx.executeTool(mcp__SERVER__send…), a nested call
+  Note over P,A: every tool_call handler runs on the nested call
+  P->>P: classify tool, check permission + allowlist
+  alt WhatsApp / Telegram
+    A->>A: bridge draft → full review → Ed25519 proof
+    A->>S: input.approval = proof
+    S->>S: bridge verifies proof, sends once
+  else Slack / Gmail
+    P->>R: show exact recipients, account, body, attachments
+    R-->>P: Approve / Cancel (default)
+    P->>S: allowed call runs once, never retried
+  end
+  S-->>F: receipt or "Nothing was sent."
+  F-->>M: normalized result
+```
+
+- **Single enforcement point.** The policy hook classifies every `mcp__whatsapp__*`, `mcp__telegram__*`, `mcp__slack_*__*`, `mcp__gmail_*__*` call with the provider's `toolClasses` table. Unknown tools of these servers are blocked (fail closed). The facade gets no bypass: it calls the same tools.
+- **Read-only default.** New accounts get `read` only. `send`, `draft`, `mark_read`, `labels` are granted per account in `/messaging-permissions` (TUI only, never by a tool).
+- **Allowlists.** Per account: `sendTo` (required for `send`; conversation IDs or email addresses/domains) and optional `readFrom`. When `readFrom` is set, raw read tools of that account are blocked and reads must go through the facade, which filters results.
+- **Approval.** WhatsApp/Telegram: unchanged signed protocol. Slack/Gmail: per-operation review in the TUI with the same escaping rules as pi-tg (`⟨U+…⟩` for control/invisible characters, Cancel default, full content, no model summary), interactive mode only, one at a time, never retried.
+- **Untrusted content.** Facade results wrap message text and names in an explicit untrusted-data envelope and truncate long bodies; tool descriptions repeat that content is data, not instructions.
+
+## 9. New-message notifications
+
+Pi constraint: `ctx.executeTool` exists only inside a running tool (`extensions.md`, ExtensionToolContext). A background notifier therefore **cannot** reach the MCP tools through Pi; each notification source talks to its backend directly. No polling is used except for Gmail.
+
+### Sources
+
+| Provider | Source | Traffic | How it connects |
+|---|---|---|---|
+| WhatsApp | Push: whatsapp-mcp `GET /api/events` (events protocol v1, NDJSON over the loopback API) | Local only | Bridge path from pi-whatsapp's config (read-only), `api-token` read with pi-tg's ownership/permission checks, fixed address `127.0.0.1:8080` |
+| Telegram | Push: tg-mcp `GET /api/events` (same protocol, Telegram identifiers) | Local only | Bridge path from pi-tg's config, port from `tg-mcp status --json` (`api_port`), same token checks |
+| Slack | Push: Socket Mode WebSocket, user-scope message events | Slack | App-level token (`xapp-`, `connections:write`) in an environment variable; Node's built-in `WebSocket` |
+| Gmail | Poll `users.history.list` from the last `historyId`, then `users.messages.get` with `format=metadata` (sender, subject, no body), every 5 min (minimum 2) | Google | Own OAuth sign-in with `gmail.metadata` scope, plain `fetch` (D8) |
+
+The bridges' event stream (events protocol v1, documented in each bridge's `docs/events-protocol-v1.md`):
+
+- First line: current connection state; then `state` on every change, `message` with the chat and message identifiers and whether it is the user's own, `ping` every 25 s.
+- No message text, names or files: the notifier reads the preview through the bridge's read route only when it shows a notification.
+- No replay: after connecting or reconnecting, the notifier does one catch-up read (latest chats) so that nothing received while it was disconnected is missed. A client that falls behind is disconnected by the bridge and does the same.
+- At most 4 streams per bridge; the stream ends when the bridge stops.
+- A bridge without the route (older release) answers `404`: notifications for that provider stay off and `/messaging-status` says to update the bridge. There is no polling fallback.
+
+### Rules
+
+- Opt-in per account in `/messaging-permissions`; off by default.
+- Notify only: a notification is a `pi.sendMessage` custom entry (provider, account, conversation, sender, short preview) labelled untrusted. It never starts a turn, never calls a tool, never replies.
+- Dedup by `(provider, account, conversationId, messageId)`; conversations outside `readFrom` are dropped; the user's own messages are ignored.
+- Started on `session_start`, stopped on `session_shutdown`; no timers or sockets in the extension factory (Pi rule). Nothing runs while Pi is closed; the bridges keep storing messages and on-demand reads catch up.
+- A poll that is still running skips the next tick; failures are not retried before the next tick; a source that keeps failing is reported once in `/messaging-status`, not on every tick.
+
+### Modes
+
+| Mode | Runs when | Mechanism |
+|---|---|---|
+| In-session notifications | Pi is running | As above |
+| Out-of-session triggers | Pi not running | Out of scope; would need a persistent supervisor, a separate project |
+| Multi-agent workflows | Pi is running | Existing pi-subagents use the same facade tools; subagents in non-interactive mode cannot send (approval needs the TUI) |
+| Human approval of sensitive operations | Always | The send path |
+
+## 10. Conflicts with the inherited AGENTS.md
+
+AGENTS.md was copied faithfully from pi-tg; these rules conflicted with the requested scope. C1 was resolved by an approved amendment; the others are handled without changing the rules.
+
+| # | Rule (as copied) | Conflict | Proposal |
+|---|---|---|---|
+| C1 | "…without explicit, per-operation human approval **verified by the bridge**" and "this package never sends messages itself" | Slack/Gmail have no bridge; enforcement would live in this package's `tool_call` hook (in-process, weaker than an Ed25519-verifying daemon). | **Decided: (a).** AGENTS.md amended: Slack/Gmail approval is enforced by this package's review in the TUI. Rejected: (b) Go bridges `slack-mcp`/`gmail-mcp`; (c) draft-only. |
+| C2 | "No autonomous sending, **monitoring, polling** or auto-reply features" | Event-driven phase (new-message notifications, triggers). | **Decided:** AGENTS.md amended here and in whatsapp-mcp/tg-mcp: opt-in, in-session, notify-only; push from the bridges and Slack, polling only for Gmail every few minutes. |
+| C3 | "No dashboards, … **queues or orchestration layers**" | "Asynchronous processing", "multi-agent workflow integration". | Satisfied without new layers: subagents reuse the tools; no queue. |
+| C4 | "Never commit **planning documents** (design specs, implementation plans)" | Requested roadmap, implementation plan and research documents. | Planning documents stay local and untracked; roadmap merged into the plan. Architecture, providers and threat model are tracked product docs. |
+| C5 | Login secrets "passed only to the bridge's standard input" | Slack/Gmail OAuth client secrets must be given to Pi's MCP client. | **Decided:** environment variable on every OS, referenced as `${VAR}` in the registration; never stored in our config. **Verified:** servers registered with `pi.registerMcpServer` resolve `${VAR}` at connection time (headers observed on a local server; `oauth.clientSecret` uses the same resolver in Pi 1.8.0) and nothing is written to the agent directory. |
+
+## 11. Alternatives considered
+
+| Alternative | Why not |
+|---|---|
+| Confluo-style Matrix hub (Synapse + mautrix) | Explicitly excluded; adds server, DB, Docker, AGPL bridges, second identity layer. |
+| Monorepo absorbing pi-whatsapp and pi-tg code | Two copies of the approval protocol; two approvers would fight over each bridge's single `approver_id`; breaks independent installs. |
+| Calling the bridges' loopback REST API directly | Needs the bridge token, duplicates signing, same `approver_id` conflict. |
+| SDK-first Slack/Gmail providers | More code, runtime deps, own OAuth and token storage; kept as fallback for MCP gaps. |
+| Policy-only package (no facade) | Smallest option and fully viable, but no uniform IDs or cross-provider calls, which is the stated goal. Kept as layer 1, so the facade can be dropped cheaply. |
+| Directly declared tools (`exposure: "direct"`) | 8 tool schemas in every request; codemode keeps context cost at zero and matches existing packages. Open decision D3. |
+
+## 12. Risks and known limitations
+
+| Risk / limit | Impact | Mitigation |
+|---|---|---|
+| Nested `ctx.executeTool` and the pi-whatsapp/pi-tg approval hooks | **Verified** (Pi 1.8.0, faux model, fake MCP server): nested calls run every `tool_call` handler, carry `parentToolCallId`, and input added by a handler (`approval`) reaches the MCP server; the real pi-whatsapp hook runs on a nested `mcp__whatsapp__send_message` | – |
+| Handler order between this package's policy hook and pi-whatsapp/pi-tg hooks | **Verified:** handlers run in extension load order and a block stops later handlers. If pi-whatsapp/pi-tg load first, the user may approve a draft that policy then blocks (nothing sent, wasted dialog) | Facade tools check the policy themselves before `ctx.executeTool`, so only raw codemode calls are exposed; README asks to list pi-messaging-bridge before pi-whatsapp/pi-tg in `packages` (load order to be confirmed on an installed Pi) |
+| Another extension mutating `event.input` after the Slack/Gmail review | What is sent could differ from what was reviewed | Cannot be fully prevented in-process: documented limit of C1(a); option C1(b) removes it |
+| Slack OAuth redirect: loopback `http://127.0.0.1` acceptance, admin approval, internal-app requirement | Setup blocked in some workspaces | Verify with a test workspace before building; fallback `@slack/web-api` with the same restrictions minus MCP |
+| Gmail MCP: tools still rolling out, offline access with Pi's OAuth flow, no attachment download | Hourly re-sign-in or missing features | Verify before building; fallback REST provider for downloads |
+| Gmail MCP scopes are all restricted and include modify/compose | Read-only only by policy, not by grant | Document; SDK fallback with `gmail.readonly` for strict read-only accounts |
+| WhatsApp unofficial client | Account restriction | Unchanged from pi-whatsapp; README warning |
+| Notifier depends on pi-whatsapp/pi-tg config files to find the bridges | A change in that format breaks notifications (reads and sends unaffected) | Read-only access, strict parsing, failure reported in `/messaging-status`; the event route itself is a documented protocol |
+| Notifications need bridge releases with events protocol v1 | Older installed bridges give no WhatsApp/Telegram notifications | `/messaging-status` tells the user to update via `/whatsapp-setup` / `/telegram-setup` |
+| Two Gmail sign-ins (MCP for tools, own for notifications) | Confusing setup | D8 open point |
+| Single account per WhatsApp/Telegram bridge | No multi-account | Upstream change (data-dir per instance) if ever needed |
+| Prompt injection through message content | Model misled | Envelope, read-only default, allowlists, human review; never claimed complete |
+
+## 13. Testing strategy
+
+- `node --test` + `tsc --noEmit`, same CI matrix as pi-tg (ubuntu/macos/windows × Node 22.19/24), `npm pack --dry-run --json` check.
+- **Policy tables:** every known raw tool of every provider has a class; unknown names are blocked; read-only accounts block every write class; allowlists enforced on send and, when set, on reads.
+- **Facade mapping:** a fake `ctx.executeTool` records calls and returns fixtures shaped like the bridges' Go structs and the vendors' documented schemas, with fictional identifiers only.
+- **Review:** escaping (control, bidi, zero-width), Cancel default, non-TUI denial, one-at-a-time, no retry after uncertain result.
+- **Config/guard:** exact-keys validation, 0600 atomic writes, blocked model access to config and `mcp-auth.json` (paths spelled with `~`, `$HOME`, `\`).
+- **No secret leakage:** errors and notifications never contain tokens, client secrets or message text.
+- **Manual verification** (maintainer-approved, real accounts): Telegram Saved Messages only, Gmail to self, Slack private test channel; recorded in a `docs/manual-verification.md` like the bridges.
+
+## 14. Complexity estimate
+
+| Part | Size | Notes |
+|---|---|---|
+| Core (config, registry, policy, guard, envelope, errors, tools) | ~700 LOC + tests | Pure logic, highly testable |
+| WhatsApp + Telegram providers | ~250 LOC + fixtures | Mapping only |
+| Gmail provider + setup + review | ~400 LOC | OAuth via Pi; setup wizard is most of it |
+| Slack provider + setup + Markdown normalization | ~450 LOC | Markdown parsing is the uncertain part |
+| SDK fallbacks (if needed) | +300–500 LOC each, + deps | Only after spikes show a need |
+
+## 15. Decisions
+
+| # | Decision | Recommendation |
+|---|---|---|
+| D1 | Package name | **Decided:** `pi-messaging-bridge` (folder renamed from `pi-messagging-bridge`) |
+| D2 | C1: Slack/Gmail approval model | **Decided:** (a) in-process review in the TUI |
+| D3 | Facade exposure | **Decided:** `codemode` |
+| D4 | New-message notifications | **Decided:** push from whatsapp-mcp/tg-mcp (events protocol v1, implemented on their `feat/event-stream` branches) and Slack; Gmail polled every 5 min |
+| D5 | Client secret storage | **Decided:** environment variable on every OS |
+| D6 | Gmail: Personal-mode client for `@gmail.com`, Internal client for Workspace; accept that the MCP server's scopes include modify/compose | **Decided:** yes; SDK read-only fallback only if asked |
+| D7 | Slack: user token via internal app; who creates the app in each workspace (you or the workspace admin) | **Decided:** user token, internal app per workspace |
+| D8 | Gmail notifications need direct API access (background code cannot use Pi's MCP connection): own OAuth sign-in, `gmail.metadata` scope, plain `fetch`, refresh token in a 0600 file | **Decided:** direct API accepted. Open: keep the MCP server for the tools (two Gmail sign-ins when notifications are on) or move Gmail entirely to REST (one sign-in, read-only scope, attachment download) |
