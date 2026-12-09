@@ -1234,3 +1234,33 @@ test("reconnect catch-up with unknown direction does not suppress a later live i
     await bridge.close();
   }
 });
+
+test("initial catch-up with unknown direction does not suppress the same ID confirmed incoming on reconnect", async () => {
+  let connections = 0;
+  const later = new Date(Date.now() + 5_000).toISOString();
+  const bridge = await startFakeBridge((req, res) => {
+    if (req.url === "/api/events") {
+      connections++;
+      res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+      res.write('{"type":"state","state":"online","connected":true}\n');
+      if (connections === 1) setTimeout(() => res.end(), 40);
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    const last = connections === 1 ? { id: "y-1", content: "partial", timestamp: later } : { id: "y-1", sender_name: "Yan", content: "confirmed", is_from_me: false, timestamp: later };
+    res.end(JSON.stringify([{ jid: "y@s.whatsapp.net", name: "Y", last_message: last }]));
+  });
+  const emitted: Emitted[] = [];
+  const notifier = createNotifier({ connect: async () => ({ port: bridge.port, token: TOKEN }), emit: (m) => emitted.push(m), reconnectMs: 20 });
+  try {
+    notifier.sync([{ provider: "whatsapp", account: "default" }]);
+    await waitFor(() => emitted.length === 1);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(emitted.length, 1);
+    assert.equal(emitted[0].details.messageId, "y-1");
+    assert.match(emitted[0].content, /confirmed/);
+  } finally {
+    notifier.stop();
+    await bridge.close();
+  }
+});

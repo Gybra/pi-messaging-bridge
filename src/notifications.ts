@@ -574,12 +574,15 @@ export function createNotifier(deps: NotifierDeps): Notifier {
               if (!c.conversationId || !c.messageId) continue;
               if (!allowed(watcher.target, c.conversationId)) continue;
               const dedupKey = `${watcher.target.provider}\0${watcher.target.account}\0${c.conversationId}\0${c.messageId}`;
+              // Unknown direction (missing or malformed field) is neither delivered nor recorded in any dedup set,
+              // so a later catch-up or live event that confirms it as incoming still notifies once.
+              if (c.outgoing === undefined) continue;
               if (!isReconnect) {
                 if (liveSeen.has(dedupKey)) continue;
                 // A message unambiguously newer than watcher startup (a later second) arrived after opt-in,
                 // e.g. while earlier connection attempts failed: deliver it instead of seeding it as old.
                 const firstMs = c.timestamp ? Date.parse(c.timestamp) : NaN;
-                if (c.outgoing === false && !Number.isNaN(firstMs) && firstMs >= startedAtSec + 1000 && !delivered.has(dedupKey)) {
+                if (!c.outgoing && !Number.isNaN(firstMs) && firstMs >= startedAtSec + 1000 && !delivered.has(dedupKey)) {
                   emitOne(c.conversationId, c.messageId, c.timestamp, { chatName: c.chatName, sender: c.sender, text: c.text, media: c.media });
                   continue;
                 }
@@ -587,9 +590,6 @@ export function createNotifier(deps: NotifierDeps): Notifier {
                 continue;
               }
               if (delivered.has(dedupKey) || baseline.has(dedupKey)) continue;
-              // Unknown direction (missing or malformed field) is neither delivered nor recorded, so a later
-              // live event that confirms it as incoming still notifies once.
-              if (c.outgoing === undefined) continue;
               if (c.outgoing) {
                 addBounded(delivered, dedupKey);
                 continue;
