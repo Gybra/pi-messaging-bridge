@@ -1,6 +1,6 @@
 {
   "name": "pi-messaging-bridge",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "One safe messaging layer for Pi agents: WhatsApp, Telegram, Gmail and Asana, several accounts each, read-only by default with per-message approval.",
   "repository": {
     "type": "git",
