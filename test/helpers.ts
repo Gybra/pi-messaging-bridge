@@ -28,10 +28,10 @@ export const fakeProvider: Provider = {
   },
 };
 
-/** A Slack-like provider with several accounts and review-based sends. */
+/** An Asana-like provider with several accounts and review-based sends. */
 export const reviewProvider: Provider = {
-  id: "slack",
-  server: (account) => `slack-${account}`,
+  id: "asana",
+  server: (account) => `asana-${account}`,
   approval: "review",
   toolClasses: { post: { operation: "send" } },
 };

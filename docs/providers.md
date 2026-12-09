@@ -1,35 +1,35 @@
 # Providers
 
-Scope: **WhatsApp, Telegram, Slack, Gmail**. No other provider is analyzed or planned.
+Scope: **WhatsApp, Telegram, Gmail, Asana**. No other provider is analyzed or planned. Slack was replaced by Asana, which the maintainer uses.
 
-Legend: ✅ supported and reliable today · 🟡 technically possible, not supported by the chosen backend yet · ❌ not available.
+Legend: ✅ supported and reliable today · 🟡 technically possible, not supported by the chosen backend yet · ❌ not available. For the planned Gmail and Asana providers the marks describe the vendor's MCP server, not this package; the Asana column is unverified until the read-only test S6.
 
 ## Comparative matrix
 
-| | WhatsApp | Telegram | Slack | Gmail |
+| | WhatsApp | Telegram | Gmail (planned) | Asana (planned, unverified) |
 |---|---|---|---|---|
-| Backend (MVP) | whatsapp-mcp, one instance per account, managed by this package | tg-mcp, one instance per account, managed by this package | Official Slack MCP server | Official Gmail MCP server |
+| Backend (MVP) | whatsapp-mcp, one instance per account, managed by this package | tg-mcp, one instance per account, managed by this package | Official Gmail MCP server | Official Asana MCP server (V2) |
 | API kind | Unofficial (whatsmeow, multi-device) | Official MTProto API, third-party client (gotd) | Official | Official |
-| Identity | Personal account, linked device | Personal account (user session) | User token of the user's own internal Slack app | User's Google account, user's own OAuth client |
-| Auth | QR pairing | QR or phone + code + 2FA, user's `api_id`/`api_hash` | OAuth 2.0 (confidential client, PKCE available) | OAuth 2.0 (Personal mode or Internal/External client) |
+| Identity | Personal account, linked device | Personal account (user session) | User's Google account, user's own OAuth client | User's Asana account, user's own MCP app |
+| Auth | QR pairing | QR or phone + code + 2FA, user's `api_id`/`api_hash` | OAuth 2.0 (Personal mode or Internal/External client) | OAuth 2.0 (pre-registered MCP app) |
 | Session persistence | Bridge SQLite (0600) | Bridge SQLite (0600) | Pi `mcp-auth.json` (0600), auto-refresh | Pi `mcp-auth.json` (0600), auto-refresh |
-| Multi-account | ❌ one account per bridge install | ❌ one account per bridge install | ✅ one MCP server per workspace | ✅ one MCP server per mailbox |
-| History | ✅ local store, from link time + WhatsApp history sync | ✅ full server history | ✅ channels, DMs, threads the user can see | ✅ full mailbox |
-| New-message notifications | Push from the bridge (events protocol v1) | Push from the bridge (events protocol v1) | Socket Mode push (app-level token) | Poll `history.list` every 5 min (own sign-in, metadata scope) |
-| Search | ✅ substring over local store | ✅ server-side, per chat or global | ✅ `search:read.*` (user token only) | ✅ Gmail query syntax (`search_threads`) |
-| Unread | ❌ not tracked | ✅ `unread_count` per chat | ❌ not in MCP server | ✅ `is:unread` / `UNREAD` label |
-| Mark as read | ❌ | 🟡 implicit when reading latest messages (Telegram ToS) | ❌ not in MCP server (`conversations.mark` exists in Web API) | ✅ remove `UNREAD` via `update_message_labels` |
-| Threads | ❌ (quoted replies not exposed) | 🟡 `reply_to_message_id` read; forum topics read-only | ✅ read thread, reply in thread | ✅ native threads |
-| Send / reply | ✅ text, file, voice; signed approval | ✅ text, file, voice; signed approval; no reply-to | ✅ send, reply in thread, schedule, draft | ✅ send, reply, forward, drafts |
-| Attachments in | ✅ `download_media` to private folder | ✅ `download_media` | ✅ read files (`files:read`) | ❌ download not in MCP server (metadata only) |
-| Attachments out | ✅ from `outbox/`, frozen bytes | ✅ from `outbox/`, frozen bytes | ✅ two-step upload | ✅ `attachments` field, 25 MB total |
-| Labels / organisation | ❌ | 🟡 archived flag only | ❌ (not modelled) | ✅ labels, filters, trash, spam |
-| Main limits | Passkey-locked accounts unsupported; device unlinked after long offline | Forum groups not sendable; ToS §1.5 on AI | Workspace admin must approve app; Markdown output | Some MCP tools "rolling out"; no attachment download |
-| Suspension risk | **High** (unofficial client, ToS) | Low–medium (own credentials; abuse → API ban) | Low (official, internal app) | Low (official) |
+| Multi-account | ✅ one bridge instance per account (`--instance`) | ✅ one bridge instance per account (`--instance`) | ✅ one MCP server per mailbox | ✅ one MCP server per workspace |
+| History | ✅ local store, from link time + WhatsApp history sync | ✅ full server history | ✅ full mailbox | ✅ task description and comments |
+| New-message notifications | Push from the bridge (events protocol v1) | Push from the bridge (events protocol v1) | Poll `history.list` every 5 min (own sign-in, metadata scope) | None |
+| Search | ✅ substring over local store | ✅ server-side, per chat or global | ✅ Gmail query syntax (`search_threads`) | ✅ `search_tasks` (Premium) or `search_objects` |
+| Unread | ❌ not tracked | ✅ `unread_count` per chat | ✅ `is:unread` / `UNREAD` label | 🟡 inbox notifications (to verify) |
+| Mark as read | ❌ | 🟡 implicit when reading latest messages (Telegram ToS) | ✅ remove `UNREAD` via `update_message_labels` | ❌ |
+| Threads | ❌ (quoted replies not exposed) | 🟡 `reply_to_message_id` read; forum topics read-only | ✅ native threads | ❌ (comments are flat) |
+| Send / reply | ✅ text, file, voice; signed approval | ✅ text, file, voice; signed approval; no reply-to | ✅ send, reply, forward, drafts | ✅ any write, including comments (no scopes). Planned package policy: comments only, each reviewed; every other write blocked |
+| Attachments in | ✅ `download_media` to private folder | ✅ `download_media` | ❌ download not in MCP server (metadata only) | 🟡 later |
+| Attachments out | ✅ from `outbox/`, frozen bytes | ✅ from `outbox/`, frozen bytes | ✅ `attachments` field, 25 MB total | ❌ |
+| Labels / organisation | ❌ | 🟡 archived flag only | ✅ labels, filters, trash, spam | ❌ (projects, sections and tags read as task data) |
+| Main limits | Passkey-locked accounts unsupported; device unlinked after long offline | Forum groups not sendable; ToS §1.5 on AI | Some MCP tools "rolling out"; no attachment download | No scopes: every write must be blocked by this package; search needs Premium |
+| Suspension risk | **High** (unofficial client, ToS) | Low–medium (own credentials; abuse → API ban) | Low (official) | Low (official) |
 | Dependency licenses | MIT + MPL-2.0 + GPL-3.0 (binary, separate process) | MIT | none (remote service) | none (remote service) |
-| Integration complexity | **Low** (already built) | **Low** (already built) | Low–medium (app setup, OAuth, normalization of Markdown) | Medium (Cloud project, OAuth client, verification rules) |
-| Infrastructure cost | None (local daemon) | None (local daemon) | None (free API; paid Slack plan not required for MCP) | None (free API quota) |
-| Library maintenance | whatsmeow very active | gotd/td very active | Slack-operated | Google-operated |
+| Integration complexity | **Low** (already built) | **Low** (already built) | Medium (Cloud project, OAuth client, verification rules) | Low–medium (app registration, OAuth, story normalization) |
+| Infrastructure cost | None (local daemon) | None (local daemon) | None (free API quota) | None |
+| Library maintenance | whatsmeow very active | gotd/td very active | Google-operated | Asana-operated |
 
 ## WhatsApp
 
@@ -60,41 +60,6 @@ Two different products must stay separate:
 - **Limits:** no sending into forum groups; no implicit account mutations (join, react, forward, schedule).
 - **Reliable today:** read, search, download, approved send, unread counts, several accounts (one bridge instance each, `--instance`). **Not supported:** explicit mark-read, reply-to.
 
-## Slack
-
-### Token types
-
-| | User token (`xoxp-`) | Bot token (`xoxb-`) |
-|---|---|---|
-| Acts as | The installing user | The app's bot user |
-| Sees | Everything the user can see, including DMs | Only channels the bot was invited to; no user DMs |
-| `search.messages` | ✅ (`search:read`, or granular `search:read.public/private/im/mpim`) | ❌ |
-| Posting | As the user | As the bot (`chat:write`) |
-| Slack MCP server | **User token only** | Not used by MCP |
-| Fit for "read my work conversations" | ✅ | ❌ |
-
-### Backend choice
-
-1. **Slack MCP server (MVP).** The user creates an **internal** Slack app (client ID/secret, redirect `http://127.0.0.1:<port>/callback`), adds the user scopes below, and the workspace admin approves it if required. Pi signs in and refreshes the token. One MCP server per workspace (`slack-<team>`) gives multi-workspace support.
-2. **`@slack/web-api` (fallback).** Needed only for `conversations.mark` (mark read) or if the MCP server is not allowed in a workspace. Requires our own OAuth loopback flow and token storage.
-
-### Minimum user scopes (MCP server)
-
-| Capability | Scopes |
-|---|---|
-| Search messages | `search:read.public`, `search:read.private`, `search:read.im`, `search:read.mpim` |
-| List conversations | `channels:read`, `groups:read`, `im:read`, `mpim:read` |
-| Read history and threads | `channels:history`, `groups:history`, `im:history`, `mpim:history` |
-| Users | `users:read` (`users:read.email` optional) |
-| Files | `files:read` (download), `files:write` (upload) |
-| Send / reply | `chat:write` (only when sending is enabled) |
-
-Read-only installs omit `chat:write` and `files:write`: the permission is then enforced by Slack itself, not only by this package.
-
-- **Limits:** rate tiers per tool (search: special; history: Tier 3); non-Marketplace *distributed* apps have stricter history limits, internal apps do not; Markdown results need light parsing for normalization; Enterprise Grid org-level tokens not considered.
-- **Risk:** low. The app is official and visible to workspace admins (audit logs).
-- **Reliable today:** search, list, history, threads, send/reply, files. **Not supported in MCP:** mark read, unread counts.
-
 ## Gmail
 
 - **Libraries:** official REST API; Node client `@googleapis/gmail` (Apache-2.0) + `google-auth-library`. The `googleapis` monolith (246 MB) is rejected.
@@ -114,3 +79,14 @@ Read-only installs omit `chat:write` and `files:write`: the permission is then e
 - **Limits:** 25 MB total attachments per send; no attachment download in the MCP server (fallback needed: `users.messages.attachments.get`); some MCP tools are still rolling out; quota 250 units/user/second (REST).
 - **Distribution:** any future public OAuth client would require Google verification. Keeping "each user brings their own client" avoids it and matches the tg-mcp rule that API credentials belong to each user.
 - **Reliable today:** search, read message/thread, drafts, send, reply, forward, labels, unread/read. **Not supported in MCP:** attachment download.
+
+## Asana
+
+- **Backend (MVP):** official Asana MCP server V2 (`https://mcp.asana.com/v2/mcp`), one Pi MCP server per workspace (`asana-<alias>`): Asana tokens are scoped to one workspace.
+- **Auth:** OAuth through Pi with the user's own pre-registered Asana MCP app (no dynamic client registration), redirect `http://127.0.0.1:<port>/callback`, client secret in an environment variable.
+- **Scopes:** none. The token reaches every tool the user could use, including creating, editing, completing and deleting tasks: read-only and comment-only are enforced by this package, which blocks every Asana write except `add_comment`.
+- **Model fit:** Asana is not a chat. Conversation = **task**, messages = its description and comments (stories); the task's assignee, due date, completion and projects stay in `extra`. The inbox comes from `get_my_tasks` and `get_notifications`; a task list from `get_tasks`.
+- **Search:** `search_tasks` (Asana Premium) or `search_objects` (names).
+- **Send:** a comment on a task (`add_comment`), reviewed with the workspace, the task, its projects and the exact text.
+- **To verify in S6 (read-only):** tool names and outputs, token refresh after an hour and a Pi restart, whether `get_notifications` gives unread state, whether write tools expect MCP elicitation.
+- **Not supported:** attachments, notifications in Pi, any other write.

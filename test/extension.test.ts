@@ -118,6 +118,19 @@ test("a send outside the permissions never reaches the provider", async () => {
   assert.match(out.text, /Sending is not enabled.*Nothing was sent\.$/);
 });
 
+test("an argument the tool does not take is refused before any provider call", async () => {
+  const env = start(undefined, { version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read", "send"] }] });
+  await env.sessionStart();
+  const out = await run(env, "messaging_send", { provider: "whatsapp", conversationId: "123", threadId: "7", text: "hi" });
+  assert.equal(out.isError, true);
+  assert.deepEqual(out.calls, []);
+  assert.deepEqual(env.log.filter((l) => l.startsWith("approve")), []);
+  assert.match(out.text, /messaging_send does not take threadId\..*Nothing was sent\.$/s);
+  const inherited = await run(env, "messaging_send", { provider: "whatsapp", conversationId: "123", text: "hi", toString: "x" });
+  assert.equal(inherited.isError, true);
+  assert.deepEqual(inherited.calls, []);
+});
+
 test("an allowed send goes through once; provider errors are passed on unchanged", async () => {
   const env = start(undefined, { version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read", "send"] }] });
   await env.sessionStart();

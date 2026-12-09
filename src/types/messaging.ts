@@ -48,7 +48,6 @@ export type SendRequest = {
   subject?: string;
   text: string;
   replyTo?: string;
-  threadId?: string;
   attachment?: string;
   mode: "send" | "draft";
 };

@@ -18,7 +18,7 @@ test("sends need the permission, then go to any recipient", () => {
 });
 
 test("review providers cannot send yet", () => {
-  const target = { provider: reviewProvider, account: "acme", server: "slack-acme", settings: settings({ permissions: ["send"] }), tool: "post" };
+  const target = { provider: reviewProvider, account: "acme", server: "asana-acme", settings: settings({ permissions: ["send"] }), tool: "post" };
   assert.match(policyBlock(target, { channels: ["C1"] }, false)!, /needs the review screen/);
 });
 

@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import type { AccountConfig, AccountSettings, BridgePaths, Config } from "./types/config.ts";
 import type { Operation, ProviderId } from "./types/provider.ts";
 
-export const PROVIDER_IDS = ["whatsapp", "telegram", "slack", "gmail"] as const;
+export const PROVIDER_IDS = ["whatsapp", "telegram", "gmail", "asana"] as const;
 export const OPERATIONS = ["read", "send", "draft", "mark_read", "labels"] as const;
 
 // The bridges' instance-name rule: an account name is also a whatsapp-mcp/tg-mcp instance.
