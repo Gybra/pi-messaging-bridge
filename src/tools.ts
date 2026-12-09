@@ -190,7 +190,7 @@ export function registerTools(pi: ExtensionAPI, registry: Registry, facadeCalls:
           if (spec.capability && typeof target.provider[spec.capability] !== "function") {
             throw new MessagingError("unsupported", `${target.provider.id} does not support ${spec.name}.`);
           }
-          const text = await spec.run(target, callFor(ctx, target, signal), p, () => registry.resolve(p.provider, p.account));
+          const text = await spec.run(target, callFor(ctx, target, signal), p, () => registry.resolve(target.provider.id, target.account));
           return { content: [{ type: "text", text }], details: undefined };
         } catch (error) {
           return { content: [{ type: "text", text: errorText(error, sending) }], details: undefined, isError: true };
