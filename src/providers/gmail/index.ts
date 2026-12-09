@@ -128,7 +128,7 @@ export const gmail: Provider = {
     list_labels: { operation: "read" },
     list_drafts: { operation: "read" },
     get_draft: { operation: "read" },
-    create_draft: { operation: "draft" },
+    create_draft: { operation: "draft", quotesArg: "replyToMessageId" },
     send_message: { operation: "send" },
   },
 
@@ -185,13 +185,44 @@ export const gmail: Provider = {
 
   async send(call, r) {
     if (r.attachment) throw unsupported("Gmail attachments are not supported yet: send the text only.");
-    // Gmail's own replies quote the answered message, which the review could not show exactly.
-    if (r.conversationId || r.replyTo) {
-      throw unsupported('Gmail replies in a thread are not supported yet: send a new email without conversationId and replyTo, for example with the subject "Re: …".');
-    }
     if (!r.to?.length) throw new MessagingError("invalid_request", "Gmail needs to: the recipients' email addresses.");
     const args = { to: r.to, cc: r.cc, bcc: r.bcc, subject: r.subject, body: r.text };
+    if (r.conversationId || r.replyTo) {
+      // Google sends to other people only after a confirmation Pi cannot show, and its replies quote the
+      // answered message: a reply is a draft the user checks and sends from Gmail (spike S7).
+      if (r.mode !== "draft") {
+        throw unsupported("Gmail replies in a thread can only be drafts: use mode draft, and the user checks and sends the draft from Gmail.");
+      }
+      if (!r.conversationId) throw new MessagingError("invalid_request", "A Gmail reply needs conversationId: the thread to reply in.");
+      const known = threads.get(key(call, r.conversationId));
+      if (!known?.ids.length) {
+        throw new MessagingError("invalid_request", "Find this Gmail thread with messaging_list_conversations or messaging_search first, then reply in it.");
+      }
+      if (r.replyTo && !known.ids.includes(r.replyTo)) {
+        throw new MessagingError("invalid_request", "replyTo must be the id of a message of this thread, as listed by messaging_get_messages.");
+      }
+      // search_threads lists a thread's message IDs oldest first: by default the reply answers the newest one.
+      const replyToMessageId = r.replyTo ?? known.ids[known.ids.length - 1];
+      const draft = record(await call("create_draft", { ...args, replyToMessageId }));
+      return {
+        status: "draft",
+        id: str(draft.id),
+        viewUrl: str(draft.viewUrl),
+        note: "Saved as a draft in this thread, with the answered message quoted below the text. Nothing was sent: the user checks and sends it from Gmail.",
+      };
+    }
     if (r.mode === "draft") return { status: "draft", id: str(record(await call("create_draft", args)).id) };
-    return { status: "sent", id: str(record(await call("send_message", args)).id) };
+    try {
+      return { status: "sent", id: str(record(await call("send_message", args)).id) };
+    } catch (error) {
+      // Google asks for a form confirmation (MCP elicitation, -32021) before most sends to other people; Pi cannot show it.
+      if (error instanceof MessagingError && /-32021|requires user confirmation/.test(error.message)) {
+        throw new MessagingError(
+          "unsupported",
+          "Gmail asks for a confirmation Pi cannot show before sending this email, so nothing was sent. Create it as a draft instead (mode: draft); the user sends it from Gmail.",
+        );
+      }
+      throw error;
+    }
   },
 };

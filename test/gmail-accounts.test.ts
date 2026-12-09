@@ -586,6 +586,10 @@ test("only plain-text messages to plain addresses can be reviewed", () => {
     assert.match(gmailWriteProblem("send_message", { ...ok, ...extra })!, why, JSON.stringify(extra));
   }
   assert.match(gmailWriteProblem("create_draft", { ...ok, to: [] })!, /No draft was saved/);
+  // A reply only as a draft, which the user checks and sends from Gmail.
+  assert.equal(gmailWriteProblem("create_draft", { ...ok, replyToMessageId: "1a25b4aef756dcf2" }), undefined);
+  assert.match(gmailWriteProblem("create_draft", { ...ok, replyToMessageId: "m1\nTo: x" })!, /must be a Gmail message id/);
+  assert.match(gmailWriteProblem("create_draft", { ...ok, replyThreadId: "1a25b49de687130f" })!, /replyThreadId is not allowed/);
 });
 
 test("the review shows the account, every recipient, the subject and the exact text, escaped", () => {
@@ -599,6 +603,8 @@ test("the review shows the account, every recipient, the subject and the exact t
   assert.ok(lines.some((l) => /Contains 2 hidden or control characters/.test(l)));
   assert.deepEqual(lines.slice(-3), ["Message:", "Line 1", "Line⟨U+0007⟩ 2"]);
   assert.equal(gmailReviewLines("create_draft", { to: ["a@example.com"], body: "x" }, "x")[0].text, "Save this email as a Gmail draft (it is not sent)");
+  const reply = gmailReviewLines("create_draft", { to: ["a@example.com"], body: "x", replyToMessageId: "1a25b4aef756dcf2" }, "x");
+  assert.ok(reply.some((l) => l.tone === "warning" && /Reply in the thread of message 1a25b4aef756dcf2: Gmail adds that message, quoted/.test(l.text)));
 });
 
 test("a send or draft runs only after the user approves it in the review; reads need no review", async () => {
@@ -644,7 +650,7 @@ test("the Client Secret variable is off limits to shell commands", () => {
 
 test("messaging_send to Gmail goes through the policy, then the review, then the server; a reply is refused", async () => {
   const agentDir = mkdtempSync(join(tmpdir(), "pmb-gmail-"));
-  writeFileSync(configPath(agentDir), JSON.stringify({ version: 1, accounts: [mailbox("default", { permissions: ["read", "send"] })] }));
+  writeFileSync(configPath(agentDir), JSON.stringify({ version: 1, accounts: [mailbox("default", { permissions: ["read", "send", "draft"], readFrom: ["t1"] })] }));
   const tools = new Map<string, { execute: (...args: unknown[]) => Promise<{ content: { text: string }[]; isError?: boolean }> }>();
   const handlers = new Map<string, ((event: unknown, ctx: unknown) => Promise<{ block: boolean; reason: string } | undefined>)[]>();
   const pi = {
@@ -696,8 +702,14 @@ test("messaging_send to Gmail goes through the policy, then the review, then the
   assert.deepEqual(sent, [["mcp__gmail__send_message", { to: ["ada@example.com"], subject: "Hi", body: "Hello" }]]);
   const reply = await tools.get("messaging_send")!.execute("t1", { ...params, replyTo: "m1", conversationId: "t1" }, undefined, undefined, toolCtx);
   assert.equal(reply.isError, true);
-  assert.match(reply.content[0].text, /replies in a thread are not supported yet/);
+  assert.match(reply.content[0].text, /replies in a thread can only be drafts.*Nothing was sent/);
   assert.equal(sent.length, 1, "a reply reaches nothing");
+  // A reply draft quotes a message of its thread, so the read allowlist applies to it.
+  const outside = await tools.get("messaging_send")!.execute("t1", { ...params, conversationId: "t9", mode: "draft" }, undefined, undefined, toolCtx);
+  assert.match(outside.content[0].text, /limits access to selected conversations/);
+  const unknown = await tools.get("messaging_send")!.execute("t1", { ...params, conversationId: "t1", mode: "draft" }, undefined, undefined, toolCtx);
+  assert.match(unknown.content[0].text, /Find this Gmail thread/);
+  assert.equal(sent.length, 1, "neither reaches Gmail");
   assert.equal(reviewed.length, 2);
   assert.match(reviewed[0], /^Review outgoing Gmail email\nSend this email\nFrom your Gmail account "default"\nTo: ada@example.com\nSubject: Hi\n\nMessage:\n│ Hello/);
   // A provider whose setup is missing is blocked outright, never sent unreviewed.

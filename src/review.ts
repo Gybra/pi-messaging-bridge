@@ -11,8 +11,11 @@ type ReviewLine = ConstructorParameters<typeof DraftReview>[0]["lines"][number];
 
 const REVIEW_OVERLAY = { overlay: true, overlayOptions: { width: "100%", maxHeight: "100%", anchor: "bottom-left" } } as const;
 const RECIPIENTS = ["to", "cc", "bcc"] as const;
-// Not replyToMessageId: Gmail would quote the answered message, which the review cannot show exactly.
 const ALLOWED = [...RECIPIENTS, "subject", "body"];
+// Drafts only: Gmail quotes the answered message below the text, which the review cannot show, so the
+// user sees the whole reply in Gmail before sending it. Sends never take it (spike S7).
+const DRAFT_ONLY = ["replyToMessageId"];
+const GMAIL_ID = /^[0-9a-f]{8,32}$/;
 const ASANA_ALLOWED = ["task_id", "text", "is_pinned"];
 const ASANA_GID = /^[0-9]{1,32}$/;
 // A plain address: anything that could add a header, a display name or a second address is refused.
@@ -37,10 +40,13 @@ const formatRejectedKeys = (keys: string[]) =>
 
 /** Why a Gmail write cannot be reviewed as given, or undefined. */
 export function gmailWriteProblem(tool: GmailWrite, input: Record<string, unknown>): string | undefined {
-  const extra = Object.keys(input).filter((key) => !ALLOWED.includes(key));
+  const extra = Object.keys(input).filter((key) => !ALLOWED.includes(key) && !(tool === "create_draft" && DRAFT_ONLY.includes(key)));
   const nothing = tool === "send_message" ? "Nothing was sent." : "No draft was saved.";
   if (extra.length) {
-    return `pi-messaging-bridge reviews only new plain-text Gmail messages, so ${formatRejectedKeys(extra)} is not allowed (replies, HTML, attachments, signatures and sending existing drafts are not supported). ${nothing}`;
+    return `pi-messaging-bridge reviews only plain-text Gmail messages, so ${formatRejectedKeys(extra)} is not allowed (replies only as drafts; HTML, attachments, signatures and sending existing drafts are not supported). ${nothing}`;
+  }
+  if (input.replyToMessageId !== undefined && (typeof input.replyToMessageId !== "string" || !GMAIL_ID.test(input.replyToMessageId))) {
+    return `replyToMessageId must be a Gmail message id. ${nothing}`;
   }
   for (const field of RECIPIENTS) {
     const value = input[field];
@@ -76,6 +82,9 @@ export function gmailReviewLines(tool: GmailWrite, input: Record<string, unknown
   if (Array.isArray(input.cc) && input.cc.length) lines.push({ text: `Cc: ${list(input.cc)}` });
   if (Array.isArray(input.bcc) && input.bcc.length) lines.push({ text: `Bcc (hidden from the other recipients): ${list(input.bcc)}` });
   lines.push({ text: `Subject: ${typeof input.subject === "string" && input.subject !== "" ? shown(input.subject) : "(none)"}` });
+  if (typeof input.replyToMessageId === "string") {
+    lines.push({ text: `Reply in the thread of message ${input.replyToMessageId}: Gmail adds that message, quoted, below this text. Check the whole draft in Gmail before sending it.`, tone: "warning" });
+  }
   const body = shown(String(input.body));
   if (hidden > 0) lines.push({ text: `⚠ Contains ${hidden} hidden or control characters, shown as ⟨U+…⟩. Check them before approving.`, tone: "warning" });
   lines.push({ text: "" }, { text: "Message:", tone: "muted" });

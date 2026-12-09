@@ -18,6 +18,10 @@ export function policyBlock(target: ResolvedAccount & { tool: string }, args: Re
     return `${PERMISSION_NAMES[operation]} is not enabled for the ${where}. Only the user can enable it, with /messaging.`;
   }
   if (operation === "send" || operation === "draft") {
+    // A quoted reply copies a message's content: only the facade can check that message against the read allowlist.
+    if (settings.readFrom && !viaFacade && toolClass.quotesArg && args[toolClass.quotesArg] !== undefined) {
+      return `The ${where} limits access to selected conversations: use messaging_send, which applies that limit to replies.`;
+    }
     // Any recipient: the user reviews each message, with its recipient, before it is sent.
     return undefined;
   }

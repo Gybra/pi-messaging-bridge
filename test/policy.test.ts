@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { policyBlock } from "../src/policy.ts";
+import { gmail } from "../src/providers/gmail/index.ts";
 import { fakeProvider, reviewProvider, settings } from "./helpers.ts";
 
 const wa = (tool: string, s = settings()) => ({ provider: fakeProvider, account: "default", server: "whatsapp", settings: s, tool });
@@ -29,4 +30,14 @@ test("a read allowlist limits raw calls but leaves facade calls to the facade", 
   assert.match(policyBlock(wa("list_messages", limited), { chat_jid: "b@s.whatsapp.net" }, false)!, /limits access/);
   assert.equal(policyBlock(wa("list_messages", limited), { chat_jid: "a@s.whatsapp.net" }, false), undefined);
   assert.equal(policyBlock(wa("list_chats", limited), {}, true), undefined);
+});
+
+test("a quoted Gmail reply draft is blocked outside the facade when a read allowlist is set", () => {
+  const target = (s = settings({ permissions: ["read", "draft"] })) => ({ provider: gmail, account: "default", server: "gmail", settings: s, tool: "create_draft" });
+  const reply = { to: ["ada@example.com"], body: "x", replyToMessageId: "1a25b4aef756dcf2" };
+  assert.equal(policyBlock(target(), reply, false), undefined, "no allowlist: the review decides");
+  const limited = settings({ permissions: ["read", "draft"], readFrom: ["t1"] });
+  assert.match(policyBlock(target(limited), reply, false)!, /use messaging_send/);
+  assert.equal(policyBlock(target(limited), reply, true), undefined, "the facade checks the thread itself");
+  assert.equal(policyBlock(target(limited), { to: ["ada@example.com"], body: "x" }, false), undefined, "a new email quotes nothing");
 });
