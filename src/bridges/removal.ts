@@ -32,11 +32,14 @@ export async function deleteDownloadedBridge(path: string | undefined, own: stri
   return dir;
 }
 
-/** Whether a pi-whatsapp/pi-tg settings file names a bridge inside dir; any doubt keeps the file. */
+/**
+ * Whether a pi-whatsapp/pi-tg settings file has exactly their format (only an absolute
+ * `bridgePath`) and names a bridge inside dir; any other content keeps the file.
+ */
 async function pointsInside(settings: string, dir: string): Promise<boolean> {
   try {
-    const value = JSON.parse(await readFile(settings, "utf8")) as { bridgePath?: unknown };
-    return typeof value.bridgePath === "string" && isInside(dir, value.bridgePath);
+    const value = JSON.parse(await readFile(settings, "utf8")) as Record<string, unknown>;
+    return Object.keys(value).join() === "bridgePath" && typeof value.bridgePath === "string" && isAbsolute(value.bridgePath) && isInside(dir, value.bridgePath);
   } catch {
     return false;
   }

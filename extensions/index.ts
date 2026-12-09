@@ -138,18 +138,24 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   // Pi lists tools only after loading, so the accounts are known from session_start on.
   registerTools(pi, registry, facadeCalls, []);
 
-  pi.on("session_start", async (_event, ctx) => {
-    session = ctx;
-    managedElsewhere.clear();
-    const commands = new Set(pi.getCommands().map((c) => c.name));
+  /** Reads the settings file; an unreadable one never grants anything. Returns why it is unreadable. */
+  async function readConfig(): Promise<string | undefined> {
     try {
       config = await loadConfig(file);
       configProblem = undefined;
     } catch (error) {
-      config = EMPTY_CONFIG; // an unreadable file never grants anything
+      config = EMPTY_CONFIG;
       configProblem = (error as Error).message;
-      ctx.ui.notify(`${(error as Error).message}. Every messaging account is read-only until it is fixed.`, "warning");
     }
+    return configProblem;
+  }
+
+  pi.on("session_start", async (_event, ctx) => {
+    session = ctx;
+    managedElsewhere.clear();
+    const commands = new Set(pi.getCommands().map((c) => c.name));
+    const problem = await readConfig();
+    if (problem) ctx.ui.notify(`${problem}. Every messaging account is read-only until it is fixed.`, "warning");
     for (const [provider, other] of Object.entries(OTHER_PACKAGES)) {
       if (!commands.has(other.command)) continue;
       managedElsewhere.set(provider, other.name);
@@ -187,7 +193,12 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
         configProblem = undefined;
         await refresh();
       };
-      await messagingMenu(ctx, { registry, bridges, managedElsewhere: () => managedElsewhere, ...access, removeConfig, configProblem: () => configProblem });
+      const reloadConfig = async () => {
+        const problem = await readConfig();
+        await refresh();
+        return problem;
+      };
+      await messagingMenu(ctx, { registry, bridges, managedElsewhere: () => managedElsewhere, ...access, removeConfig, reloadConfig });
     },
   });
 }

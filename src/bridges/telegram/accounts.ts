@@ -304,7 +304,7 @@ export function createTelegramAccounts(pi: ExtensionAPI, deps: TelegramDeps): Br
       const all = accounts();
       const problem = !all.length ? undefined : path ? await checkBridgeExecutable(path) : "no bridge is configured";
       if (problem || (all.length && !path)) {
-        return [`The Telegram bridge cannot be run (${problem}), so its accounts were kept: fix it with "Check the setup" on an account, or disconnect the accounts one by one.`];
+        return { notes: [`The Telegram bridge cannot be run (${problem}), so its accounts were kept: fix it with "Check the setup" on an account, or disconnect the accounts one by one.`], complete: false };
       }
       const left: string[] = [];
       const flags = [...(choices.logout ? ["--logout"] : []), ...(choices.purge ? ["--purge"] : []), "--yes"];
@@ -312,7 +312,7 @@ export function createTelegramAccounts(pi: ExtensionAPI, deps: TelegramDeps): Br
         try {
           await runBridgeCommand(path!, [...instanceArgs(account), "uninstall", ...flags], { timeoutMs: 120_000 });
         } catch (error) {
-          return [...left, `The Telegram account "${account}" could not be stopped (${(error as Error).message}): it and the Telegram accounts after it were kept.`];
+          return { complete: false, notes: [...left, `The Telegram account "${account}" could not be stopped (${(error as Error).message}): it and the Telegram accounts after it were kept.`] };
         }
         const dir = dataDir(account);
         if (dir && existsSync(dir)) left.push(`The Telegram data of "${account}" is kept in ${dir}.`);
@@ -320,9 +320,13 @@ export function createTelegramAccounts(pi: ExtensionAPI, deps: TelegramDeps): Br
         await forget(account);
         await deps.save(withoutAccount(deps.config(), "telegram", account));
       }
-      await deleteDownloadedBridge(path, installDir, replaced); // first, so a failure keeps the path for a retry
+      try {
+        await deleteDownloadedBridge(path, installDir, replaced); // first, so a failure keeps the path for a retry
+      } catch (error) {
+        return { complete: false, notes: [...left, `The downloaded Telegram bridge could not be deleted (${(error as Error).message}): choose Uninstall again to retry.`] };
+      }
       await deps.save(withBridge(deps.config(), "telegram", undefined));
-      return left;
+      return { notes: left, complete: true };
     },
 
     async status(account) {

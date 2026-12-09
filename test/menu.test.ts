@@ -35,6 +35,7 @@ function ui(selects: (string | undefined)[], inputs: (string | undefined)[] = []
 
 function env(config: Config, managedElsewhere = new Map<string, string>(), failing = false, configProblem?: string) {
   let current = config;
+  let onReload: (() => void) | undefined;
   const calls: string[] = [];
   const bridge = (provider: "whatsapp" | "telegram"): BridgeAccounts => ({
     provider,
@@ -52,9 +53,9 @@ function env(config: Config, managedElsewhere = new Map<string, string>(), faili
     },
     uninstall: async (_ctx, choices) => {
       calls.push(`uninstall ${provider} ${JSON.stringify(choices)}`);
-      if (failing && provider === "whatsapp") return ["The WhatsApp account \"work\" could not be stopped (boom): it and the WhatsApp accounts after it were kept."];
+      if (failing && provider === "whatsapp") return { notes: ["The WhatsApp account \"work\" could not be stopped (boom): it and the WhatsApp accounts after it were kept."], complete: false };
       current = { ...current, accounts: current.accounts.filter((a) => a.provider !== provider) };
-      return provider === "whatsapp" ? ["Data kept."] : [];
+      return { notes: provider === "whatsapp" ? ["Data kept."] : [], complete: true };
     },
     status: async (account) => `status of ${account}`,
     shutdown: async () => {},
@@ -68,9 +69,9 @@ function env(config: Config, managedElsewhere = new Map<string, string>(), faili
     config: () => current,
     save: async (next: Config) => void (current = next),
     removeConfig: async () => void (calls.push("removeConfig"), (current = { version: 1, accounts: [] })),
-    configProblem: () => configProblem,
+    reloadConfig: async () => (onReload?.(), configProblem),
   };
-  return { deps, calls, config: () => current };
+  return { deps, calls, config: () => current, onReload: (f: () => void) => void (onReload = f) };
 }
 
 test("the first account is default without asking a name; only its label is asked", async () => {
@@ -162,12 +163,25 @@ test("a provider that fails stops the uninstall before the next provider and kee
   assert.match(u.notices.at(-1)!, /could not be stopped.*\nUninstalling stopped there/s);
 });
 
+test("accounts another Pi session added while the user was choosing stop the uninstall", async () => {
+  const e = env({ version: 1, accounts: [] });
+  let reads = 0;
+  e.onReload(() => {
+    // The second read, after the choices, finds an account the first one did not.
+    if (++reads === 2) void e.deps.save({ version: 1, accounts: [{ provider: "whatsapp", account: "work", permissions: ["read"] }] });
+  });
+  const u = ui(["Uninstall", undefined], [], [true]);
+  await messagingMenu(u.ctx, e.deps);
+  assert.deepEqual(e.calls, []);
+  assert.match(u.notices.at(-1)!, /accounts changed while you were choosing/);
+});
+
 test("an unreadable settings file stops the uninstall before anything is removed", async () => {
   const e = env({ version: 1, accounts: [] }, new Map(), false, "/x/pi-messaging-bridge.json is not a valid pi-messaging-bridge config (bad); fix or delete it");
   const u = ui(["Uninstall", undefined], [], [true]);
   await messagingMenu(u.ctx, e.deps);
   assert.deepEqual(e.calls, []);
-  assert.match(u.notices.at(-1)!, /not a valid .*Uninstalling needs it to find your accounts/);
+  assert.match(u.notices.at(-1)!, /not a valid .*Uninstalling needs it to find your accounts: restore or fix it/);
 });
 
 test("needs the interactive terminal", async () => {

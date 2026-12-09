@@ -147,11 +147,13 @@ async function accountMenu(ctx: MenuContext, bridge: BridgeAccounts, account: Ac
  * removing the extension itself is left to `pi remove`, which needs a Pi restart anyway.
  */
 async function uninstallPackage(ctx: MenuContext, deps: MenuDeps): Promise<boolean> {
-  const unreadable = deps.configProblem();
+  // Another Pi session may have changed the accounts since this one started.
+  const unreadable = await deps.reloadConfig();
   if (unreadable) {
-    ctx.ui.notify(`${unreadable}. Uninstalling needs it to find your accounts: fix it first, or delete it and stop each bridge in a terminal with whatsapp-mcp uninstall or tg-mcp uninstall.`, "error");
+    ctx.ui.notify(`${unreadable}. Uninstalling needs it to find your accounts: restore or fix it, then choose Uninstall again.`, "error");
     return false;
   }
+  const snapshot = JSON.stringify(deps.config());
   const others = deps.managedElsewhere();
   const bridges = deps.bridges.filter((b) => !others.has(b.provider));
   const ours = () => deps.config().accounts.filter((a) => bridges.some((b) => b.provider === a.provider));
@@ -185,16 +187,21 @@ async function uninstallPackage(ctx: MenuContext, deps: MenuDeps): Promise<boole
   const logout =
     accounts.some((a) => a.provider === "telegram") &&
     (await ctx.ui.confirm("Also log this computer out of Telegram?", "This ends each account's tg-mcp session on Telegram's side. If you skip it, the sessions stay listed in your Telegram apps under Settings › Devices."));
+  if ((await deps.reloadConfig()) || JSON.stringify(deps.config()) !== snapshot) {
+    ctx.ui.notify("The accounts changed while you were choosing, so nothing was removed. Choose Uninstall again.", "error");
+    return false;
+  }
   const left: string[] = [];
   let stopped = false;
   try {
     for (const bridge of bridges) {
-      left.push(...(await bridge.uninstall(ctx, { purge, logout })));
-      // A provider that kept accounts failed: touch no other provider's bridges or data.
-      if ((stopped = ours().some((a) => a.provider === bridge.provider))) break;
+      const result = await bridge.uninstall(ctx, { purge, logout });
+      left.push(...result.notes);
+      // A provider that failed stops here: no other provider's bridges or data are touched.
+      if ((stopped = !result.complete)) break;
     }
   } catch (error) {
-    left.push(`Deleting a downloaded bridge failed: ${(error as Error).message}.`);
+    left.push(`Uninstalling failed: ${(error as Error).message}.`);
     stopped = true;
   }
   if (stopped) {

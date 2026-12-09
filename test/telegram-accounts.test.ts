@@ -175,7 +175,8 @@ test("uninstalling passes the choices to every account's bridge, then deletes th
   writeFileSync(join(env0.agentDir, "pi-tg" + ".json"), JSON.stringify({ bridgePath: reused }));
   const env = setup({ version: 1, accounts: [account("default"), account("work")], bridges: { telegram: reused } }, undefined, env0.agentDir);
   await env.accounts.register(fakeCtx().ctx, ["default", "work"]);
-  const left = await env.accounts.uninstall(fakeCtx().ctx, { purge: true, logout: true });
+  const { notes: left, complete } = await env.accounts.uninstall(fakeCtx().ctx, { purge: true, logout: true });
+  assert.ok(complete);
   assert.deepEqual(bridge.calls(), ["uninstall --logout --purge --yes", "--instance work uninstall --logout --purge --yes"]);
   assert.deepEqual(env.config(), { version: 1, accounts: [] });
   assert.equal(env.servers.size, 0);

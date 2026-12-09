@@ -255,7 +255,8 @@ test("uninstalling stops every account, then deletes the bridge pi-whatsapp down
     config: () => config, save: async (next) => void (config = next),
   });
   await accounts.register(fakeCtx().ctx, ["default", "work"]);
-  const left = await accounts.uninstall(fakeCtx().ctx, { purge: false, logout: false });
+  const { notes: left, complete } = await accounts.uninstall(fakeCtx().ctx, { purge: false, logout: false });
+  assert.ok(complete);
   assert.deepEqual(bridge.calls(), ["uninstall", "--instance work uninstall"]);
   assert.deepEqual(config, { version: 1, accounts: [] });
   assert.equal(fake.servers.size, 0);
@@ -282,11 +283,19 @@ test("uninstalling keeps pi-whatsapp's settings when they point to another bridg
   await accounts.uninstall(fakeCtx().ctx, { purge: false, logout: false });
   assert.ok(!existsSync(join(env.agentDir, "pi-whatsapp-bridge")));
   assert.ok(existsSync(settings), "settings naming another bridge are kept");
+  // Settings in another format are kept too, even when they point into the deleted folder.
+  mkdirSync(legacyDir, { recursive: true });
+  writeFileSync(reused, readFileSync(bridge.path), { mode: 0o755 });
+  writeFileSync(settings, JSON.stringify({ bridgePath: reused, other: true }));
+  config = { version: 1, accounts: [account("default")], bridges: { whatsapp: reused } };
+  await accounts.uninstall(fakeCtx().ctx, { purge: false, logout: false });
+  assert.ok(existsSync(settings), "settings with unknown keys are kept");
 });
 
 test("uninstalling keeps the accounts when their bridge cannot be run", posix, async () => {
   const env = setup({ version: 1, accounts: [account("default")], bridges: { whatsapp: "/nonexistent/whatsapp-mcp" } });
-  const left = await env.accounts.uninstall(fakeCtx().ctx, { purge: true, logout: false });
+  const { notes: left, complete } = await env.accounts.uninstall(fakeCtx().ctx, { purge: true, logout: false });
+  assert.equal(complete, false);
   assert.deepEqual(env.config().accounts, [account("default")]);
   assert.equal(env.config().bridges?.whatsapp, "/nonexistent/whatsapp-mcp");
   assert.match(left[0], /cannot be run .*accounts were kept/);
@@ -298,7 +307,7 @@ test("uninstalling reports the data a declined terminal purge kept", posix, asyn
   mkdirSync(join(env.dataRoot, "whatsapp-mcp"), { recursive: true });
   // The terminal purge runs the bridge, which keeps the data and succeeds when the user does not type "yes".
   const terminal = { ...fakeCtx().ctx as object, ui: { ...(fakeCtx().ctx as { ui: object }).ui, custom: (factory: (t: object, th: object, k: object, done: (v: unknown) => void) => void) => new Promise((done) => factory({ stop() {}, start() {}, requestRender() {} }, {}, {}, done)) } };
-  const left = await env.accounts.uninstall(terminal as never, { purge: true, logout: false });
+  const { notes: left } = await env.accounts.uninstall(terminal as never, { purge: true, logout: false });
   assert.deepEqual(bridge.calls(), ["uninstall --purge"]);
   assert.ok(left.some((l) => l.includes(join(env.dataRoot, "whatsapp-mcp"))), "the kept folder is named");
 });
@@ -334,10 +343,14 @@ test("a downloaded bridge that cannot be deleted keeps its path for a retry", { 
     createSigner: () => createSessionSigner(), connect: async () => { throw new Error("unused"); },
     config: () => config, save: async (next) => void (config = next),
   });
+  mkdirSync(join(env.dataRoot, "whatsapp-mcp"), { recursive: true });
   chmodSync(join(own, "0.2.0"), 0o500); // the executable inside cannot be removed
   try {
-    await assert.rejects(accounts.uninstall(fakeCtx().ctx, { purge: false, logout: false }));
+    const result = await accounts.uninstall(fakeCtx().ctx, { purge: false, logout: false });
+    assert.equal(result.complete, false);
     assert.equal(config.bridges?.whatsapp, downloaded, "kept for the next try");
+    assert.ok(result.notes.some((n) => n.includes(join(env.dataRoot, "whatsapp-mcp"))), "the removed account's kept data is still named");
+    assert.match(result.notes.at(-1)!, /could not be deleted .*Uninstall again/);
   } finally {
     chmodSync(join(own, "0.2.0"), 0o755);
   }

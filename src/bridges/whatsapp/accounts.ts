@@ -250,21 +250,25 @@ export function createWhatsAppAccounts(pi: ExtensionAPI, deps: WhatsAppDeps): Br
       const all = accounts();
       const problem = !all.length ? undefined : path ? await checkBridgeExecutable(path) : "no bridge is configured";
       if (problem || (all.length && !path)) {
-        return [`The WhatsApp bridge cannot be run (${problem}), so its accounts were kept: fix it with "Check the setup" on an account, or disconnect the accounts one by one.`];
+        return { notes: [`The WhatsApp bridge cannot be run (${problem}), so its accounts were kept: fix it with "Check the setup" on an account, or disconnect the accounts one by one.`], complete: false };
       }
       const left: string[] = [];
       for (const { account } of all) {
         const outcome = await uninstallBridge(ctx, path!, account, choices.purge);
-        if (!outcome.ok) return [...left, `The WhatsApp account "${account}" could not be stopped (${outcome.error}): it and the WhatsApp accounts after it were kept.`];
+        if (!outcome.ok) return { complete: false, notes: [...left, `The WhatsApp account "${account}" could not be stopped (${outcome.error}): it and the WhatsApp accounts after it were kept.`] };
         // What is on disk, not what was asked: the bridge keeps the data when its purge is declined.
         const dir = dataDir(account);
         if (dir && existsSync(dir)) left.push(`The WhatsApp data of "${account}" is kept in ${dir}.`);
         await forget(account);
         await deps.save(withoutAccount(deps.config(), "whatsapp", account));
       }
-      await deleteDownloadedBridge(path, installDir, replaced); // first, so a failure keeps the path for a retry
+      try {
+        await deleteDownloadedBridge(path, installDir, replaced); // first, so a failure keeps the path for a retry
+      } catch (error) {
+        return { complete: false, notes: [...left, `The downloaded WhatsApp bridge could not be deleted (${(error as Error).message}): choose Uninstall again to retry.`] };
+      }
       await deps.save(withBridge(deps.config(), "whatsapp", undefined));
-      return all.length ? [...left, UNLINK] : left;
+      return { notes: all.length ? [...left, UNLINK] : left, complete: true };
     },
 
     async status(account) {
