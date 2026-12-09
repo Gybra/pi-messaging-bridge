@@ -15,17 +15,21 @@ export function capabilitiesOf(provider: Provider): Capability[] {
 }
 
 /**
- * Knows which accounts exist (configured, or a provider's default account) and which are
- * connected, judged by whether Pi currently has tools from their MCP server.
+ * Knows which accounts exist (the configured ones, of the providers this package manages
+ * now) and which are connected, judged by whether Pi currently has tools from their MCP server.
  */
-export function createRegistry(providers: readonly Provider[], deps: { toolNames(): string[]; config(): Config }): Registry {
+export function createRegistry(
+  allProviders: readonly Provider[],
+  deps: { toolNames(): string[]; config(): Config; enabled?(provider: Provider): boolean },
+): Registry {
+  const providers = () => allProviders.filter((p) => deps.enabled?.(p) ?? true);
   function known(): ResolvedAccount[] {
     const config = deps.config();
-    return providers.flatMap((provider) => {
-      const names = new Set(config.accounts.filter((a) => a.provider === provider.id).map((a) => a.account));
-      if (provider.defaultAccount) names.add(provider.defaultAccount);
-      return [...names].map((account) => ({ provider, account, server: provider.server(account), settings: accountSettings(config, provider.id, account) }));
-    });
+    return providers().flatMap((provider) =>
+      config.accounts
+        .filter((a) => a.provider === provider.id)
+        .map(({ account }) => ({ provider, account, server: provider.server(account), settings: accountSettings(config, provider.id, account) })),
+    );
   }
 
   function accounts(): AccountStatus[] {
@@ -46,8 +50,8 @@ export function createRegistry(providers: readonly Provider[], deps: { toolNames
     accounts,
     resolve(providerId, account) {
       const all = known();
-      if (!providers.some((p) => p.id === providerId)) {
-        throw new MessagingError("unknown_provider", `Unknown provider "${providerId}". Providers: ${providers.map((p) => p.id).join(", ") || "none"}.`);
+      if (!providers().some((p) => p.id === providerId)) {
+        throw new MessagingError("unknown_provider", `Unknown provider "${providerId}". Providers: ${providers().map((p) => p.id).join(", ") || "none"}.`);
       }
       const statuses = accounts().filter((a) => a.provider === providerId);
       const pick = (name: string) => all.find((a) => a.provider.id === providerId && a.account === name) as ResolvedAccount;
@@ -73,5 +77,5 @@ export function createRegistry(providers: readonly Provider[], deps: { toolNames
 
 function notConnected(provider: string, account?: string): MessagingError {
   const which = account ? `The ${provider} account "${account}" is` : `No ${provider} account is`;
-  return new MessagingError("unavailable", `${which} connected in this Pi session. The user can check /messaging-status.`);
+  return new MessagingError("unavailable", `${which} connected in this Pi session. The user can check /messaging.`);
 }

@@ -14,7 +14,7 @@ export function protectedToolCall(event: { toolName: string; input: Record<strin
   if (typeof value !== "string") return undefined;
   const text = normalize(value);
   if ([normalize(configFile), ...PROTECTED_NAMES].some((name) => text.includes(name))) {
-    return "Blocked: messaging permissions and sign-in tokens are off limits to the model. Ask the user to use /messaging-permissions or /mcp.";
+    return "Blocked: messaging permissions and sign-in tokens are off limits to the model. Ask the user to use /messaging or /mcp.";
   }
   return undefined;
 }

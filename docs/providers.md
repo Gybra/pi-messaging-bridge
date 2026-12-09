@@ -8,7 +8,7 @@ Legend: ✅ supported and reliable today · 🟡 technically possible, not suppo
 
 | | WhatsApp | Telegram | Slack | Gmail |
 |---|---|---|---|---|
-| Backend (MVP) | whatsapp-mcp via pi-whatsapp | tg-mcp via pi-tg | Official Slack MCP server | Official Gmail MCP server |
+| Backend (MVP) | whatsapp-mcp, one instance per account, managed by this package | tg-mcp, one instance per account, managed by this package | Official Slack MCP server | Official Gmail MCP server |
 | API kind | Unofficial (whatsmeow, multi-device) | Official MTProto API, third-party client (gotd) | Official | Official |
 | Identity | Personal account, linked device | Personal account (user session) | User token of the user's own internal Slack app | User's Google account, user's own OAuth client |
 | Auth | QR pairing | QR or phone + code + 2FA, user's `api_id`/`api_hash` | OAuth 2.0 (confidential client, PKCE available) | OAuth 2.0 (Personal mode or Internal/External client) |
@@ -37,16 +37,16 @@ Legend: ✅ supported and reliable today · 🟡 technically possible, not suppo
 - **Access:** personal account as a linked device. No bot option for personal chats.
 - **Auth and sessions:** QR or phone-number linking in Pi (`/messaging` › WhatsApp); keys in `whatsapp.db`. WhatsApp may unlink a device that stays offline; the bridge reports it and never deletes data.
 - **History:** whatever WhatsApp syncs at link time plus everything received while the daemon runs. Search is local only: messages received while the daemon was down may be missing until WhatsApp resyncs.
-- **Real time:** the daemon receives in real time but exposes no event stream; adding one is a whatsapp-mcp change (out of scope for this repository).
+- **Real time:** the daemon receives in real time and exposes it as the `GET /api/events` stream (events protocol v1, Gybra/whatsapp-mcp#3). Bridge releases without it answer `404`: notifications stay off and Pi tells the user to update the bridge. There is no polling fallback.
 - **Send:** text, file, voice; each one reviewed and signed (approval protocol v1).
 - **Risk:** account restriction or ban by WhatsApp. Must be stated in the README, as whatsapp-mcp does.
-- **Reliable today:** read, search, download, approved send. **Not supported:** unread, mark read, quoted reply, multiple accounts.
+- **Reliable today:** read, search, download, approved send, several accounts (one bridge instance each, `--instance`). **Not supported:** unread, mark read, quoted reply.
 
 ## Telegram
 
 Two different products must stay separate:
 
-| | Account messaging (pi-tg + tg-mcp) | Bot notifications (pi-telegram-notifier) |
+| | Account messaging (tg-mcp) | Bot notifications (pi-telegram-notifier) |
 |---|---|---|
 | Identity | The user's own account | A bot created with BotFather |
 | Reads | All chats the user sees | Nothing (pairing only) |
@@ -58,7 +58,7 @@ Two different products must stay separate:
 - **History and search:** live server queries, cache fallback labelled `source: cache`.
 - **Unread / read:** `unread_count` available; reading the latest messages marks the chat read (Telegram ToS: no "ghost mode"). Channel reads include a labelled sponsored message.
 - **Limits:** no sending into forum groups; no implicit account mutations (join, react, forward, schedule).
-- **Reliable today:** read, search, download, approved send, unread counts. **Not supported:** explicit mark-read, reply-to, multiple accounts.
+- **Reliable today:** read, search, download, approved send, unread counts, several accounts (one bridge instance each, `--instance`). **Not supported:** explicit mark-read, reply-to.
 
 ## Slack
 

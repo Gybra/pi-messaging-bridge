@@ -3,6 +3,7 @@
 
 import type { Conversation, Message } from "../../types/messaging.ts";
 import type { Provider } from "../../types/provider.ts";
+import { serverName } from "../../bridges/instance.ts";
 import { bridgeSend, bridgeToolClasses, num, pageNumber, preview, record, records, str, unsupported } from "../bridge.ts";
 
 function toMessage(m: Record<string, unknown>): Message {
@@ -18,6 +19,8 @@ function toMessage(m: Record<string, unknown>): Message {
     extra: str(m.chat_name) ? { chatName: m.chat_name } : undefined,
   };
 }
+
+const STATUS_BROADCAST = "status@broadcast";
 
 function toConversation(c: Record<string, unknown>): Conversation {
   const id = String(c.jid);
@@ -38,8 +41,7 @@ function nextPage(count: number, limit: number, page: number): string | undefine
 
 export const whatsapp: Provider = {
   id: "whatsapp",
-  defaultAccount: "default",
-  server: () => "whatsapp",
+  server: (account) => serverName("whatsapp", account),
   approval: "bridge",
   toolClasses: bridgeToolClasses("chat_jid"),
 
@@ -47,7 +49,9 @@ export const whatsapp: Provider = {
     if (q.unreadOnly) throw unsupported("WhatsApp has no unread state here: list conversations and read messages after a time instead.");
     const page = pageNumber(q.cursor);
     const chats = records(await call("list_chats", { query: q.query, limit: q.limit, page, include_last_message: true }), "chats");
-    return { items: chats.map(toConversation), nextCursor: nextPage(chats.length, q.limit, page), source: "cache" };
+    // status@broadcast holds Status updates, not a chat; paging still counts the bridge's rows.
+    const items = chats.filter((c) => c.jid !== STATUS_BROADCAST).map(toConversation);
+    return { items, nextCursor: nextPage(chats.length, q.limit, page), source: "cache" };
   },
 
   async getMessages(call, q) {

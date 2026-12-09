@@ -10,17 +10,15 @@ test("reads are allowed by default, unknown tools never", () => {
   assert.match(policyBlock(wa("delete_everything"), {}, false)!, /not supported/);
 });
 
-test("sends need the permission and an allowlisted recipient", () => {
-  assert.match(policyBlock(wa("send_message"), { recipient: "123" }, false)!, /Sending is not enabled.*\/messaging-permissions/);
-  const allowed = settings({ permissions: ["read", "send"], sendTo: ["123"] });
-  assert.match(policyBlock(wa("send_message", allowed), { recipient: "999" }, false)!, /"999" is not in the send allowlist/);
-  assert.match(policyBlock(wa("send_message", allowed), {}, false)!, /no recipient/);
+test("sends need the permission, then go to any recipient", () => {
+  assert.match(policyBlock(wa("send_message"), { recipient: "123" }, false)!, /Sending is not enabled.*\/messaging\./);
+  const allowed = settings({ permissions: ["read", "send"] });
+  assert.equal(policyBlock(wa("send_message", allowed), { recipient: "999" }, false), undefined);
   assert.equal(policyBlock(wa("send_message", allowed), { recipient: "123" }, true), undefined);
 });
 
-test("every recipient of a multi-recipient send is checked, and review providers cannot send yet", () => {
-  const target = { provider: reviewProvider, account: "acme", server: "slack-acme", settings: settings({ permissions: ["send"], sendTo: ["C1"] }), tool: "post" };
-  assert.match(policyBlock(target, { channels: ["C1", "C2"] }, false)!, /"C2" is not in the send allowlist/);
+test("review providers cannot send yet", () => {
+  const target = { provider: reviewProvider, account: "acme", server: "slack-acme", settings: settings({ permissions: ["send"] }), tool: "post" };
   assert.match(policyBlock(target, { channels: ["C1"] }, false)!, /needs the review screen/);
 });
 

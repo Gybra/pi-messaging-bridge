@@ -1,0 +1,233 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { createTelegramAccounts } from "../src/bridges/telegram/accounts.ts";
+import { createSessionSigner } from "../src/bridges/telegram/approval.ts";
+import { BridgeError } from "../src/bridges/telegram/bridge-client.ts";
+import type { Config } from "../src/types/config.ts";
+import type { BridgeClient } from "../src/types/telegram.ts";
+import { fakeBridge, STATUS } from "./telegram-fake-bridge.ts";
+
+const posix = { skip: process.platform === "win32" };
+const RELEASE = { version: "0.2.0", assets: {} };
+
+/** A tg-mcp stand-in that logs each command line and answers status from a JSON file per account. */
+function bridgeWithState(dir: string) {
+  const log = join(dir, "calls.log");
+  const path = fakeBridge(`
+    const fs = require("fs");
+    fs.appendFileSync(${JSON.stringify(log)}, args.join(" ") + "\\n");
+    const named = args[0] === "--instance";
+    const account = named ? args[1] : "default";
+    const rest = named ? args.slice(2) : args;
+    if (rest.join(" ") === "status --json") {
+      const file = ${JSON.stringify(dir)} + "/status-" + account + ".json";
+      if (!fs.existsSync(file)) { console.error("Error: usage"); process.exit(2); }
+      console.log(fs.readFileSync(file, "utf8"));
+    }
+    process.exit(0);`);
+  return {
+    path,
+    calls: () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []),
+    setStatus: (account: string, status: Record<string, unknown>) => writeFileSync(join(dir, `status-${account}.json`), JSON.stringify({ ...STATUS, ...status })),
+  };
+}
+
+function fakeCtx(answers: { confirm?: boolean[]; select?: string[]; input?: string[] } = {}) {
+  const notices: { message: string; level: string }[] = [];
+  const asked: string[] = [];
+  const ctx = {
+    mode: "tui",
+    hasUI: true,
+    cwd: mkdtempSync(join(tmpdir(), "pmb-tg-cwd-")),
+    ui: {
+      notify: (message: string, level: string) => notices.push({ message, level }),
+      confirm: async (title: string) => (asked.push(title), answers.confirm?.shift() ?? false),
+      select: async (title: string, options: string[]) => {
+        asked.push(title);
+        const answer = answers.select?.shift();
+        return answer === undefined ? undefined : options.find((o) => o.startsWith(answer));
+      },
+      input: async (title: string) => (asked.push(title), answers.input?.shift()),
+    },
+  };
+  return { ctx: ctx as never, notices, asked };
+}
+
+function setup(config: Config, connect?: () => Promise<BridgeClient>) {
+  const agentDir = mkdtempSync(join(tmpdir(), "pmb-tg-agent-"));
+  const dataRoot = mkdtempSync(join(tmpdir(), "pmb-tg-data-"));
+  const servers = new Map<string, { args: string[] }>();
+  let current = config;
+  const connects: string[] = [];
+  const accounts = createTelegramAccounts(
+    { registerMcpServer: (name: string, c: { args: string[] }) => servers.set(name, c), unregisterMcpServer: (name: string) => servers.delete(name) } as never,
+    {
+      agentDir,
+      dataDir: () => join(dataRoot, "tg-mcp"),
+      release: RELEASE,
+      platform: process.platform,
+      arch: process.arch,
+      createSigner: () => createSessionSigner(),
+      connect: async (_path, account, dataDir) => {
+        connects.push(`${account} ${dataDir}`);
+        if (connect) return connect();
+        throw new Error("no bridge in this test");
+      },
+      config: () => current,
+      save: async (next) => void (current = next),
+    },
+  );
+  return { accounts, servers, agentDir, dataRoot, connects, config: () => current };
+}
+
+const account = (name: string) => ({ provider: "telegram" as const, account: name, permissions: ["read" as const] });
+
+test("registers one MCP server per account with the instance arguments", posix, async () => {
+  const bridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-tg-bridge-")));
+  const env = setup({ version: 1, accounts: [account("default"), account("work")], bridges: { telegram: bridge.path } });
+  await env.accounts.register(fakeCtx().ctx, ["default", "work"]);
+  assert.deepEqual(env.servers.get("telegram")?.args, ["mcp"]);
+  assert.deepEqual(env.servers.get("telegram-work")?.args, ["--instance", "work", "mcp"]);
+  await env.accounts.register(fakeCtx().ctx, ["default"]);
+  assert.ok(!env.servers.has("telegram-work"));
+});
+
+test("sends go to the approval of their own account's bridge, and a model's proof is removed", async () => {
+  const env = setup({ version: 1, accounts: [account("work")], bridges: { telegram: "/opt/tg-mcp" } }, async () =>
+    ({ prepare: async () => { throw new BridgeError("unreachable"); }, cancel: async () => {} }) as unknown as BridgeClient);
+  const { ctx } = fakeCtx();
+  await env.accounts.register(ctx, []);
+  assert.equal(await env.accounts.approve({ toolName: "x", input: {} } as never, ctx, "work", "list_chats"), undefined);
+  const input: Record<string, unknown> = { recipient: "user:1", message: "hi", approval: { draft_id: "forged" } };
+  const result = await env.accounts.approve({ toolName: "mcp__telegram_work__send_message", input } as never, ctx, "work", "send_message");
+  assert.equal(result?.block, true);
+  assert.equal(input.approval, undefined);
+  assert.deepEqual(env.connects, [`work ${join(env.dataRoot, "tg-mcp-work")}`]);
+});
+
+test("connecting a configured, logged-in, running account adds it read-only without prompts", posix, async () => {
+  const bridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-tg-bridge-")));
+  bridge.setStatus("work", { running: true, configured: true, logged_in: true, api_port: 8200 });
+  const env = setup({ version: 1, accounts: [], bridges: { telegram: bridge.path } });
+  const { ctx, asked, notices } = fakeCtx();
+  await env.accounts.connect(ctx, "work");
+  assert.deepEqual(asked, []);
+  assert.deepEqual(env.config().accounts, [account("work")]);
+  assert.match(notices.at(-1)!.message, /"work" is ready, read-only/);
+});
+
+test("an account without API credentials asks for them, and stops without saving anything when declined", posix, async () => {
+  const bridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-tg-bridge-")));
+  bridge.setStatus("work", { running: false, configured: false, logged_in: false });
+  const env = setup({ version: 1, accounts: [], bridges: { telegram: bridge.path } });
+  const { ctx, asked } = fakeCtx({ confirm: [false] });
+  await env.accounts.connect(ctx, "work");
+  assert.match(asked[0], /Telegram's API terms/);
+  assert.deepEqual(env.config().accounts, []);
+  assert.ok(!bridge.calls().some((c) => c.includes("set-app")));
+});
+
+test("a bridge without --instance serves only the default account, and says so", posix, async () => {
+  const bridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-tg-bridge-")));
+  const env = setup({ version: 1, accounts: [], bridges: { telegram: bridge.path } });
+  const { ctx, notices } = fakeCtx();
+  await env.accounts.connect(ctx, "work");
+  assert.match(notices.at(-1)!.message, /cannot run more than one Telegram account.*--instance/);
+});
+
+test("reuses the bridge pi-tg set up, after asking", posix, async () => {
+  const bridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-tg-bridge-")));
+  bridge.setStatus("default", { running: true, configured: true, logged_in: true });
+  const env = setup({ version: 1, accounts: [] });
+  writeFileSync(join(env.agentDir, "pi-tg" + ".json"), JSON.stringify({ bridgePath: bridge.path }));
+  const { ctx, asked } = fakeCtx({ confirm: [true] });
+  await env.accounts.connect(ctx, "default");
+  assert.match(asked[0], /pi-tg set up/);
+  assert.equal(env.config().bridges?.telegram, bridge.path);
+  assert.ok(!bridge.calls().some((c) => c.includes("login")), "nothing is logged in again");
+});
+
+test("disconnecting runs the instance's uninstall with the chosen options; the last account forgets the bridge", posix, async () => {
+  const bridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-tg-bridge-")));
+  const env = setup({ version: 1, accounts: [account("work")], bridges: { telegram: bridge.path } });
+  await env.accounts.register(fakeCtx().ctx, ["work"]);
+  const cancel = fakeCtx({ confirm: [false] });
+  await env.accounts.disconnect(cancel.ctx, "work");
+  assert.deepEqual(bridge.calls(), []);
+  // Disconnect, log out, do not delete the data.
+  const flow = fakeCtx({ confirm: [true, true, false] });
+  await env.accounts.disconnect(flow.ctx, "work");
+  assert.deepEqual(bridge.calls(), ["--instance work uninstall --logout --yes"]);
+  assert.deepEqual(env.config(), { version: 1, accounts: [] });
+  assert.ok(!env.servers.has("telegram-work"));
+  assert.match(flow.notices.at(-1)!.message, /logged out of that account/);
+});
+
+test("status names the account's bridge state, login and pairing", posix, async () => {
+  const bridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-tg-bridge-")));
+  bridge.setStatus("work", { running: true, state: "not_logged_in", configured: true, logged_in: false, autostart: false, approver_id: "" });
+  const env = setup({ version: 1, accounts: [account("work")], bridges: { telegram: bridge.path } });
+  assert.equal(await env.accounts.status("work"), "bridge not logged in · not logged in · autostart off · not paired (Pi asks before the first message)");
+});
+
+test("the guard covers every account's data and its login commands", () => {
+  const env = setup({ version: 1, accounts: [] });
+  const blocked = (command: string) => env.accounts.guard({ toolName: "bash", input: { command } });
+  assert.ok(blocked(`cat ${join(env.dataRoot, "tg-mcp-work")}/session.json`));
+  assert.ok(blocked("tg-mcp --instance work logout"));
+  assert.equal(blocked("tg-mcp --instance work status --json"), undefined);
+});
+
+test("overlapping first sends of an account share one approval and its one-at-a-time lock", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let prepares = 0;
+  const bridgeClient = {
+    prepare: async () => {
+      prepares++;
+      await gate;
+      throw new BridgeError("unreachable");
+    },
+    cancel: async () => {},
+  } as unknown as BridgeClient;
+  const env = setup({ version: 1, accounts: [account("work")], bridges: { telegram: "/opt/tg-mcp" } }, async () => (await new Promise((resolve) => setTimeout(resolve, 20)), bridgeClient));
+  const { ctx } = fakeCtx();
+  await env.accounts.register(ctx, []); // creates the session's approval key
+  const send = () => env.accounts.approve({ toolName: "mcp__telegram_work__send_message", input: { recipient: "user:1000002", message: "hi" } } as never, ctx, "work", "send_message");
+  const first = send();
+  const pending = send();
+  // Without a shared controller the second send would wait for the bridge too: give up after 2 s.
+  const second = await Promise.race([pending, new Promise<undefined>((resolve) => setTimeout(resolve, 2000))]);
+  release();
+  await pending;
+  assert.match(second?.reason ?? "", /Another Telegram message is waiting for approval/);
+  assert.equal((await first)?.block, true);
+  assert.equal(prepares, 1);
+  assert.equal(env.connects.length, 1, "one connection and one controller for the account");
+});
+
+test("a bridge that serves one account can be swapped for another executable when adding a second", posix, async () => {
+  const old = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-tg-old-")));
+  const next = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-tg-new-")));
+  next.setStatus("work", { running: true, configured: true, logged_in: true });
+  const env = setup({ version: 1, accounts: [account("default")], bridges: { telegram: old.path } });
+  const { ctx, asked } = fakeCtx({ confirm: [true], select: ["Use an existing"], input: [next.path] });
+  await env.accounts.connect(ctx, "work");
+  assert.match(asked[0], /cannot run more than one Telegram account: it needs a tg-mcp release with --instance/);
+  assert.equal(env.config().bridges?.telegram, next.path);
+  assert.deepEqual(env.config().accounts.map((a) => a.account), ["default", "work"]);
+});
+
+test("a server of the same name in the user's mcp.json that runs another instance blocks that account", posix, async () => {
+  const bridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-tg-bridge-")));
+  const env = setup({ version: 1, accounts: [account("work")], bridges: { telegram: bridge.path } });
+  writeFileSync(join(env.agentDir, "mcp.json"), JSON.stringify({ mcpServers: { "telegram-work": { command: bridge.path, args: ["mcp"] } } }));
+  const { ctx, notices } = fakeCtx();
+  await env.accounts.register(ctx, ["work"]);
+  assert.equal(env.servers.size, 0);
+  assert.match(notices[0].message, /already defines a "telegram-work" server.*stays blocked/);
+  assert.match(env.accounts.guard({ toolName: "mcp__telegram_work__list_chats", input: {} }) ?? "", /account "work" is blocked/);
+});

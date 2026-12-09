@@ -24,6 +24,8 @@
   "files": [
     "extensions",
     "src",
+    "whatsapp-bridge-release.json",
+    "telegram-bridge-release.json",
     "README.md",
     "LICENSE"
   ],

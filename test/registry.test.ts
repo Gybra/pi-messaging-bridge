@@ -8,13 +8,15 @@ import { fakeProvider, reviewProvider } from "./helpers.ts";
 const config: Config = {
   version: 1,
   accounts: [
-    { provider: "slack", account: "acme", label: "Acme", permissions: ["read"], sendTo: [] },
-    { provider: "slack", account: "side-project", permissions: ["read"], sendTo: [] },
+    { provider: "whatsapp", account: "default", permissions: ["read"] },
+    { provider: "whatsapp", account: "work", permissions: ["read"] },
+    { provider: "slack", account: "acme", label: "Acme", permissions: ["read"] },
+    { provider: "slack", account: "side-project", permissions: ["read"] },
   ],
 };
 
-function registry(tools: string[]) {
-  return createRegistry([fakeProvider, reviewProvider], { toolNames: () => tools, config: () => config });
+function registry(tools: string[], enabled?: (p: { id: string }) => boolean) {
+  return createRegistry([fakeProvider, reviewProvider], { toolNames: () => tools, config: () => config, enabled });
 }
 
 const code = (fn: () => unknown) => {
@@ -30,12 +32,20 @@ test("tool prefixes follow Pi's naming", () => {
   assert.equal(toolPrefix("slack-side-project"), "mcp__slack_side_project__");
 });
 
-test("accounts are configured ones plus defaults, connected when their tools exist", () => {
+test("accounts are the configured ones, connected when their tools exist", () => {
   const r = registry(["mcp__whatsapp__list_chats", "mcp__slack_acme__post"]);
   const summary = r.accounts().map((a) => `${a.provider}/${a.account}:${a.available}`);
-  assert.deepEqual(summary, ["whatsapp/default:true", "slack/acme:true", "slack/side-project:false"]);
+  assert.deepEqual(summary, ["whatsapp/default:true", "whatsapp/work:false", "slack/acme:true", "slack/side-project:false"]);
   assert.deepEqual(r.accounts()[0].capabilities, ["listConversations", "getMessages", "send"]);
-  assert.equal(r.accounts()[1].label, "Acme");
+  assert.equal(r.accounts()[2].label, "Acme");
+  assert.deepEqual(createRegistry([fakeProvider], { toolNames: () => ["mcp__whatsapp__list_chats"], config: () => ({ version: 1, accounts: [] }) }).accounts(), [], "no implicit account");
+});
+
+test("a provider this package does not manage now has no accounts and no tools", () => {
+  const r = registry(["mcp__whatsapp__list_chats", "mcp__slack_acme__post"], (p) => p.id !== "whatsapp");
+  assert.deepEqual(r.accounts().map((a) => a.provider), ["slack", "slack"]);
+  assert.equal(r.byTool("mcp__whatsapp__send_message"), undefined);
+  assert.equal(code(() => r.resolve("whatsapp")), "unknown_provider");
 });
 
 test("resolve picks the only connected account and explains every failure", () => {
@@ -54,6 +64,7 @@ test("byTool maps raw tool names to their account", () => {
   const r = registry([]);
   assert.deepEqual([r.byTool("mcp__slack_side_project__post")?.account, r.byTool("mcp__slack_side_project__post")?.tool], ["side-project", "post"]);
   assert.equal(r.byTool("mcp__whatsapp__send_message")?.tool, "send_message");
+  assert.deepEqual([r.byTool("mcp__whatsapp_work__send_message")?.account, r.byTool("mcp__whatsapp_work__send_message")?.tool], ["work", "send_message"]);
   assert.equal(r.byTool("mcp__notion__search"), undefined);
   assert.equal(r.byTool("bash"), undefined);
 });

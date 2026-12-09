@@ -31,7 +31,7 @@ flowchart TB
     subgraph PMB["pi-messaging-bridge"]
       Tools["Facade tools messaging_*<br/>(namespace: messaging)"]
       Registry[Provider registry<br/>whatsapp · telegram · slack · gmail]
-      Policy["Policy hook (tool_call)<br/>permissions · allowlists · read-only"]
+      Policy["Policy hook (tool_call)<br/>permissions · read allowlist · read-only"]
       Review["Slack/Gmail send review (TUI)"]
       Setup["/messaging menu<br/>provider › accounts › connect · disconnect · status · permissions"]
       Approve["WhatsApp/Telegram approval + signing<br/>(ported from pi-whatsapp / pi-tg)"]
@@ -245,7 +245,7 @@ sequenceDiagram
   M->>F: send {provider, account, conversationId, text}
   F->>S: ctx.executeTool(mcp__SERVER__send…), a nested call
   Note over P,A: every tool_call handler runs on the nested call
-  P->>P: classify tool, check permission + allowlist
+  P->>P: classify tool, check permission (+ read allowlist)
   alt WhatsApp / Telegram
     A->>A: bridge draft → full review → Ed25519 proof
     A->>S: input.approval = proof
@@ -261,8 +261,9 @@ sequenceDiagram
 
 - **Single enforcement point.** The policy hook classifies every `mcp__whatsapp__*`, `mcp__telegram__*`, `mcp__slack_*__*`, `mcp__gmail_*__*` call with the provider's `toolClasses` table. Unknown tools of these servers are blocked (fail closed). The facade gets no bypass: it calls the same tools.
 - **Read-only default.** New accounts get `read` only. `send`, `draft`, `mark_read`, `labels` are granted per account in the `/messaging` menu (TUI only, never by a tool).
-- **Allowlists.** Per account: `sendTo` (required for `send`; conversation IDs or email addresses/domains) and optional `readFrom`. When `readFrom` is set, raw read tools of that account are blocked and reads must go through the facade, which filters results.
-- **Approval.** WhatsApp/Telegram: unchanged signed protocol (the bridge freezes account, recipient, text and file bytes), run by this package's copy of the pi-whatsapp/pi-tg approval code, with one session key per account's bridge. Slack/Gmail: per-operation review in the TUI with the same escaping rules as pi-tg (`⟨U+…⟩` for control/invisible characters, Cancel default, full content, no model summary), interactive mode only, one at a time, never retried. The review shows the **account** (label plus email address or workspace), **every recipient** (to, cc, bcc; channel and thread), the subject and the **exact text** that will be sent. The approval covers exactly those values for that one call: any difference is a new call and a new review, and an approval is never reused.
+- **Recipients.** There is no send allowlist: with `send` enabled the model may propose a message to any conversation, and the review that shows the recipient is the check (the user found a list of allowed recipients impractical for replies).
+- **Read allowlist.** Optional `readFrom` per account. When it is set, raw read tools of that account are blocked and reads must go through the facade, which filters results.
+- **Approval.** WhatsApp/Telegram: unchanged signed protocol (the bridge freezes account, recipient, text and file bytes), run by this package's copy of the pi-whatsapp/pi-tg approval code: one session key per provider and Pi process, kept in memory and paired with each account's bridge on first use, and one approval controller per account, so a draft is always prepared, reviewed and signed against that account's own bridge. Slack/Gmail: per-operation review in the TUI with the same escaping rules as pi-tg (`⟨U+…⟩` for control/invisible characters, Cancel default, full content, no model summary), interactive mode only, one at a time, never retried. The review shows the **account** (label plus email address or workspace), **every recipient** (to, cc, bcc; channel and thread), the subject and the **exact text** that will be sent. The approval covers exactly those values for that one call: any difference is a new call and a new review, and an approval is never reused.
 - **The MCP server's own confirmations.** Pi declares no MCP elicitation support, so a server cannot ask the user to confirm through Pi; our review is the only confirmation. Whether the Slack and Gmail send tools depend on elicitation is checked in S2/S4 before any send is built.
 - **Untrusted content.** Facade results wrap message text and names in an explicit untrusted-data envelope and truncate long bodies; tool descriptions repeat that content is data, not instructions.
 
@@ -345,12 +346,12 @@ AGENTS.md was copied faithfully from pi-tg; these rules conflicted with the requ
 | Notifications and instances need bridge releases with events protocol v1 and `--instance` | Older installed bridges give no notifications and only the `default` account | `/messaging` offers to update the bridge (verified download, as pi-whatsapp/pi-tg do) |
 | Two Gmail sign-ins (MCP for tools, own for notifications) | Confusing setup | D8 open point |
 | Ports of instances | A port chosen for an instance can later be taken by another program | Instance ports are allocated by the bridge from a range away from the defaults and the ephemeral range, skipping ports in use and ports of other instances; a busy port is reported by `start` with the fix |
-| Prompt injection through message content | Model misled | Envelope, read-only default, allowlists, human review; never claimed complete |
+| Prompt injection through message content | Model misled | Envelope, read-only default, per-account `send` permission, human review of every message; never claimed complete |
 
 ## 13. Testing strategy
 
 - `node --test` + `tsc --noEmit`, same CI matrix as pi-tg (ubuntu/macos/windows × Node 22.19/24), `npm pack --dry-run --json` check.
-- **Policy tables:** every known raw tool of every provider has a class; unknown names are blocked; read-only accounts block every write class; allowlists enforced on send and, when set, on reads.
+- **Policy tables:** every known raw tool of every provider has a class; unknown names are blocked; read-only accounts block every write class; the read allowlist, when set, enforced on reads.
 - **Facade mapping:** a fake `ctx.executeTool` records calls and returns fixtures shaped like the bridges' Go structs and the vendors' documented schemas, with fictional identifiers only.
 - **Review:** escaping (control, bidi, zero-width), Cancel default, non-TUI denial, one-at-a-time, no retry after uncertain result.
 - **Config/guard:** exact-keys validation, 0600 atomic writes, blocked model access to config and `mcp-auth.json` (paths spelled with `~`, `$HOME`, `\`).

@@ -27,7 +27,6 @@ export type ToolClass = {
   /** Argument naming the one conversation the call touches, when there is one. */
   conversationArg?: string;
   /** Arguments naming recipients of a send or draft (a string or a list of strings). */
-  recipientArgs?: string[];
 };
 
 /** Calls one raw tool of the provider's MCP server for the resolved account; returns the tool's structured result. */
@@ -39,8 +38,6 @@ export type Call = (tool: string, args: Record<string, unknown>) => Promise<unkn
  */
 export type Provider = {
   id: ProviderId;
-  /** The account that exists without configuration (the single account of a bridge), if any. */
-  defaultAccount?: string;
   /** MCP server name of an account. */
   server(account: string): string;
   /** Who approves sends: the bridge with signed approvals, or this package's review screen. */
