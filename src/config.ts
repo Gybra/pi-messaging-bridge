@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { mkdir, open, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import type { AccountConfig, AccountSettings, BridgePaths, Config, SaveConfigOptions } from "./types/config.ts";
 import type { Operation, ProviderId } from "./types/provider.ts";
 
@@ -67,9 +67,8 @@ async function readRawIfExists(path: string): Promise<string | null> {
 
 // Fail-closed cross-process lock: never unlinks another holder's lockfile, so a paused owner or
 // concurrent contenders can never break a live lock and commit twice against one snapshot.
-async function withConfigLock<T>(path: string, fn: () => Promise<T>, lockTimeoutMs = LOCK_TIMEOUT_MS): Promise<T> {
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const lockPath = `${path}.lock`;
+async function withLockFile<T>(lockPath: string, label: string, fn: () => Promise<T>, lockTimeoutMs = LOCK_TIMEOUT_MS): Promise<T> {
+  await mkdir(dirname(lockPath), { recursive: true, mode: 0o700 });
   const nonce = `${process.pid}:${randomBytes(8).toString("hex")}\n`;
   const deadline = Date.now() + lockTimeoutMs;
   for (;;) {
@@ -87,7 +86,7 @@ async function withConfigLock<T>(path: string, fn: () => Promise<T>, lockTimeout
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       if (Date.now() >= deadline) {
-        throw new Error(`${path} is locked by another session (lock file: ${lockPath}); wait and try again, or remove the lock file if no other Pi session is running`);
+        throw new Error(`${label} is locked by another session (lock file: ${lockPath}); wait and try again, or remove the lock file if no other Pi session is running`);
       }
       await new Promise((r) => setTimeout(r, 10 + Math.floor(Math.random() * 15)));
     }
@@ -98,6 +97,95 @@ async function withConfigLock<T>(path: string, fn: () => Promise<T>, lockTimeout
     const current = await readRawIfExists(lockPath).catch(() => null);
     if (current === nonce) await rm(lockPath, { force: true }).catch(() => undefined);
   }
+}
+
+async function withConfigLock<T>(path: string, fn: () => Promise<T>, lockTimeoutMs = LOCK_TIMEOUT_MS): Promise<T> {
+  return withLockFile(`${path}.lock`, path, fn, lockTimeoutMs);
+}
+
+const instanceLockPath = (configFile: string, provider: ProviderId, account: string) => `${configFile}.${provider}-${account}.lock`;
+
+/** Reserves one (provider, account) instance across processes during connect, disconnect or uninstall. */
+export async function withInstanceLock<T>(
+  configFile: string,
+  provider: ProviderId,
+  account: string,
+  fn: () => Promise<T>,
+  options?: { lockTimeoutMs?: number },
+): Promise<T> {
+  return withLockFile(instanceLockPath(configFile, provider, account), `${provider} account "${account}"`, fn, options?.lockTimeoutMs);
+}
+
+async function hasOtherInstanceLocks(configFile: string, provider: ProviderId, excludeAccount?: string): Promise<boolean> {
+  const prefix = `${basename(configFile)}.${provider}-`;
+  const exclude = excludeAccount ? basename(instanceLockPath(configFile, provider, excludeAccount)) : undefined;
+  const entries = await readdir(dirname(configFile)).catch(() => [] as string[]);
+  return entries.some((name) => name.startsWith(prefix) && name.endsWith(".lock") && name !== exclude);
+}
+
+async function writeAtomic(path: string, next: Config): Promise<string> {
+  const serialized = serializeConfig(next);
+  const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    await writeFile(tmp, serialized, { mode: 0o600, flag: "wx" });
+    await rename(tmp, path);
+    return serialized;
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+/**
+ * Removes one account against the latest on-disk config under the config lock. Callers hold
+ * withInstanceLock for that account, so unrelated concurrent additions to other accounts are preserved.
+ */
+export async function commitAccountRemoval(
+  path: string,
+  provider: ProviderId,
+  account: string,
+  options?: { lockTimeoutMs?: number },
+): Promise<{ config: Config; raw: string | null }> {
+  return withConfigLock(
+    path,
+    async () => {
+      const snap = await loadConfigSnapshot(path);
+      const next = withoutAccount(snap.config, provider, account);
+      const problem = configProblem(next);
+      if (problem) throw new Error(`refusing to save an invalid config: ${problem}`);
+      if (snap.raw === null && next.accounts.length === 0 && !next.bridges) return { config: next, raw: null };
+      const raw = await writeAtomic(path, next);
+      return { config: next, raw };
+    },
+    options?.lockTimeoutMs,
+  );
+}
+
+/**
+ * Deletes a provider's downloaded bridge and forgets its path ONLY when no accounts of that
+ * provider remain on disk and no other instance lock for that provider is active.
+ */
+export async function commitBridgeRemovalIfUnused(
+  path: string,
+  provider: keyof BridgePaths,
+  deleteBridge: () => Promise<void>,
+  options?: { excludeAccount?: string; lockTimeoutMs?: number },
+): Promise<{ config: Config; raw: string | null; deleted: boolean }> {
+  return withConfigLock(
+    path,
+    async () => {
+      const snap = await loadConfigSnapshot(path);
+      if (snap.config.accounts.some((a) => a.provider === provider) || (await hasOtherInstanceLocks(path, provider, options?.excludeAccount))) {
+        return { config: snap.config, raw: snap.raw, deleted: false };
+      }
+      await deleteBridge();
+      const next = withBridge(snap.config, provider, undefined);
+      if (snap.raw === null && !snap.config.bridges?.[provider]) return { config: next, raw: null, deleted: true };
+      const raw = await writeAtomic(path, next);
+      return { config: next, raw, deleted: true };
+    },
+    options?.lockTimeoutMs,
+  );
 }
 
 function assertSnapshot(path: string, current: string | null, expectedRaw: string | null): void {

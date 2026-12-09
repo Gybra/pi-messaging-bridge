@@ -15,6 +15,12 @@ export type ConfigAccess = {
   save(next: Config, hooks?: SaveHooks): Promise<void>;
   /** Runs work inside the cross-process config lock only when the file still matches this session's snapshot. */
   withSnapshot?<T>(fn: () => Promise<T>): Promise<T>;
+  /** Reserves one (provider, account) instance across processes during connect, disconnect or uninstall. */
+  withInstanceLock?<T>(provider: ProviderId, account: string, fn: () => Promise<T>): Promise<T>;
+  /** Removes one account against the latest on-disk config after its instance teardown succeeded. */
+  removeAccount?(provider: ProviderId, account: string): Promise<void>;
+  /** Deletes a provider's downloaded bridge and forgets its path if no accounts or active instance locks remain. */
+  removeUnusedBridge?(provider: "whatsapp" | "telegram", deleteBridge: () => Promise<void>, excludeAccount?: string): Promise<boolean>;
 };
 
 /**

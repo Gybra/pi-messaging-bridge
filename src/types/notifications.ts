@@ -36,6 +36,8 @@ export type NotifierDeps = {
   idleTimeoutMs?: number;
   readTimeoutMs?: number;
   maxPending?: number;
+  /** Clock source for cutoff and stability checks (defaults to Date.now). */
+  now?: () => number;
 };
 
 export type Notifier = {

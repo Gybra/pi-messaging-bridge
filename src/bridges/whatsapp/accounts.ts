@@ -169,52 +169,55 @@ export function createWhatsAppAccounts(pi: ExtensionAPI, deps: WhatsAppDeps): Br
 
     async connect(ctx, account) {
       if (!interactive(ctx)) return ctx.ui.notify("Connecting WhatsApp needs Pi's interactive terminal.", "error");
+      const lock = <T>(fn: () => Promise<T>) => (deps.withInstanceLock ? deps.withInstanceLock("whatsapp", account, fn) : fn());
       try {
-        let path = await chooseBridge(ctx);
-        if (!path) return;
-        let status;
-        try {
-          status = await bridgeStatus(path, account);
-        } catch (error) {
-          if (account === DEFAULT_ACCOUNT) throw error;
-          const single = `${path} cannot run more than one WhatsApp account: it needs a whatsapp-mcp release with --instance`;
-          // The configured bridge would otherwise be reused for ever: let the user pick a newer one.
-          if (!(await ctx.ui.confirm(`${single}.`, `Choose another whatsapp-mcp executable? Every WhatsApp account will then use it.`))) {
-            return ctx.ui.notify(`The account "${account}" was not connected: ${single}.`, "warning");
-          }
-          path = await chooseBridge(ctx, false);
+        await lock(async () => {
+          let path = await chooseBridge(ctx);
           if (!path) return;
-          status = await bridgeStatus(path, account);
-        }
-        if (path !== bridgePath()) await deps.save(withBridge(deps.config(), "whatsapp", path));
-        if (!status.linked) {
-          const link = await ctx.ui.confirm(
-            `Link this computer to the WhatsApp account "${account}" now?`,
-            "WhatsApp will list it under Linked devices on your phone. You can remove it there at any time.",
+          let status;
+          try {
+            status = await bridgeStatus(path, account);
+          } catch (error) {
+            if (account === DEFAULT_ACCOUNT) throw error;
+            const single = `${path} cannot run more than one WhatsApp account: it needs a whatsapp-mcp release with --instance`;
+            // The configured bridge would otherwise be reused for ever: let the user pick a newer one.
+            if (!(await ctx.ui.confirm(`${single}.`, `Choose another whatsapp-mcp executable? Every WhatsApp account will then use it.`))) {
+              return ctx.ui.notify(`The account "${account}" was not connected: ${single}.`, "warning");
+            }
+            path = await chooseBridge(ctx, false);
+            if (!path) return;
+            status = await bridgeStatus(path, account);
+          }
+          if (path !== bridgePath()) await deps.save(withBridge(deps.config(), "whatsapp", path));
+          if (!status.linked) {
+            const link = await ctx.ui.confirm(
+              `Link this computer to the WhatsApp account "${account}" now?`,
+              "WhatsApp will list it under Linked devices on your phone. You can remove it there at any time.",
+            );
+            if (!link) return ctx.ui.notify("WhatsApp is not linked yet. Connect it again from /messaging when you are ready.", "info");
+            if (status.running) await runBridgeCommand(path, [...instanceArgs(account), "stop"]); // the unlinked bridge holds the session database
+            if (!(await runLinkScreen(ctx, (onEvent) => startLink(path, account, onEvent)))) return ctx.ui.notify("WhatsApp was not linked.", "warning");
+            status = await bridgeStatus(path, account);
+          }
+          if (!status.running && !status.autostart) {
+            const always = "Start automatically when I log in (recommended)";
+            const now = "Start it now, until I log out";
+            const choice = await ctx.ui.select("The bridge keeps WhatsApp connected in the background. When should it run?", [always, now, "Don't start it now"]);
+            if (choice === always) await runBridgeCommand(path, [...instanceArgs(account), "autostart", "enable"]);
+            else if (choice === now) await runBridgeCommand(path, [...instanceArgs(account), "start"]);
+          } else if (!status.running) {
+            await runBridgeCommand(path, [...instanceArgs(account), "start"]);
+          }
+          clients.delete(account); // reconnect with the bridge's current address
+          controllers.delete(account);
+          if (!accounts().some((a) => a.account === account)) {
+            await deps.save(withAccount(deps.config(), { provider: "whatsapp", account, permissions: ["read"] }));
+          }
+          ctx.ui.notify(
+            `The WhatsApp account "${account}" is ready, read-only: allow sending to chosen chats in its permissions. Before the first message, Pi asks once to approve messages from this session; every message is shown to you before it is sent.`,
+            "info",
           );
-          if (!link) return ctx.ui.notify("WhatsApp is not linked yet. Connect it again from /messaging when you are ready.", "info");
-          if (status.running) await runBridgeCommand(path, [...instanceArgs(account), "stop"]); // the unlinked bridge holds the session database
-          if (!(await runLinkScreen(ctx, (onEvent) => startLink(path, account, onEvent)))) return ctx.ui.notify("WhatsApp was not linked.", "warning");
-          status = await bridgeStatus(path, account);
-        }
-        if (!status.running && !status.autostart) {
-          const always = "Start automatically when I log in (recommended)";
-          const now = "Start it now, until I log out";
-          const choice = await ctx.ui.select("The bridge keeps WhatsApp connected in the background. When should it run?", [always, now, "Don't start it now"]);
-          if (choice === always) await runBridgeCommand(path, [...instanceArgs(account), "autostart", "enable"]);
-          else if (choice === now) await runBridgeCommand(path, [...instanceArgs(account), "start"]);
-        } else if (!status.running) {
-          await runBridgeCommand(path, [...instanceArgs(account), "start"]);
-        }
-        clients.delete(account); // reconnect with the bridge's current address
-        controllers.delete(account);
-        if (!accounts().some((a) => a.account === account)) {
-          await deps.save(withAccount(deps.config(), { provider: "whatsapp", account, permissions: ["read"] }));
-        }
-        ctx.ui.notify(
-          `The WhatsApp account "${account}" is ready, read-only: allow sending to chosen chats in its permissions. Before the first message, Pi asks once to approve messages from this session; every message is shown to you before it is sent.`,
-          "info",
-        );
+        });
       } catch (error) {
         ctx.ui.notify(`WhatsApp setup failed: ${(error as Error).message}`, "error");
       }
@@ -222,32 +225,38 @@ export function createWhatsAppAccounts(pi: ExtensionAPI, deps: WhatsAppDeps): Br
 
     async disconnect(ctx, account) {
       if (!interactive(ctx)) return ctx.ui.notify("Disconnecting WhatsApp needs Pi's interactive terminal.", "error");
+      const lock = <T>(fn: () => Promise<T>) => (deps.withInstanceLock ? deps.withInstanceLock("whatsapp", account, fn) : fn());
       const path = bridgePath();
       try {
-        const last = !accounts().some((a) => a.account !== account);
-        const doomed = last ? downloadedBridgeDir(path, installDir, replaced) : undefined;
-        const deletes = doomed ? `This is the last WhatsApp account, so the bridge downloaded in ${doomed} is deleted too${doomed === replaced.installDir ? ", with pi-whatsapp's settings that point to it" : ""}.` : undefined;
-        // Commit account removal via CAS BEFORE stopping or purging the bridge, so a concurrent edit
-        // can never leave a stopped/purged account still configured.
-        const commitRemoval = () => deps.save(withoutAccount(deps.config(), "whatsapp", account));
-        const done = await disconnectWhatsApp(
-          ctx,
-          { agentDir: deps.agentDir, account, bridgePath: path, dataDir: dataDir(account), server: serverName("whatsapp", account), deletes, beforeUninstall: commitRemoval },
-          () => forget(account),
-        );
-        if (!done) return;
-        if (!deps.config().accounts.some((a) => a.provider === "whatsapp")) {
-          // Delete any downloaded bridge only inside the config lock after verifying no other session added an account.
-          if (deps.config().bridges?.whatsapp) {
-            await deps.save(withBridge(deps.config(), "whatsapp", undefined), {
-              beforeCommit: async () => {
-                await deleteDownloadedBridge(path, installDir, replaced);
-              },
-            });
-          } else {
-            await (deps.withSnapshot ? deps.withSnapshot(() => deleteDownloadedBridge(path, installDir, replaced)) : deleteDownloadedBridge(path, installDir, replaced));
+        await lock(async () => {
+          const last = !accounts().some((a) => a.account !== account);
+          const doomed = last ? downloadedBridgeDir(path, installDir, replaced) : undefined;
+          const deletes = doomed ? `This is the last WhatsApp account, so the bridge downloaded in ${doomed} is deleted too${doomed === replaced.installDir ? ", with pi-whatsapp's settings that point to it" : ""}.` : undefined;
+          // Hold the per-instance lock across teardown so no other session can reconnect the same account
+          // while it is being stopped/purged, and verify the snapshot before running bridge uninstall.
+          const verifyFresh = () => (deps.withSnapshot ? deps.withSnapshot(async () => {}) : Promise.resolve());
+          const done = await disconnectWhatsApp(
+            ctx,
+            { agentDir: deps.agentDir, account, bridgePath: path, dataDir: dataDir(account), server: serverName("whatsapp", account), deletes, beforeUninstall: verifyFresh },
+            () => forget(account),
+          );
+          if (!done) return;
+          const removeBridge = async () => {
+            await deleteDownloadedBridge(path, installDir, replaced);
+          };
+          try {
+            if (deps.removeAccount) await deps.removeAccount("whatsapp", account);
+            else await deps.save(withoutAccount(deps.config(), "whatsapp", account));
+          } catch (error) {
+            if (deps.config().accounts.some((a) => a.provider === "whatsapp" && a.account === account)) throw error;
+            ctx.ui.notify(`Disconnected the WhatsApp account "${account}", but Pi could not refresh its servers (${(error as Error).message}).`, "warning");
           }
-        }
+          if (deps.removeUnusedBridge) {
+            await deps.removeUnusedBridge("whatsapp", removeBridge, account);
+          } else if (!deps.config().accounts.some((a) => a.provider === "whatsapp")) {
+            await deps.save(withBridge(deps.config(), "whatsapp", undefined), { beforeCommit: removeBridge });
+          }
+        });
       } catch (error) {
         ctx.ui.notify(`Disconnecting WhatsApp failed: ${(error as Error).message}. Try again from /messaging.`, "error");
       }
@@ -262,31 +271,49 @@ export function createWhatsAppAccounts(pi: ExtensionAPI, deps: WhatsAppDeps): Br
       }
       const left: string[] = [];
       for (const { account } of all) {
-        // Commit removal via CAS before stopping/purging so another session's concurrent edit aborts before teardown.
-        try {
-          await deps.save(withoutAccount(deps.config(), "whatsapp", account));
-        } catch (error) {
-          return { complete: false, notes: [...left, `The WhatsApp accounts changed in another session (${(error as Error).message}): remaining accounts were kept.`] };
-        }
-        const outcome = await uninstallBridge(ctx, path!, account, choices.purge);
-        await forget(account);
-        if (!outcome.ok) {
-          const cmd = `whatsapp-mcp ${[...instanceArgs(account), "uninstall"].join(" ")}`;
-          return { complete: false, notes: [...left, `The WhatsApp account "${account}" was removed from Pi, but its bridge could not be stopped (${outcome.error}): stop it manually with \`${cmd}\`.`] };
-        }
-        // What is on disk, not what was asked: the bridge keeps the data when its purge is declined.
-        const dir = dataDir(account);
-        if (dir && existsSync(dir)) left.push(`The WhatsApp data of "${account}" is kept in ${dir}.`);
+        const lock = <T>(fn: () => Promise<T>) => (deps.withInstanceLock ? deps.withInstanceLock("whatsapp", account, fn) : fn());
+        let failed: string | undefined;
+        await lock(async () => {
+          try {
+            if (deps.withSnapshot) await deps.withSnapshot(async () => {});
+          } catch (error) {
+            failed = `The WhatsApp accounts changed in another session (${(error as Error).message}): remaining accounts were kept.`;
+            return;
+          }
+          const outcome = await uninstallBridge(ctx, path!, account, choices.purge);
+          if (!outcome.ok) {
+            // Keep the account in config so retrying Uninstall runs cleanup again and never deletes the bridge early.
+            failed = `The WhatsApp account "${account}" could not be stopped (${outcome.error}): it and the WhatsApp accounts after it were kept.`;
+            return;
+          }
+          const dir = dataDir(account);
+          if (dir && existsSync(dir)) left.push(`The WhatsApp data of "${account}" is kept in ${dir}.`);
+          await forget(account);
+          try {
+            if (deps.removeAccount) await deps.removeAccount("whatsapp", account);
+            else await deps.save(withoutAccount(deps.config(), "whatsapp", account));
+          } catch (error) {
+            if (deps.config().accounts.some((a) => a.provider === "whatsapp" && a.account === account)) {
+              failed = `The WhatsApp account "${account}" was stopped, but its settings could not be updated (${(error as Error).message}).`;
+              return;
+            }
+            left.push(`Pi could not refresh its servers after removing "${account}" (${(error as Error).message}).`);
+          }
+        }).catch((error) => {
+          failed = `The WhatsApp account "${account}" is busy in another session (${(error as Error).message}): remaining accounts were kept.`;
+        });
+        if (failed) return { complete: false, notes: [...left, failed] };
       }
       try {
-        if (deps.config().bridges?.whatsapp) {
-          await deps.save(withBridge(deps.config(), "whatsapp", undefined), {
-            beforeCommit: async () => {
-              await deleteDownloadedBridge(path, installDir, replaced);
-            },
-          });
+        const removeBridge = async () => {
+          await deleteDownloadedBridge(path, installDir, replaced);
+        };
+        if (deps.removeUnusedBridge) {
+          await deps.removeUnusedBridge("whatsapp", removeBridge);
+        } else if (deps.config().bridges?.whatsapp) {
+          await deps.save(withBridge(deps.config(), "whatsapp", undefined), { beforeCommit: removeBridge });
         } else {
-          await (deps.withSnapshot ? deps.withSnapshot(() => deleteDownloadedBridge(path, installDir, replaced)) : deleteDownloadedBridge(path, installDir, replaced));
+          await removeBridge();
         }
       } catch (error) {
         return { complete: false, notes: [...left, `The downloaded WhatsApp bridge could not be deleted (${(error as Error).message}): choose Uninstall again to retry.`] };

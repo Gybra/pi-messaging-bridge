@@ -3,7 +3,24 @@ import { mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { accountSettings, configPath, EMPTY_CONFIG, isAccountName, loadConfig, loadConfigSnapshot, READ_ONLY, removeConfigFile, runWithConfigSnapshot, saveConfig, withAccount, withBridge, withoutAccount } from "../src/config.ts";
+import {
+  accountSettings,
+  commitAccountRemoval,
+  commitBridgeRemovalIfUnused,
+  configPath,
+  EMPTY_CONFIG,
+  isAccountName,
+  loadConfig,
+  loadConfigSnapshot,
+  READ_ONLY,
+  removeConfigFile,
+  runWithConfigSnapshot,
+  saveConfig,
+  withAccount,
+  withBridge,
+  withInstanceLock,
+  withoutAccount,
+} from "../src/config.ts";
 import type { Config } from "../src/types/config.ts";
 
 const dir = () => mkdtempSync(join(tmpdir(), "pmb-config-"));
@@ -199,4 +216,59 @@ test("config lock fails closed on a paused owner or existing lockfile without br
   assert.equal(r2.status, "rejected");
   assert.match(String(r1.reason), /locked by another session/);
   assert.match(String(r2.reason), /locked by another session/);
+});
+
+test("withInstanceLock blocks same-name races and commitBridgeRemovalIfUnused respects active locks and concurrent accounts", async () => {
+  const path = configPath(dir());
+  await saveConfig(path, {
+    version: 1,
+    accounts: [{ provider: "telegram", account: "work", permissions: ["read"] }],
+    bridges: { telegram: "/opt/tg-mcp" },
+  });
+
+  // Hold instance lock for telegram/work: competing same-name operation fails closed.
+  let releaseWork!: () => void;
+  let acquiredWork!: () => void;
+  const workReady = new Promise<void>((r) => (acquiredWork = r));
+  const workHeld = withInstanceLock(path, "telegram", "work", async () => {
+    acquiredWork();
+    await new Promise<void>((r) => (releaseWork = r));
+  });
+  await workReady;
+  await assert.rejects(
+    withInstanceLock(path, "telegram", "work", async () => {}, { lockTimeoutMs: 50 }),
+    /locked by another session/,
+  );
+
+  // While another session holds telegram/personal instance lock (mid-connect), commitBridgeRemovalIfUnused keeps the bridge!
+  let releasePersonal!: () => void;
+  let acquiredPersonal!: () => void;
+  const personalReady = new Promise<void>((r) => (acquiredPersonal = r));
+  const personalHeld = withInstanceLock(path, "telegram", "personal", async () => {
+    acquiredPersonal();
+    await new Promise<void>((r) => (releasePersonal = r));
+  });
+  await personalReady;
+
+  // Another session adds an unrelated Gmail account before work commits removal: Gmail stays intact!
+  const beforeRemoval = await loadConfigSnapshot(path);
+  await saveConfig(path, withAccount(beforeRemoval.config, { provider: "gmail", account: "default", permissions: ["read"] }), { expectedRaw: beforeRemoval.raw });
+  const removed = await commitAccountRemoval(path, "telegram", "work");
+  assert.deepEqual(removed.config.accounts.map((a) => `${a.provider}/${a.account}`), ["gmail/default"]);
+
+  let deleted = false;
+  const skipped = await commitBridgeRemovalIfUnused(path, "telegram", async () => { deleted = true; }, { excludeAccount: "work" });
+  assert.equal(skipped.deleted, false, "bridge kept while telegram/personal lock is active");
+  assert.equal(deleted, false);
+  assert.equal(skipped.config.bridges?.telegram, "/opt/tg-mcp");
+
+  releasePersonal();
+  await personalHeld;
+  const done = await commitBridgeRemovalIfUnused(path, "telegram", async () => { deleted = true; }, { excludeAccount: "work" });
+  assert.equal(done.deleted, true, "bridge deleted once no telegram accounts or locks remain");
+  assert.equal(deleted, true);
+  assert.equal(done.config.bridges?.telegram, undefined);
+
+  releaseWork();
+  await workHeld;
 });

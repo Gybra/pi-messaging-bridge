@@ -283,7 +283,7 @@ function parseChatSummary(provider: NotifyProvider, chat: Record<string, unknown
       conversationId,
       chatName,
       sender: last ? str(last.sender_name) ?? str(last.sender) : undefined,
-      text: last ? str(last.content) : str(chat.last_message),
+      text: last ? str(last.content) : undefined,
       media: last ? str(last.media_type) : undefined,
       messageId: last ? str(last.id) : undefined,
       timestamp: last ? str(last.timestamp) : str(chat.last_message_time),
@@ -371,6 +371,7 @@ export function createNotifier(deps: NotifierDeps): Notifier {
   const idleTimeoutMs = deps.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
   const readTimeoutMs = deps.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
   const maxPending = Math.max(1, deps.maxPending ?? DEFAULT_MAX_PENDING);
+  const now = deps.now ?? Date.now;
 
   const watchers = new Map<string, Watcher>();
   /** Messages already emitted to Pi (or dismissed as outgoing/old on reconnect). */
@@ -400,8 +401,9 @@ export function createNotifier(deps: NotifierDeps): Notifier {
       const summary = await fetchChatSummary(endpoint, watcher.target.provider, conversationId, readSignal);
       if (readSignal.aborted || !allowed(watcher.target, conversationId)) return undefined;
       if (!summary) return { chatName: conversationId };
-      // Only attach last_message text when it matches the announced messageId.
-      if (summary.messageId && summary.messageId !== messageId) return { chatName: summary.chatName };
+      // Require both conversationId and messageId to match before attaching preview details.
+      if (summary.conversationId !== conversationId) return { chatName: conversationId };
+      if (summary.messageId !== messageId) return { chatName: summary.chatName };
       return { chatName: summary.chatName, sender: summary.sender, text: summary.text, media: summary.media };
     } catch {
       if (readSignal.aborted || !allowed(watcher.target, conversationId)) return undefined;
@@ -416,11 +418,14 @@ export function createNotifier(deps: NotifierDeps): Notifier {
     // Restricted accounts never call account-wide list_chats: read only explicitly allowed chat IDs.
     if (target.readFrom !== undefined) {
       const results: PreviewData[] = [];
-      for (const id of target.readFrom.slice(0, MAX_CATCHUP_CHATS)) {
-        if (readSignal.aborted || !allowed(watcher.target, id)) break;
+      let checked = 0;
+      for (const id of target.readFrom) {
+        if (readSignal.aborted) break;
+        if (!allowed(watcher.target, id)) continue;
+        if (++checked > MAX_CATCHUP_CHATS) break;
         try {
           const summary = await fetchChatSummary(endpoint, target.provider, id, readSignal);
-          if (summary && allowed(watcher.target, summary.conversationId ?? id)) results.push(summary);
+          if (summary && summary.conversationId === id && allowed(watcher.target, id)) results.push(summary);
         } catch {
           if (readSignal.aborted) break;
           // One missing or unreadable chat in readFrom must not block the remaining allowed chats.
@@ -440,7 +445,7 @@ export function createNotifier(deps: NotifierDeps): Notifier {
     const { signal } = watcher.controller;
     signal.addEventListener("abort", () => watcher.readController.abort(), { once: true });
     // Bridges emit second-resolution timestamps (e.g. tg-mcp time.Unix(..., 0)); floor to match wire precision.
-    const startedAtSec = Math.floor(Date.now() / 1000) * 1000;
+    const startedAtSec = Math.floor(now() / 1000) * 1000;
     let sawFirstStream = false;
     let backoff = initialBackoff;
 
@@ -569,14 +574,14 @@ export function createNotifier(deps: NotifierDeps): Notifier {
         try {
           await streamEvents(endpoint, watcher.target.provider, connSignal, idleTimeoutMs, (event) => {
             if (event.type === "ping") {
-              if (connectedAt !== undefined && Date.now() - connectedAt >= stableMs) backoff = initialBackoff;
+              if (connectedAt !== undefined && now() - connectedAt >= stableMs) backoff = initialBackoff;
               return;
             }
             if (event.type === "state") {
               watcher.state = `Notifications: listening (${formatState(watcher.target.provider, event.state, event.connected)})`;
               if (!sawState) {
                 sawState = true;
-                connectedAt = Date.now();
+                connectedAt = now();
                 const isReconnect = sawFirstStream;
                 sawFirstStream = true;
                 enqueue({ kind: "catchup", isReconnect });
@@ -595,7 +600,7 @@ export function createNotifier(deps: NotifierDeps): Notifier {
           pendingKeys.clear();
           await drainDone.catch(() => undefined);
           if (signal.aborted) return;
-          if (connectedAt !== undefined && Date.now() - connectedAt >= stableMs) backoff = initialBackoff;
+          if (connectedAt !== undefined && now() - connectedAt >= stableMs) backoff = initialBackoff;
           watcher.state = "Notifications: reconnecting";
         } catch (error) {
           connController.abort();
@@ -608,7 +613,7 @@ export function createNotifier(deps: NotifierDeps): Notifier {
             watcher.state = "Notifications: bridge does not support /api/events — update the bridge binary, then run Check the setup to reconnect";
             return; // Older bridge release: no automatic retry, no polling fallback.
           }
-          if (connectedAt !== undefined && Date.now() - connectedAt >= stableMs) backoff = initialBackoff;
+          if (connectedAt !== undefined && now() - connectedAt >= stableMs) backoff = initialBackoff;
           const code = error instanceof StreamError ? error.code : "unreachable";
           watcher.state = `Notifications: reconnecting (${code})`;
         }

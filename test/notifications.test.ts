@@ -186,12 +186,64 @@ test("restricted readFrom accounts never call list_chats, only read allowed chat
     await new Promise((r) => setTimeout(r, 60));
     assert.equal(reads.length, 0, "empty readFrom must make zero read calls");
 
-    // Non-empty readFrom: scoped get_chat only, never list_chats.
-    notifier.sync([{ provider: "whatsapp", account: "scoped", readFrom: ["allowed@s.whatsapp.net"] }]);
+    // Non-empty readFrom with status@broadcast first: status is skipped (continue, not break), allowed chat is still read.
+    notifier.sync([{ provider: "whatsapp", account: "scoped", readFrom: ["status@broadcast", "allowed@s.whatsapp.net"] }]);
     await waitFor(() => reads.length === 1);
     assert.equal(reads[0].tool, "get_chat");
     assert.equal(JSON.parse(reads[0].body).chat_jid, "allowed@s.whatsapp.net");
     assert.ok(!reads.some((r) => r.tool === "list_chats"), "list_chats must never be called for restricted accounts");
+  } finally {
+    notifier.stop();
+    await bridge.close();
+  }
+});
+
+test("preview response without matching conversationId and messageId falls back without attaching unrelated text", async () => {
+  let streamRes: ServerResponse | undefined;
+  let calls = 0;
+
+  const bridge = await startFakeBridge((req, res) => {
+    if (req.method === "GET" && req.url === "/api/events") {
+      streamRes = res;
+      res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+      res.write('{"type":"state","state":"online","connected":true}\n');
+      return;
+    }
+    if (req.method === "POST" && req.url === "/api/read/list_chats") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify([]));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/api/read/get_chat") {
+      calls++;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (calls === 1) {
+        // Missing messageId + raw string last_message: must NOT attach text.
+        res.end(JSON.stringify({ jid: "ada@s.whatsapp.net", name: "Ada", last_message: "unverified-raw" }));
+        return;
+      }
+      // Wrong conversationId returned: must NOT attach chatName or text.
+      res.end(JSON.stringify({ jid: "secret@s.whatsapp.net", name: "SecretChat", last_message: { id: "m2", content: "leaked" } }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  const emitted: Emitted[] = [];
+  const notifier = createNotifier({
+    connect: async () => ({ port: bridge.port, token: TOKEN }),
+    emit: (m) => emitted.push(m),
+  });
+
+  try {
+    notifier.sync([{ provider: "whatsapp", account: "default" }]);
+    await waitFor(() => Boolean(streamRes));
+    streamRes!.write('{"type":"message","chat_jid":"ada@s.whatsapp.net","id":"m1","timestamp":"2026-12-09T12:00:00Z","is_from_me":false}\n');
+    streamRes!.write('{"type":"message","chat_jid":"ada@s.whatsapp.net","id":"m2","timestamp":"2026-12-09T12:00:01Z","is_from_me":false}\n');
+    await waitFor(() => emitted.length === 2);
+    assert.ok(!emitted[0].content.includes("unverified-raw"), "missing messageId must not attach text");
+    assert.ok(emitted[0].content.includes("(new message)"));
+    assert.ok(!emitted[1].content.includes("SecretChat") && !emitted[1].content.includes("leaked"), "wrong conversationId must not attach foreign preview");
   } finally {
     notifier.stop();
     await bridge.close();
@@ -659,8 +711,9 @@ test("watcher stopped or removed during pending connect() never opens a stream",
 
 test("failed first baseline still catches up new messages on reconnect, including same-second timestamps", async () => {
   let connections = 0;
-  // Floor to whole second, matching tg-mcp's time.Unix(..., 0) precision.
-  const sameSecondIso = new Date(Math.floor(Date.now() / 1000) * 1000).toISOString();
+  // Deterministic clock at .750 into second 05; fixture date is second-resolution 05.000 (tg-mcp time.Unix(..., 0)).
+  const fixedNow = Date.parse("2026-12-09T12:00:05.750Z");
+  const sameSecondIso = "2026-12-09T12:00:05Z";
 
   const bridge = await startFakeBridge((req, res) => {
     if (req.method === "GET" && req.url === "/api/events") {
@@ -679,7 +732,7 @@ test("failed first baseline still catches up new messages on reconnect, includin
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({
         chats: [
-          { chat_id: "user:1", name: "Old", last_message: { message_id: "old", text: "yesterday", outgoing: false, date: "2026-01-01T00:00:00Z" } },
+          { chat_id: "user:1", name: "Old", last_message: { message_id: "old", text: "yesterday", outgoing: false, date: "2026-12-09T12:00:04Z" } },
           { chat_id: "user:2", name: "Ada", last_message: { message_id: "new-sec", sender_name: "Ada", text: "Same-second outage msg", outgoing: false, date: sameSecondIso } },
         ],
       }));
@@ -693,6 +746,7 @@ test("failed first baseline still catches up new messages on reconnect, includin
     connect: async () => ({ port: bridge.port, token: TOKEN }),
     emit: (m) => emitted.push(m),
     reconnectMs: 25,
+    now: () => fixedNow,
   });
 
   try {

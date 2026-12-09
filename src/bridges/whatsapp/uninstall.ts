@@ -90,14 +90,7 @@ export async function disconnectWhatsApp(ctx: ExtensionContext, d: Disconnect, f
   if (bridge) {
     const outcome = await uninstallBridge(ctx, bridge, d.account, purge);
     if (!outcome.ok) {
-      await forget();
-      const cmd = `whatsapp-mcp ${[...instanceArgs(d.account), "uninstall"].join(" ")}`;
-      ctx.ui.notify(
-        d.beforeUninstall
-          ? `The WhatsApp account "${d.account}" was removed from Pi, but its bridge could not be stopped (${outcome.error}). Stop it in a terminal with: ${cmd}`
-          : `The WhatsApp bridge could not be uninstalled: ${outcome.error}\nNothing else was changed. Try again from /messaging.`,
-        "error",
-      );
+      ctx.ui.notify(`The WhatsApp bridge could not be uninstalled: ${outcome.error}\nNothing else was changed. Try again from /messaging.`, "error");
       return false;
     }
   }

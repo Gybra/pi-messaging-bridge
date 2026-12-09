@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { setup, resolveBridgeEndpoint } from "../extensions/index.ts";
+import { setup, resolveBridgeEndpoint, verifyBridgeListener } from "../extensions/index.ts";
 import { configPath } from "../src/config.ts";
 import { BridgeConnectError } from "../src/notifications.ts";
 import type { BridgeAccounts, ConfigAccess } from "../src/types/bridges.ts";
@@ -308,12 +308,11 @@ test("in-session notifications start on session_start, send with triggerTurn: fa
   }
 });
 
-test("resolveBridgeEndpoint probes unauthenticated guard before loading token and rejects unrelated servers or missing dataDir", async () => {
+test("resolveBridgeEndpoint verifies OS listener identity and unauthenticated guard before loading token, and rejects malformed port metadata", async () => {
   // 1. Unrelated HTTP server on loopback: must fail preflight with ZERO Authorization headers and ZERO token loads.
   const unrelatedHeaders: (string | undefined)[] = [];
   const unrelated = createServer((req, res) => {
     unrelatedHeaders.push(req.headers.authorization);
-    // Even a generic 401 without bridge headers / Origin 403 must be rejected!
     res.writeHead(401, { "Content-Type": "application/json" });
     res.end('{"error":"unauthorized"}');
   });
@@ -334,12 +333,13 @@ test("resolveBridgeEndpoint probes unauthenticated guard before loading token an
   const bridgePort = (bridgeLike.address() as AddressInfo).port;
 
   try {
-    const tgRoot = mkdtempSync(join(tmpdir(), "pmb-tg-probe-"));
-    const tgUnrelatedDir = join(tgRoot, "tg-mcp-unrelated");
-    const tgBridgeDir = join(tgRoot, "tg-mcp-live");
+    const root = mkdtempSync(join(tmpdir(), "pmb-tg-probe-"));
+    const tgUnrelatedDir = join(root, "tg-mcp-unrelated");
+    const tgBridgeDir = join(root, "tg-mcp-live");
+    const tgBadNullDir = join(root, "tg-mcp");
+    const waBadPortDir = join(root, "whatsapp-mcp-badport");
     const { mkdirSync } = await import("node:fs");
-    mkdirSync(tgUnrelatedDir, { recursive: true, mode: 0o700 });
-    mkdirSync(tgBridgeDir, { recursive: true, mode: 0o700 });
+    for (const d of [tgUnrelatedDir, tgBridgeDir, tgBadNullDir, waBadPortDir]) mkdirSync(d, { recursive: true, mode: 0o700 });
     writeFileSync(join(tgUnrelatedDir, "config.json"), JSON.stringify({ api_port: unrelatedPort }), { mode: 0o600 });
     writeFileSync(join(tgBridgeDir, "config.json"), JSON.stringify({ api_port: bridgePort }), { mode: 0o600 });
 
@@ -347,32 +347,79 @@ test("resolveBridgeEndpoint probes unauthenticated guard before loading token an
     let tokenLoaded = false;
     const tok = randomBytes(32);
 
-    // Unrelated server -> fails preflight before loading token or sending Authorization.
+    // Real OS listener check rejects a bridge-shaped listener served by the wrong process (node, not /opt/tg-mcp)
+    // BEFORE even probing HTTP or loading the token!
+    await assert.rejects(
+      resolveBridgeEndpoint("telegram", "live", cfg, undefined, {
+        whatsappDataDir: () => join(root, "whatsapp-mcp"),
+        loadWhatsAppToken: async () => ((tokenLoaded = true), tok),
+        telegramDataDir: () => join(root, "tg-mcp"),
+        loadTelegramToken: async () => ((tokenLoaded = true), tok),
+      }),
+      (err: unknown) => err instanceof BridgeConnectError && err.code === "not_running",
+    );
+    assert.equal(tokenLoaded, false, "token must never be loaded when OS listener identity fails");
+    assert.equal(bridgeHeaders.length, 0, "HTTP probe not even issued when listener identity fails");
+
+    // Unrelated server with injected listener bypass still fails unauthenticated guard preflight.
     await assert.rejects(
       resolveBridgeEndpoint("telegram", "unrelated", cfg, undefined, {
-        whatsappDataDir: () => join(tgRoot, "whatsapp-mcp"),
+        whatsappDataDir: () => join(root, "whatsapp-mcp"),
         loadWhatsAppToken: async () => ((tokenLoaded = true), tok),
-        telegramDataDir: () => join(tgRoot, "tg-mcp"),
+        telegramDataDir: () => join(root, "tg-mcp"),
         loadTelegramToken: async () => ((tokenLoaded = true), tok),
+        verifyListener: async () => true,
       }),
       (err: unknown) => err instanceof BridgeConnectError && err.code === "not_running",
     );
     assert.equal(tokenLoaded, false, "token must never be loaded when preflight fails");
     assert.ok(unrelatedHeaders.length >= 1 && unrelatedHeaders.every((h) => h === undefined), "no Authorization header sent during preflight");
 
-    // Bridge-shaped guard -> passes unauthenticated preflight, then loads token.
+    // Verified listener + bridge-shaped guard -> passes preflight without token, then loads token.
     const ep = await resolveBridgeEndpoint("telegram", "live", cfg, undefined, {
-      whatsappDataDir: () => join(tgRoot, "whatsapp-mcp"),
+      whatsappDataDir: () => join(root, "whatsapp-mcp"),
       loadWhatsAppToken: async () => tok,
-      telegramDataDir: () => join(tgRoot, "tg-mcp"),
+      telegramDataDir: () => join(root, "tg-mcp"),
       loadTelegramToken: async () => ((tokenLoaded = true), tok),
+      verifyListener: async () => true,
     });
     assert.equal(ep.port, bridgePort);
     assert.equal(tokenLoaded, true);
-    assert.ok(bridgeHeaders.length === 2 && bridgeHeaders.every((h) => h === undefined), "both preflight probes carry no token");
+    assert.equal(bridgeHeaders.length, 2, "both preflight probes ran");
+    assert.ok(bridgeHeaders.every((h) => h === undefined), "both preflight probes carry no token");
+
+    // Malformed port metadata must fail closed with no_port (never partial parseInt or default 8081 on non-object JSON).
+    tokenLoaded = false;
+    writeFileSync(join(waBadPortDir, "api-port"), "8100junk\n", { mode: 0o600 });
+    await assert.rejects(
+      resolveBridgeEndpoint("whatsapp", "badport", cfg, undefined, {
+        whatsappDataDir: () => join(root, "whatsapp-mcp"),
+        loadWhatsAppToken: async () => ((tokenLoaded = true), tok),
+        telegramDataDir: () => join(root, "tg-mcp"),
+        loadTelegramToken: async () => ((tokenLoaded = true), tok),
+        verifyListener: async () => true,
+        probeBridge: async () => true,
+      }),
+      (err: unknown) => err instanceof BridgeConnectError && err.code === "no_port",
+    );
+    for (const malformed of ["null", "42", "[]", '{"api_port":null}', '{"api_port":"8081"}']) {
+      writeFileSync(join(tgBadNullDir, "config.json"), malformed, { mode: 0o600 });
+      await assert.rejects(
+        resolveBridgeEndpoint("telegram", "default", cfg, undefined, {
+          whatsappDataDir: () => join(root, "whatsapp-mcp"),
+          loadWhatsAppToken: async () => ((tokenLoaded = true), tok),
+          telegramDataDir: () => join(root, "tg-mcp"),
+          loadTelegramToken: async () => ((tokenLoaded = true), tok),
+          verifyListener: async () => true,
+          probeBridge: async () => true,
+        }),
+        (err: unknown) => err instanceof BridgeConnectError && err.code === "no_port",
+        `malformed Telegram config ${malformed} must fail closed`,
+      );
+    }
+    assert.equal(tokenLoaded, false);
 
     // Throwing dataDir() -> rejects with token_unavailable without falling back to cwd.
-    tokenLoaded = false;
     await assert.rejects(
       resolveBridgeEndpoint("whatsapp", "default", cfg, undefined, {
         whatsappDataDir: () => { throw new Error("HOME unset"); },
@@ -390,6 +437,28 @@ test("resolveBridgeEndpoint probes unauthenticated guard before loading token an
       new Promise<void>((r) => unrelated.close(() => r())),
       new Promise<void>((r) => bridgeLike.close(() => r())),
     ]);
+  }
+});
+
+test("verifyBridgeListener matches exact OS owner, executable and instance args on POSIX", { skip: process.platform !== "darwin" && process.platform !== "linux" }, async () => {
+  const { spawn } = await import("node:child_process");
+  const dir = mkdtempSync(join(tmpdir(), "pmb-listener-"));
+  writeFileSync(
+    join(dir, "bridge"),
+    'const s = require("node:net").createServer().listen(0, "127.0.0.1", () => console.log(s.address().port)); setInterval(() => {}, 10000);\n',
+  );
+  const child = spawn(process.execPath, ["bridge"], { cwd: dir, stdio: ["ignore", "pipe", "ignore"] });
+  try {
+    const port = await new Promise<number>((resolve, reject) => {
+      child.stdout.once("data", (d: Buffer) => resolve(Number(d.toString("utf8").trim())));
+      child.once("error", reject);
+      child.once("exit", () => reject(new Error("listener exited early")));
+    });
+    assert.equal(await verifyBridgeListener(process.execPath, "default", port), true, "exact owner + binary + default args match");
+    assert.equal(await verifyBridgeListener(process.execPath, "work", port), false, "different instance name rejected");
+    assert.equal(await verifyBridgeListener("/opt/other-bridge", "default", port), false, "different binary path rejected");
+  } finally {
+    child.kill("SIGKILL");
   }
 });
 

@@ -1,9 +1,10 @@
+import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { lstat, readFile } from "node:fs/promises";
+import { lstat, readdir, readFile, readlink, realpath } from "node:fs/promises";
 import { Agent, request } from "node:http";
 import { join } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { DEFAULT_ACCOUNT, instanceDir } from "../src/bridges/instance.ts";
+import { DEFAULT_ACCOUNT, instanceArgs, instanceDir } from "../src/bridges/instance.ts";
 import { createWhatsAppAccounts } from "../src/bridges/whatsapp/accounts.ts";
 import { createSessionSigner } from "../src/bridges/whatsapp/approval.ts";
 import { bridgeStatus } from "../src/bridges/whatsapp/bridge-cli.ts";
@@ -16,7 +17,18 @@ import { createSessionSigner as createTelegramSigner } from "../src/bridges/tele
 import { bridgeStatus as telegramStatus } from "../src/bridges/telegram/bridge-cli.ts";
 import { createBridgeClient as createTelegramClient } from "../src/bridges/telegram/bridge-client.ts";
 import { bridgeDataDir as telegramDataDir, loadBridgeToken as loadTelegramToken } from "../src/bridges/telegram/paths.ts";
-import { configPath, EMPTY_CONFIG, loadConfigSnapshot, removeConfigFile, runWithConfigSnapshot, saveConfig, serializeConfig } from "../src/config.ts";
+import {
+  commitAccountRemoval,
+  commitBridgeRemovalIfUnused,
+  configPath,
+  EMPTY_CONFIG,
+  loadConfigSnapshot,
+  removeConfigFile,
+  runWithConfigSnapshot,
+  saveConfig,
+  serializeConfig,
+  withInstanceLock,
+} from "../src/config.ts";
 import { protectedToolCall } from "../src/guard.ts";
 import { messagingMenu } from "../src/menu.ts";
 import { BridgeConnectError, createNotifier } from "../src/notifications.ts";
@@ -38,6 +50,7 @@ type BridgeRuntime = {
   loadWhatsAppToken(dir: string): Promise<Uint8Array>;
   telegramDataDir(): string;
   loadTelegramToken(dir: string): Promise<Uint8Array>;
+  verifyListener?(bridgePath: string, account: string, port: number, signal?: AbortSignal): Promise<boolean>;
   probeBridge?(port: number, signal?: AbortSignal): Promise<boolean>;
 };
 
@@ -62,7 +75,9 @@ async function readPrivateText(path: string, maxBytes: number): Promise<string> 
 async function readWhatsAppPort(dir: string, account: string): Promise<number> {
   if (account === DEFAULT_ACCOUNT) return 8080;
   try {
-    const port = Number.parseInt((await readPrivateText(join(dir, "api-port"), 16)).trim(), 10);
+    const text = (await readPrivateText(join(dir, "api-port"), 16)).trim();
+    if (!/^\d+$/.test(text)) return 0;
+    const port = Number(text);
     return Number.isInteger(port) && port >= 8100 && port <= 8199 ? port : 0;
   } catch {
     return 0;
@@ -71,13 +86,101 @@ async function readWhatsAppPort(dir: string, account: string): Promise<number> {
 
 async function readTelegramPort(dir: string, account: string): Promise<number> {
   try {
-    const raw = JSON.parse(await readPrivateText(join(dir, "config.json"), 4096)) as { api_port?: unknown };
-    const port = typeof raw === "object" && raw !== null ? raw.api_port : undefined;
+    const raw: unknown = JSON.parse(await readPrivateText(join(dir, "config.json"), 4096));
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return 0;
+    const port = (raw as { api_port?: unknown }).api_port;
     if (typeof port === "number" && Number.isInteger(port) && port >= 1024 && port <= 65535) return port;
     if (account === DEFAULT_ACCOUNT && (port === undefined || port === 0)) return 8081;
     return 0;
   } catch {
     return 0;
+  }
+}
+
+function runProcess(cmd: string, args: string[], signal?: AbortSignal): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { timeout: PROBE_TIMEOUT_MS, maxBuffer: 64 * 1024, signal, windowsHide: true }, (err, stdout) => {
+      if (err) reject(err);
+      else resolve(stdout);
+    });
+  });
+}
+
+async function verifyDarwinListener(bridgePath: string, account: string, port: number, uid: number, signal?: AbortSignal): Promise<boolean> {
+  const out = await runProcess("lsof", ["-nP", `-iTCP@127.0.0.1:${port}`, "-sTCP:LISTEN", "-F", "pun"], signal);
+  const matches: { pid: string; uid: number }[] = [];
+  let curPid: string | undefined;
+  let curUid: number | undefined;
+  for (const line of out.split("\n")) {
+    if (line.startsWith("p")) {
+      curPid = line.slice(1);
+      curUid = undefined;
+    } else if (line.startsWith("u")) {
+      curUid = Number(line.slice(1));
+    } else if (line === `n127.0.0.1:${port}` && curPid && Number.isInteger(curUid)) {
+      matches.push({ pid: curPid, uid: curUid! });
+    }
+  }
+  if (matches.length !== 1 || matches[0].uid !== uid) return false;
+  const cmdline = (await runProcess("ps", ["-ww", "-o", "args=", "-p", matches[0].pid], signal)).trim();
+  const suffix = [...instanceArgs(account), "bridge"].join(" ");
+  const real = await realpath(bridgePath).catch(() => bridgePath);
+  return cmdline === `${bridgePath} ${suffix}` || cmdline === `${real} ${suffix}`;
+}
+
+async function verifyLinuxListener(bridgePath: string, account: string, port: number, uid: number): Promise<boolean> {
+  const tcp = await readFile("/proc/net/tcp", "utf8");
+  const target = `0100007F:${port.toString(16).toUpperCase().padStart(4, "0")}`;
+  const inodes: string[] = [];
+  for (const line of tcp.split("\n").slice(1)) {
+    const cols = line.trim().split(/\s+/);
+    if (cols.length < 10) continue;
+    if (cols[1] === target && cols[3] === "0A") {
+      if (Number(cols[7]) !== uid) return false;
+      inodes.push(cols[9]);
+    }
+  }
+  if (inodes.length !== 1) return false;
+  const needle = `socket:[${inodes[0]}]`;
+  const real = await realpath(bridgePath).catch(() => bridgePath);
+  const expectedArgs = [...instanceArgs(account), "bridge"];
+  for (const entry of await readdir("/proc")) {
+    if (!/^\d+$/.test(entry)) continue;
+    const fds = await readdir(`/proc/${entry}/fd`).catch(() => [] as string[]);
+    let owns = false;
+    for (const fd of fds) {
+      const link = await readlink(`/proc/${entry}/fd/${fd}`).catch(() => "");
+      if (link === needle) {
+        owns = true;
+        break;
+      }
+    }
+    if (!owns) continue;
+    const rawCmd = await readFile(`/proc/${entry}/cmdline`).catch(() => Buffer.alloc(0));
+    const argv = rawCmd.toString("utf8").split("\0");
+    if (argv.at(-1) === "") argv.pop();
+    const exe = await readlink(`/proc/${entry}/exe`).catch(() => "");
+    const binMatch = exe === real || argv[0] === bridgePath || argv[0] === real;
+    const argsMatch = argv.length === expectedArgs.length + 1 && expectedArgs.every((a, i) => argv[i + 1] === a);
+    return binMatch && argsMatch;
+  }
+  return false;
+}
+
+/**
+ * Verifies at the OS level that 127.0.0.1:<port> is served by THIS user's configured bridge
+ * executable and exact instance arguments before any bearer token is loaded or sent.
+ * Fails closed on platforms where listener identity cannot be verified (e.g. Windows).
+ */
+export async function verifyBridgeListener(bridgePath: string, account: string, port: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted || process.getuid === undefined) return false;
+  const uid = process.getuid();
+  try {
+    if (process.platform === "darwin") return await verifyDarwinListener(bridgePath, account, port, uid, signal);
+    if (process.platform === "linux") return await verifyLinuxListener(bridgePath, account, port, uid);
+    return false;
+  } catch {
+    return false;
   }
 }
 
@@ -166,6 +269,8 @@ export async function resolveBridgeEndpoint(
   }
   const port = provider === "whatsapp" ? await readWhatsAppPort(dir, account) : await readTelegramPort(dir, account);
   if (!port) throw new BridgeConnectError("no_port");
+  const verify = runtime.verifyListener ?? verifyBridgeListener;
+  if (!(await verify(path, account, port, signal))) throw new BridgeConnectError("not_running");
   const probe = runtime.probeBridge ?? probeBridgeLoopback;
   if (!(await probe(port, signal))) throw new BridgeConnectError("not_running");
   try {
@@ -325,6 +430,28 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     },
     async withSnapshot(fn) {
       return runWithConfigSnapshot(file, requireWritable(), fn);
+    },
+    async withInstanceLock(provider, account, fn) {
+      return withInstanceLock(file, provider, account, fn);
+    },
+    async removeAccount(provider, account) {
+      requireWritable();
+      const committed = await commitAccountRemoval(file, provider, account);
+      config = committed.config;
+      configRaw = committed.raw;
+      configProblem = undefined;
+      syncNotifications();
+      await refresh();
+    },
+    async removeUnusedBridge(provider, deleteBridge, excludeAccount) {
+      requireWritable();
+      const res = await commitBridgeRemovalIfUnused(file, provider, deleteBridge, { excludeAccount });
+      config = res.config;
+      configRaw = res.raw;
+      configProblem = undefined;
+      syncNotifications();
+      await refresh();
+      return res.deleted;
     },
   };
   const bridges = deps.bridges(pi, access);

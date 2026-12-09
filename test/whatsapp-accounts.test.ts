@@ -263,29 +263,55 @@ test("stale disconnect aborts before stopping the bridge or deleting a downloade
   assert.ok(existsSync(downloaded), "downloaded executable was preserved");
   assert.match(flow.notices.at(-1)!.message, /changed by another session/);
 
-  // Concurrent writer arriving after account removal commits (before bridge deletion):
-  // account teardown completes, and final bridge-removal CAS rejects before deleting the executable.
+  // Concurrent writer arriving after teardown commits removal of work (adding another account):
+  // account removal commits, and removeUnusedBridge sees the competing account and keeps the downloaded executable.
   let current: Config = config;
-  let saves = 0;
   const midRace = createWhatsAppAccounts(fakePi().pi as never, {
     agentDir: env.agentDir, dataDir: () => join(env.dataRoot, "whatsapp-mcp"), release: RELEASE, platform: process.platform, arch: process.arch,
     createSigner: () => createSessionSigner(), connect: async () => { throw new Error("unused"); },
     config: () => current,
-    save: async (next, hooks) => {
-      saves++;
-      if (saves === 1) {
-        current = next; // Account removal commits cleanly before bridge uninstall.
-        return;
-      }
-      // Another session added a new WhatsApp account while bridge uninstall ran!
-      throw new Error("changed by another session");
+    save: async (next) => { current = next; },
+    removeAccount: async (_p, acc) => {
+      current = { ...current, accounts: current.accounts.filter((a) => a.account !== acc) };
+      // Simulate post-commit refresh failure after removal committed!
+      throw new Error("refresh failed");
     },
+    removeUnusedBridge: async () => false, // another session added a WhatsApp account
   });
   const midFlow = fakeCtx({ confirm: [true], select: ["Keep local data"] });
   await midRace.disconnect(midFlow.ctx, "work");
   assert.deepEqual(bridge.calls(), ["--instance work uninstall"]);
   assert.deepEqual(current.accounts, [], "removed account does not remain configured");
   assert.ok(existsSync(downloaded), "downloaded executable preserved for the other session's account");
+  assert.ok(midFlow.notices.some((n) => /could not refresh its servers \(refresh failed\)/.test(n.message)));
+
+  // Failed uninstall keeps the account in config and preserves the executable, then a retry succeeds and removes both.
+  const flakyDir = mkdtempSync(join(tmpdir(), "pmb-wa-flaky-"));
+  const flagFile = join(flakyDir, "fail-once");
+  writeFileSync(flagFile, "1");
+  const flaky = join(flakyDir, "whatsapp-mcp");
+  writeFileSync(
+    flaky,
+    `#!/bin/sh\nif [ -f "${flagFile}" ]; then rm -f "${flagFile}"; echo "Error: temporary failure" >&2; exit 1; fi\nexit 0\n`,
+    { mode: 0o755 },
+  );
+  const flakyInstalled = join(env.agentDir, "pi-messaging-bridge-whatsapp", "0.2.0", "whatsapp-mcp");
+  writeFileSync(flakyInstalled, readFileSync(flaky), { mode: 0o755 });
+  let retryCfg: Config = { version: 1, accounts: [account("work")], bridges: { whatsapp: flakyInstalled } };
+  const retryable = createWhatsAppAccounts(fakePi().pi as never, {
+    agentDir: env.agentDir, dataDir: () => join(env.dataRoot, "whatsapp-mcp"), release: RELEASE, platform: process.platform, arch: process.arch,
+    createSigner: () => createSessionSigner(), connect: async () => { throw new Error("unused"); },
+    config: () => retryCfg,
+    save: async (next, hooks) => runSaveHooks(hooks, () => void (retryCfg = next)),
+  });
+  const firstTry = await retryable.uninstall(fakeCtx().ctx, { purge: false, logout: false });
+  assert.equal(firstTry.complete, false);
+  assert.equal(retryCfg.accounts.length, 1, "account kept in config after failed bridge uninstall for retry");
+  assert.ok(existsSync(flakyInstalled), "downloaded executable kept when account teardown failed");
+  const secondTry = await retryable.uninstall(fakeCtx().ctx, { purge: false, logout: false });
+  assert.equal(secondTry.complete, true);
+  assert.equal(retryCfg.accounts.length, 0);
+  assert.ok(!existsSync(flakyInstalled), "retry cleaned up account and downloaded executable");
 });
 
 test("uninstalling stops every account, then deletes the bridge pi-whatsapp downloaded and its settings", posix, async () => {
