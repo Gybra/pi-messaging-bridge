@@ -49,7 +49,7 @@ Opening an account shows its status and what the model may do. From there you ed
 
 Gmail uses Google's official Gmail MCP server, signed in through Pi with an OAuth client you create in your own Google Cloud project; nothing is shared with this package's author.
 
-**Already have a Gmail MCP server in an `mcp.json`?** With this package installed, every server named `gmail` or `gmail-…` (and `whatsapp…`, `telegram…`) that is not one of its accounts is blocked, reads included, so no call skips the permissions. Connect the mailbox from `/messaging` instead, and remove or rename your own entry (for example to `google-mail`) if you want to keep it outside this package. `/messaging` › Gmail › **Connect an account** walks you through it:
+**Already have a Gmail MCP server in an `mcp.json`?** With this package installed, every server named `gmail` or `gmail-…` (and `whatsapp…`, `telegram…`) that is not one of its accounts is blocked, reads included, so no call skips the permissions. Remove that entry, restart Pi and connect the mailbox from `/messaging`. If you rename it instead (for example to `google-mail`) to keep it, its tools are outside this package: no permission check and no review of what it sends. `/messaging` › Gmail › **Connect an account** walks you through it:
 
 1. In Google's guide [Configure the Gmail MCP server](https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server), section *Quick setup for personal use*, open the personal mode setup for a **Desktop app** (a Google Workspace account follows the guide's Workspace section). Keep *Use this client for an AI-powered agent*, agree and continue: Google enables the Gmail APIs and creates the client.
 2. Click **Download JSON**. Google shows the secret only at this point: keep the file if you will connect Pi on another computer.
@@ -66,7 +66,7 @@ Disconnecting a mailbox forgets its Client ID and deletes the secret Pi saved. P
 
 ### Upgrading from 0.1
 
-Your accounts and permissions are kept. If you ever added an entry with `"provider": "slack"` to `~/.pi/agent/pi-messaging-bridge.json` by hand, back the file up and remove that entry before upgrading: Slack was replaced by Asana, and a file with an unknown provider is not loaded (every account then stays read-only until it is fixed).
+Your accounts and permissions are kept. If you ever added an entry with `"provider": "slack"` to `~/.pi/agent/pi-messaging-bridge.json` by hand, back the file up and remove that entry before upgrading: Slack was replaced by Asana, and a file with an unknown provider is not loaded: no account is available until it is fixed and Pi is restarted.
 
 ### If you use pi-whatsapp or pi-tg
 
