@@ -343,7 +343,7 @@ async function selectAt(ctx: ExtensionCommandContext, title: string, options: st
       done(value);
     };
     const list = new SelectList(
-      options.map((label) => ({ value: label, label })),
+      options.map((label, i) => ({ value: String(i), label })),
       PICKER_VISIBLE,
       {
         selectedPrefix: (t) => theme.fg("accent", t),
@@ -353,8 +353,12 @@ async function selectAt(ctx: ExtensionCommandContext, title: string, options: st
         noMatch: (t) => theme.fg("muted", t),
       },
     );
-    list.setSelectedIndex(initialIndex);
-    list.onSelect = (item) => finish(item.value);
+    let currentIndex = Math.max(0, Math.min(initialIndex, options.length - 1));
+    list.setSelectedIndex(currentIndex);
+    list.onSelectionChange = (item) => {
+      currentIndex = Number(item.value);
+    };
+    list.onSelect = (item) => finish(options[Number(item.value)]);
     list.onCancel = () => finish(undefined);
     let listStartY = 3; // top border, wrapped title lines, blank line
     const component: Component & { capturesViewportInput: boolean; handleMouse(event: TuiMouseEvent): ReturnType<SelectList["handleMouse"]> } = {
@@ -364,7 +368,7 @@ async function selectAt(ctx: ExtensionCommandContext, title: string, options: st
         const rule = theme.fg("border", "─".repeat(w));
         const titleLines = wrapTextWithAnsi(theme.fg("accent", theme.bold(escapedLine(title))), w);
         listStartY = 1 + titleLines.length + 1;
-        const selected = list.getSelectedItem()?.value ?? "";
+        const selected = options[currentIndex] ?? "";
         const detail = visibleWidth(selected) > w - 4 ? ["", ...wrapTextWithAnsi(theme.fg("muted", selected), w)] : [];
         const lines = [
           rule,
@@ -379,7 +383,12 @@ async function selectAt(ctx: ExtensionCommandContext, title: string, options: st
         return lines.map((line) => truncateToWidth(line, w, ""));
       },
       handleInput(data) {
-        list.handleInput(data === "j" ? "\x1b[B" : data === "k" ? "\x1b[A" : data);
+        if (data === "j" || data === "k") {
+          currentIndex = data === "j" ? (currentIndex === options.length - 1 ? 0 : currentIndex + 1) : currentIndex === 0 ? options.length - 1 : currentIndex - 1;
+          list.setSelectedIndex(currentIndex);
+        } else {
+          list.handleInput(data);
+        }
         if (!finished) tui.requestRender();
       },
       handleMouse(event) {

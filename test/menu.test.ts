@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { getKeybindings, visibleWidth } from "@earendil-works/pi-tui";
 import { editAccount, messagingMenu, pickChats } from "../src/menu.ts";
 import { createRegistry } from "../src/registry.ts";
 import type { BridgeAccounts } from "../src/types/bridges.ts";
@@ -432,7 +432,15 @@ test("the TUI chat picker distinguishes long names, wraps titles for mouse click
       },
     },
   } as never;
-  const picked = await pickChats(ctx, "Read only from (Very Long Account\nName Label)", "telegram", undefined, async () => chats);
+  const kb = getKeybindings();
+  const prevBindings = kb.getUserBindings();
+  kb.setUserBindings({ ...prevBindings, "tui.select.down": "j", "tui.select.up": "k" });
+  let picked: unknown;
+  try {
+    picked = await pickChats(ctx, "Read only from (Very Long Account\nName Label)", "telegram", undefined, async () => chats);
+  } finally {
+    kb.setUserBindings(prevBindings);
+  }
   assert.deepEqual(picked, ["user:111111"]);
   assert.deepEqual(customOpts[0], { blocked: { kind: "question", message: "Choose chats in /messaging" } });
 });
