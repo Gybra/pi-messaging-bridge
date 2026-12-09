@@ -80,5 +80,5 @@ export type MenuDeps = {
   /** Retries a watcher that stopped after a 404 once the user repairs or updates its bridge. */
   restartNotifications?(provider: ProviderId, account: string): void;
   /** The account's recent chats from its local bridge, for the user's chat picker (WhatsApp and Telegram). */
-  recentChats?(provider: ProviderId, account: string): Promise<ChatChoice[]>;
+  recentChats?(provider: ProviderId, account: string, ids?: readonly string[]): Promise<ChatChoice[]>;
 };

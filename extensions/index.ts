@@ -775,10 +775,10 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
       // The chat picker reads the recent chats over the same verified loopback connection as notifications.
       const connectEvents = deps.connectEvents;
       const recentChats = connectEvents
-        ? async (provider: Provider["id"], account: string) => {
+        ? async (provider: Provider["id"], account: string, ids?: readonly string[]) => {
             if (provider !== "whatsapp" && provider !== "telegram") return [];
-            const signal = AbortSignal.timeout(15_000);
-            return listRecentChats(await connectEvents(provider, account, config, signal), provider, 100, signal);
+            const signal = AbortSignal.timeout(30_000);
+            return listRecentChats(await connectEvents(provider, account, config, signal), provider, 100, signal, ids);
           }
         : undefined;
       await messagingMenu(ctx, {

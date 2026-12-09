@@ -262,11 +262,19 @@ test("Notify only from is a separate picker that never limits reads, offered onl
   // Back to all chats.
   const all = ui(["Notify only from", "All chats", "Save"]);
   assert.equal((await editAccount(all.ctx, tgStatus, entry, async () => RECENT))?.notifyFrom, undefined);
-  // With Read only from set, the picker offers only readable chats.
-  const limited = ui(["Notify only from", "Cancel", "Cancel"]);
-  await editAccount(limited.ctx, tgStatus, { provider: "telegram", account: "default", permissions: ["read"], readFrom: ["100"] }, async () => RECENT);
+  // With Read only from set, the picker asks the bridge only about readable chats, and offers only those.
+  const asked: (readonly string[] | undefined)[] = [];
+  const limited = ui(["Notify only from", "Add a chat by ID", "Cancel", "Cancel"], ["-200"]);
+  await editAccount(limited.ctx, tgStatus, { provider: "telegram", account: "default", permissions: ["read"], readFrom: ["100"] }, async (ids) => (asked.push(ids), RECENT));
+  assert.deepEqual(asked, [["100"]]);
   assert.ok(limited.shown[1].some((o) => o.includes("Ada")));
   assert.ok(!limited.shown[1].some((o) => o.includes("RIP Club")), "an unreadable chat is not offered");
+  assert.match(limited.notices[0], /outside Read only from/, "nor can it be added by hand");
+  // Done never widens a filter that allows no chat.
+  const none = ui(["Read only from", "Done", "Notify only from", "Done", "Save"]);
+  const kept = await editAccount(none.ctx, tgStatus, { provider: "telegram", account: "default", permissions: ["read"], readFrom: [], notifyFrom: [] }, async () => RECENT);
+  assert.deepEqual([kept?.readFrom, kept?.notifyFrom], [[], []]);
+  assert.match(none.titles[1], /none chosen = no chats/);
   const gmailStatus = { provider: "gmail" as const, account: "default", server: "gmail", available: true, permissions: ["read" as const], capabilities: [] };
   const gm = ui(["Cancel"]);
   await editAccount(gm.ctx, gmailStatus, { provider: "gmail", account: "default", permissions: ["read"] }, async () => RECENT);
@@ -280,9 +288,14 @@ test("the chat picker toggles, searches, adds by ID or WhatsApp phone number, es
   assert.ok(flow.shown[0].some((o) => o.includes("Offers ⟨U+001B⟩[31mfake · channel · -300")), "a name is one escaped line");
   assert.ok(!flow.shown[2].some((o) => o.includes("Offers")), "search filters by name");
   assert.ok(flow.shown[2].some((o) => o.startsWith("[x] Ada")), "a chosen chat stays visible during a search");
-  const phone = ui(["Add a WhatsApp contact", "Add a WhatsApp contact", "Done"], ["+39 333 123-4567", "hello"]);
-  assert.deepEqual(await pickChats(phone.ctx, "x", "whatsapp", undefined, async () => []), ["393331234567@s.whatsapp.net"]);
-  assert.match(phone.notices[0], /Not a phone number/);
+  const phone = ui(["Add a WhatsApp contact", "Add a WhatsApp contact", "Add a WhatsApp contact", "Done"], ["+39 333 123-4567", "+1 23456", "12345"]);
+  assert.deepEqual(await pickChats(phone.ctx, "x", "whatsapp", undefined, async () => []), ["393331234567@s.whatsapp.net", "123456@s.whatsapp.net"]);
+  assert.match(phone.notices[0], /Not a phone number/, "five digits are too few");
+  // IDs sharing a long prefix keep distinct rows.
+  const long = "x".repeat(100);
+  const rows = ui(["Cancel"]);
+  await pickChats(rows.ctx, "x", "telegram", [`${long}1`, `${long}2`], async () => []);
+  assert.equal(rows.shown[0].filter((o) => o.startsWith("[x]")).length, 2);
   const tg = ui(["Cancel"]);
   await pickChats(tg.ctx, "x", "telegram", undefined, async () => []);
   assert.ok(!tg.shown[0].some((o) => o.startsWith("Add a WhatsApp")), "phone numbers are WhatsApp only");
@@ -290,6 +303,6 @@ test("the chat picker toggles, searches, adds by ID or WhatsApp phone number, es
   assert.equal(typeof (await pickChats(cancel.ctx, "x", "telegram", ["1"], async () => RECENT)), "symbol");
   // A chosen chat the bridge did not list stays visible by ID; a bridge that cannot list says so.
   const offline = ui(["[x] 42", "Done"]);
-  assert.equal(await pickChats(offline.ctx, "x", "telegram", ["42"], async () => Promise.reject(new Error("down"))), undefined);
+  assert.deepEqual(await pickChats(offline.ctx, "x", "telegram", ["42"], async () => Promise.reject(new Error("down"))), [], "an emptied filter allows no chat");
   assert.match(offline.titles[0], /could not be listed/);
 });

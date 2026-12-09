@@ -61,4 +61,4 @@ export type Notifier = {
 };
 
 /** A chat the user can pick in /messaging: its stable ID, its name and, when known, its kind. */
-export type ChatChoice = { id: string; name: string; kind?: "contact" | "group" | "channel" };
+export type ChatChoice = { id: string; name: string; kind?: "contact" | "group" | "channel" | "saved" };

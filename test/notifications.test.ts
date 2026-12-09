@@ -1276,8 +1276,21 @@ test("listRecentChats reads one list_chats page per provider wire format, with c
       { jid: "99@newsletter", name: "News" },
       { name: "no id" },
     ];
-    const tg = { chats: [{ chat_id: "100", kind: "user", name: "Bob" }, { chat_id: "-200", kind: "supergroup", name: "RIP Club" }, { chat_id: "-300", kind: "channel", name: "Offers" }] };
-    res.end(JSON.stringify(JSON.parse(body).page === 0 ? wa : tg));
+    const tg = {
+      chats: [
+        { chat_id: "user:100", kind: "user", name: "Bob" },
+        { chat_id: "channel:200", kind: "supergroup", name: "RIP Club" },
+        { chat_id: "channel:300", kind: "channel", name: "Offers" },
+        { chat_id: "channel:400", kind: "forum", name: "Forum" },
+        { chat_id: "user:1", kind: "saved_messages", name: "Saved Messages" },
+      ],
+    };
+    const parsed = JSON.parse(body) as { page?: number; chat_id?: string; chat_jid?: string };
+    if (req.url === "/api/read/get_chat") {
+      if (parsed.chat_id === "user:404") return void res.end(JSON.stringify({ chat: null }));
+      return void res.end(JSON.stringify(parsed.chat_jid ? { jid: parsed.chat_jid, name: "Team" } : { chat: { chat_id: parsed.chat_id, kind: "user", name: "Bob" } }));
+    }
+    res.end(JSON.stringify(parsed.page === 0 ? wa : tg));
   });
   try {
     const endpoint = { port: bridge.port, token: TOKEN };
@@ -1288,13 +1301,25 @@ test("listRecentChats reads one list_chats page per provider wire format, with c
       { id: "99@newsletter", name: "News", kind: "channel" },
     ]);
     assert.deepEqual(await listRecentChats(endpoint, "telegram", 100, signal), [
-      { id: "100", name: "Bob", kind: "contact" },
-      { id: "-200", name: "RIP Club", kind: "group" },
-      { id: "-300", name: "Offers", kind: "channel" },
+      { id: "user:100", name: "Bob", kind: "contact" },
+      { id: "channel:200", name: "RIP Club", kind: "group" },
+      { id: "channel:300", name: "Offers", kind: "channel" },
+      { id: "channel:400", name: "Forum", kind: "group" },
+      { id: "user:1", name: "Saved Messages", kind: "saved" },
     ]);
+    // Limited to given chats: one get_chat each, never list_chats; an unknown chat keeps its ID as its name.
+    assert.deepEqual(await listRecentChats(endpoint, "telegram", 100, signal, ["user:100", "user:404"]), [
+      { id: "user:100", name: "Bob", kind: "contact" },
+      { id: "user:404", name: "user:404" },
+    ]);
+    assert.deepEqual(await listRecentChats(endpoint, "whatsapp", 100, signal, ["1203@g.us"]), [{ id: "1203@g.us", name: "Team", kind: "group" }]);
+    // Names and IDs only: no message bodies are requested.
     assert.deepEqual(bodies.map((b) => [b.url, JSON.parse(b.body)]), [
-      ["/api/read/list_chats", { limit: 100, page: 0 }],
-      ["/api/read/list_chats", { limit: 100 }],
+      ["/api/read/list_chats", { limit: 100, page: 0, include_last_message: false }],
+      ["/api/read/list_chats", { limit: 100, include_last_message: false }],
+      ["/api/read/get_chat", { chat_id: "user:100", include_last_message: false }],
+      ["/api/read/get_chat", { chat_id: "user:404", include_last_message: false }],
+      ["/api/read/get_chat", { chat_jid: "1203@g.us", include_last_message: false }],
     ]);
   } finally {
     await bridge.close();

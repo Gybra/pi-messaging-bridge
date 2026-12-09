@@ -400,26 +400,51 @@ type Watcher = {
 
 function chatKind(provider: NotifyProvider, id: string, chat: Record<string, unknown>): ChatChoice["kind"] {
   if (provider === "whatsapp") return id.endsWith("@g.us") ? "group" : id.endsWith("@newsletter") ? "channel" : id.endsWith("@s.whatsapp.net") || id.endsWith("@lid") ? "contact" : undefined;
-  // tg-mcp ChatRecord.kind: user, bot, group, supergroup or channel.
+  // tg-mcp ChatRecord.kind (v0.2.0): user, bot, saved_messages, group, supergroup, forum or channel.
   const kind = str(chat.kind);
-  return kind === "user" || kind === "bot" ? "contact" : kind === "group" || kind === "supergroup" ? "group" : kind === "channel" ? "channel" : undefined;
+  if (kind === "user" || kind === "bot") return "contact";
+  if (kind === "group" || kind === "supergroup" || kind === "forum") return "group";
+  return kind === "channel" ? "channel" : kind === "saved_messages" ? "saved" : undefined;
+}
+
+function toChoice(provider: NotifyProvider, chat: Record<string, unknown>): ChatChoice | undefined {
+  const summary = parseChatSummary(provider, chat);
+  return summary?.conversationId ? { id: summary.conversationId, name: summary.chatName, kind: chatKind(provider, summary.conversationId, chat) } : undefined;
 }
 
 /**
- * The account's most recent chats, for the user's picker in /messaging (never shown to the model).
- * list_chats marks nothing read, on Telegram either.
+ * Chats for the user's picker in /messaging (never shown to the model): names and IDs only, without
+ * message bodies, and nothing is marked read. With `ids`, only those chats are described (get_chat each),
+ * so a picker limited to Read only from never reads outside it; otherwise the most recent chats.
  */
-export async function listRecentChats(endpoint: BridgeEndpoint, provider: NotifyProvider, limit: number, signal: AbortSignal, timeoutMs = DEFAULT_READ_TIMEOUT_MS): Promise<ChatChoice[]> {
-  const body = provider === "whatsapp" ? { limit, page: 0 } : { limit };
+export async function listRecentChats(
+  endpoint: BridgeEndpoint,
+  provider: NotifyProvider,
+  limit: number,
+  signal: AbortSignal,
+  ids?: readonly string[],
+  timeoutMs = DEFAULT_READ_TIMEOUT_MS,
+): Promise<ChatChoice[]> {
+  if (ids) {
+    const out: ChatChoice[] = [];
+    for (const id of ids.slice(0, limit)) {
+      const body = provider === "whatsapp" ? { chat_jid: id, include_last_message: false } : { chat_id: id, include_last_message: false };
+      try {
+        const raw = await readBridge(endpoint, "get_chat", body, signal, timeoutMs);
+        const chat = provider === "telegram" && isRecord(raw) ? raw.chat : raw;
+        const choice = isRecord(chat) ? toChoice(provider, chat) : undefined;
+        out.push(choice?.id === id ? choice : { id, name: id });
+      } catch {
+        if (signal.aborted) throw new StreamError("aborted");
+        out.push({ id, name: id });
+      }
+    }
+    return out;
+  }
+  const body = provider === "whatsapp" ? { limit, page: 0, include_last_message: false } : { limit, include_last_message: false };
   const raw = await readBridge(endpoint, "list_chats", body, signal, timeoutMs);
   const list = provider === "whatsapp" ? (Array.isArray(raw) ? raw : []) : isRecord(raw) && Array.isArray(raw.chats) ? raw.chats : [];
-  const out: ChatChoice[] = [];
-  for (const chat of list.filter(isRecord)) {
-    const summary = parseChatSummary(provider, chat);
-    if (!summary?.conversationId) continue;
-    out.push({ id: summary.conversationId, name: summary.chatName, kind: chatKind(provider, summary.conversationId, chat) });
-  }
-  return out;
+  return list.filter(isRecord).map((c) => toChoice(provider, c)).filter((c): c is ChatChoice => Boolean(c));
 }
 
 type QueueTask =
