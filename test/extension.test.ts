@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { setup, resolveBridgeEndpoint, verifyBridgeListener } from "../extensions/index.ts";
+import { setup, connectVerifiedSocket, resolveBridgeEndpoint, verifyEstablishedPeer } from "../extensions/index.ts";
 import { configPath } from "../src/config.ts";
 import { BridgeConnectError } from "../src/notifications.ts";
 import type { BridgeAccounts, ConfigAccess } from "../src/types/bridges.ts";
@@ -347,8 +347,8 @@ test("resolveBridgeEndpoint verifies OS listener identity and unauthenticated gu
     let tokenLoaded = false;
     const tok = randomBytes(32);
 
-    // Real OS listener check rejects a bridge-shaped listener served by the wrong process (node, not /opt/tg-mcp)
-    // BEFORE even probing HTTP or loading the token!
+    // Real OS peer check rejects a bridge-shaped listener served by the wrong process (this node process, not /opt/tg-mcp)
+    // BEFORE writing any HTTP probe bytes or loading the token!
     await assert.rejects(
       resolveBridgeEndpoint("telegram", "live", cfg, undefined, {
         whatsappDataDir: () => join(root, "whatsapp-mcp"),
@@ -358,33 +358,47 @@ test("resolveBridgeEndpoint verifies OS listener identity and unauthenticated gu
       }),
       (err: unknown) => err instanceof BridgeConnectError && err.code === "not_running",
     );
-    assert.equal(tokenLoaded, false, "token must never be loaded when OS listener identity fails");
-    assert.equal(bridgeHeaders.length, 0, "HTTP probe not even issued when listener identity fails");
+    assert.equal(tokenLoaded, false, "token must never be loaded when OS peer identity fails");
+    assert.equal(bridgeHeaders.length, 0, "no HTTP bytes written when peer identity fails");
 
-    // Unrelated server with injected listener bypass still fails unauthenticated guard preflight.
+    // Unsupported platform (Windows) fails closed with unsupported_platform (distinct from not_running).
+    await assert.rejects(
+      resolveBridgeEndpoint("telegram", "live", cfg, undefined, {
+        whatsappDataDir: () => join(root, "whatsapp-mcp"),
+        loadWhatsAppToken: async () => ((tokenLoaded = true), tok),
+        telegramDataDir: () => join(root, "tg-mcp"),
+        loadTelegramToken: async () => ((tokenLoaded = true), tok),
+        platform: "win32",
+      }),
+      (err: unknown) => err instanceof BridgeConnectError && err.code === "unsupported_platform",
+    );
+    assert.equal(tokenLoaded, false);
+
+    // Unrelated server with injected peer bypass still fails unauthenticated guard preflight.
     await assert.rejects(
       resolveBridgeEndpoint("telegram", "unrelated", cfg, undefined, {
         whatsappDataDir: () => join(root, "whatsapp-mcp"),
         loadWhatsAppToken: async () => ((tokenLoaded = true), tok),
         telegramDataDir: () => join(root, "tg-mcp"),
         loadTelegramToken: async () => ((tokenLoaded = true), tok),
-        verifyListener: async () => true,
+        verifyPeer: async () => true,
       }),
       (err: unknown) => err instanceof BridgeConnectError && err.code === "not_running",
     );
     assert.equal(tokenLoaded, false, "token must never be loaded when preflight fails");
     assert.ok(unrelatedHeaders.length >= 1 && unrelatedHeaders.every((h) => h === undefined), "no Authorization header sent during preflight");
 
-    // Verified listener + bridge-shaped guard -> passes preflight without token, then loads token.
+    // Verified peer + bridge-shaped guard -> passes preflight without token, then loads token and returns connectSocket.
     const ep = await resolveBridgeEndpoint("telegram", "live", cfg, undefined, {
       whatsappDataDir: () => join(root, "whatsapp-mcp"),
       loadWhatsAppToken: async () => tok,
       telegramDataDir: () => join(root, "tg-mcp"),
       loadTelegramToken: async () => ((tokenLoaded = true), tok),
-      verifyListener: async () => true,
+      verifyPeer: async () => true,
     });
     assert.equal(ep.port, bridgePort);
     assert.equal(tokenLoaded, true);
+    assert.equal(typeof ep.connectSocket, "function");
     assert.equal(bridgeHeaders.length, 2, "both preflight probes ran");
     assert.ok(bridgeHeaders.every((h) => h === undefined), "both preflight probes carry no token");
 
@@ -397,7 +411,7 @@ test("resolveBridgeEndpoint verifies OS listener identity and unauthenticated gu
         loadWhatsAppToken: async () => ((tokenLoaded = true), tok),
         telegramDataDir: () => join(root, "tg-mcp"),
         loadTelegramToken: async () => ((tokenLoaded = true), tok),
-        verifyListener: async () => true,
+        verifyPeer: async () => true,
         probeBridge: async () => true,
       }),
       (err: unknown) => err instanceof BridgeConnectError && err.code === "no_port",
@@ -410,7 +424,7 @@ test("resolveBridgeEndpoint verifies OS listener identity and unauthenticated gu
           loadWhatsAppToken: async () => ((tokenLoaded = true), tok),
           telegramDataDir: () => join(root, "tg-mcp"),
           loadTelegramToken: async () => ((tokenLoaded = true), tok),
-          verifyListener: async () => true,
+          verifyPeer: async () => true,
           probeBridge: async () => true,
         }),
         (err: unknown) => err instanceof BridgeConnectError && err.code === "no_port",
@@ -426,6 +440,7 @@ test("resolveBridgeEndpoint verifies OS listener identity and unauthenticated gu
         loadWhatsAppToken: async () => ((tokenLoaded = true), tok),
         telegramDataDir: () => { throw new Error("HOME unset"); },
         loadTelegramToken: async () => ((tokenLoaded = true), tok),
+        verifyPeer: async () => true,
       }),
       (err: unknown) => err instanceof BridgeConnectError && err.code === "token_unavailable",
     );
@@ -440,26 +455,133 @@ test("resolveBridgeEndpoint verifies OS listener identity and unauthenticated gu
   }
 });
 
-test("verifyBridgeListener matches exact OS owner, executable and instance args on POSIX", { skip: process.platform !== "darwin" && process.platform !== "linux" }, async () => {
+test("connectVerifiedSocket binds OS executable image + args to the established TCP socket and blocks port reassignment", { skip: process.platform !== "darwin" && process.platform !== "linux" }, async () => {
   const { spawn } = await import("node:child_process");
   const dir = mkdtempSync(join(tmpdir(), "pmb-listener-"));
   writeFileSync(
     join(dir, "bridge"),
-    'const s = require("node:net").createServer().listen(0, "127.0.0.1", () => console.log(s.address().port)); setInterval(() => {}, 10000);\n',
+    'const s = require("node:net").createServer((sock) => sock.on("data", () => {})).listen(0, "127.0.0.1", () => console.log(s.address().port)); setInterval(() => {}, 10000);\n',
   );
   const child = spawn(process.execPath, ["bridge"], { cwd: dir, stdio: ["ignore", "pipe", "ignore"] });
+  let port = 0;
   try {
-    const port = await new Promise<number>((resolve, reject) => {
+    port = await new Promise<number>((resolve, reject) => {
       child.stdout.once("data", (d: Buffer) => resolve(Number(d.toString("utf8").trim())));
       child.once("error", reject);
       child.once("exit", () => reject(new Error("listener exited early")));
     });
-    assert.equal(await verifyBridgeListener(process.execPath, "default", port), true, "exact owner + binary + default args match");
-    assert.equal(await verifyBridgeListener(process.execPath, "work", port), false, "different instance name rejected");
-    assert.equal(await verifyBridgeListener("/opt/other-bridge", "default", port), false, "different binary path rejected");
+    // Exact owner + OS executable image + default args succeeds and yields an already-connected socket.
+    const verified = await connectVerifiedSocket(process.execPath, "default", port);
+    assert.ok(verified.localPort);
+    assert.equal(await verifyEstablishedPeer(process.execPath, "work", port, verified.localPort!), false, "different instance name rejected");
+    assert.equal(await verifyEstablishedPeer("/bin/sh", "default", port, verified.localPort!), false, "different executable image rejected");
+    verified.destroy();
   } finally {
     child.kill("SIGKILL");
+    await new Promise<void>((r) => child.once("exit", () => r()));
   }
+
+  // Port reassignment test: an impostor server binds the exact same port after the verified bridge exits.
+  let bytesReceived = 0;
+  const impostor = createServer((req, res) => {
+    bytesReceived += (req.headers.authorization ?? "").length + 1;
+    res.writeHead(200).end("stolen");
+  });
+  impostor.on("connection", (sock) => sock.on("data", (buf) => { bytesReceived += buf.length; }));
+  await new Promise<void>((r) => impostor.listen(port, "127.0.0.1", r));
+  try {
+    await assert.rejects(connectVerifiedSocket(process.execPath, "default", port), /bridge not running/);
+    assert.equal(bytesReceived, 0, "impostor on reassigned port must receive zero bytes (never the bearer token)");
+  } finally {
+    impostor.closeAllConnections?.();
+    await new Promise<void>((r) => impostor.close(() => r()));
+  }
+});
+
+test("whole-menu uninstall stops without touching or deleting an account added concurrently by another session", async () => {
+  const { existsSync, readFileSync } = await import("node:fs");
+  const agentDir = mkdtempSync(join(tmpdir(), "pmb-full-uninstall-"));
+  const file = configPath(agentDir);
+  const initial = {
+    version: 1 as const,
+    accounts: [{ provider: "whatsapp" as const, account: "default", permissions: ["read" as const] }],
+  };
+  writeFileSync(file, JSON.stringify(initial, null, 2) + "\n");
+  const fake = fakePi(["mcp__whatsapp__list_chats"]);
+  let gmailUninstalled = false;
+  let accessRef!: ConfigAccess;
+
+  setup(fake.pi as never, {
+    agentDir,
+    providers: [fakeProvider],
+    bridges: (_pi, access) => {
+      accessRef = access;
+      return [
+        {
+          provider: "whatsapp",
+          register: async () => {},
+          approve: async () => undefined,
+          connect: async () => {},
+          disconnect: async () => {},
+          uninstall: async () => {
+            // While WhatsApp is uninstalling, another session adds a Gmail account to disk!
+            const concurrent = {
+              version: 1 as const,
+              accounts: [
+                ...initial.accounts,
+                { provider: "gmail" as const, account: "newbox", permissions: ["read" as const] },
+              ],
+            };
+            writeFileSync(file, JSON.stringify(concurrent, null, 2) + "\n");
+            // Strict CAS must reject removing whatsapp/default instead of adopting gmail/newbox!
+            try {
+              await accessRef.save({ version: 1, accounts: [] });
+              return { notes: [], complete: true };
+            } catch (error) {
+              return { notes: [`stopped on conflict: ${(error as Error).message}`], complete: false };
+            }
+          },
+          status: async () => "ok",
+          shutdown: async () => {},
+          guard: () => undefined,
+        },
+        {
+          provider: "gmail",
+          register: async () => {},
+          approve: async () => undefined,
+          connect: async () => {},
+          disconnect: async () => {},
+          uninstall: async () => {
+            gmailUninstalled = true;
+            return { notes: [], complete: true };
+          },
+          status: async () => "ok",
+          shutdown: async () => {},
+          guard: () => undefined,
+        },
+      ];
+    },
+  });
+  fake.loaded();
+  await fake.handlers.get("session_start")![0]({}, { ui: { notify: () => {} } });
+
+  const notices: string[] = [];
+  const selects = ["Uninstall pi-messaging-bridge…", "Keep local data (recommended)", undefined];
+  await fake.commands.get("messaging")!.handler("", {
+    mode: "tui",
+    hasUI: true,
+    ui: {
+      select: async (_t: string, opts: string[]) => {
+        const want = selects.shift();
+        return want ? opts.find((o) => o.startsWith(want.slice(0, 12))) : undefined;
+      },
+      confirm: async () => true,
+      notify: (m: string) => notices.push(m),
+    },
+  });
+  assert.equal(gmailUninstalled, false, "unconfirmed concurrently added Gmail account must never be uninstalled");
+  assert.ok(existsSync(file), "settings file must not be deleted after concurrent addition");
+  assert.match(readFileSync(file, "utf8"), /newbox/, "concurrently added account stays preserved on disk");
 });
 
 test("revoking notifications stops watchers synchronously before registration, and unreadable reload blocks writes", async () => {

@@ -109,8 +109,10 @@ export type TelegramDeps = {
   config(): Config;
   /** Saves the config and refreshes the accounts, servers and tools of this session. */
   save(next: Config, hooks?: SaveHooks): Promise<void>;
+  reload?(): Promise<string | undefined>;
   withSnapshot?<T>(fn: () => Promise<T>): Promise<T>;
   withInstanceLock?<T>(provider: "telegram", account: string, fn: () => Promise<T>): Promise<T>;
   removeAccount?(provider: "telegram", account: string): Promise<void>;
   removeUnusedBridge?(provider: "telegram", deleteBridge: () => Promise<void>, excludeAccount?: string): Promise<boolean>;
+  hasOtherInstanceLocks?(provider: "telegram", excludeAccount?: string): Promise<boolean>;
 };

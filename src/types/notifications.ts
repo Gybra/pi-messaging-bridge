@@ -1,9 +1,19 @@
+import type { Socket } from "node:net";
+
 export type NotifyProvider = "whatsapp" | "telegram";
 
-export type ConnectErrorCode = "not_configured" | "not_running" | "no_port" | "token_unavailable" | "status_unavailable";
+export type ConnectErrorCode = "not_configured" | "not_running" | "no_port" | "token_unavailable" | "status_unavailable" | "unsupported_platform";
 
 /** Loopback API coordinates for one running bridge instance. */
-export type BridgeEndpoint = { port: number; token: Uint8Array };
+export type BridgeEndpoint = {
+  port: number;
+  token: Uint8Array;
+  /**
+   * When provided, opens a TCP socket whose established peer has been verified at the OS level
+   * BEFORE any HTTP bytes (including the bearer token) are written to it.
+   */
+  connectSocket?(signal: AbortSignal): Promise<Socket>;
+};
 
 export type BridgeEvent =
   | { type: "state"; state: string; connected: boolean }

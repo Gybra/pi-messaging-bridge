@@ -332,6 +332,53 @@ test("stale Telegram disconnect aborts before stopping the bridge or deleting a 
   releaseHold();
   await holder;
 
+  // Queued reconnect that acquires the lock BEFORE timeout reloads config from disk so it does NOT skip saving
+  // due to stale pre-teardown memory where "work" was still present!
+  const queuedBridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-tg-queued-")));
+  queuedBridge.setStatus("work", { running: true, configured: true, logged_in: true });
+  const queuedCfgPath = join(mkdtempSync(join(tmpdir(), "pmb-tg-qcfg-")), "pi-messaging-bridge.json");
+  await saveConfig(queuedCfgPath, { version: 1, accounts: [account("work"), account("other")], bridges: { telegram: queuedBridge.path } });
+  let staleInMemory: Config = { version: 1, accounts: [account("work"), account("other")], bridges: { telegram: queuedBridge.path } };
+  let releaseTeardown!: () => void;
+  let teardownStarted!: () => void;
+  const tdReady = new Promise<void>((r) => (teardownStarted = r));
+  const teardown = withInstanceLock(queuedCfgPath, "telegram", "work", async () => {
+    teardownStarted();
+    await new Promise<void>((r) => (releaseTeardown = r));
+    // Session 1 removes "work" from disk while keeping bridge for "other".
+    await commitAccountRemoval(queuedCfgPath, "telegram", "work");
+  });
+  await tdReady;
+  const { loadConfigSnapshot } = await import("../src/config.ts");
+  const waitingConnector = createTelegramAccounts(
+    { registerMcpServer: () => {}, unregisterMcpServer: () => {} } as never,
+    {
+      agentDir: mkdtempSync(join(tmpdir(), "pmb-tg-qagent-")),
+      dataDir: () => join(mkdtempSync(join(tmpdir(), "pmb-tg-qdata-")), "tg-mcp"),
+      release: RELEASE,
+      platform: process.platform,
+      arch: process.arch,
+      createSigner: () => createSessionSigner(),
+      connect: async () => { throw new Error("unused"); },
+      config: () => staleInMemory,
+      reload: async () => {
+        staleInMemory = (await loadConfigSnapshot(queuedCfgPath)).config;
+        return undefined;
+      },
+      save: async (next) => {
+        await saveConfig(queuedCfgPath, next);
+        staleInMemory = next;
+      },
+      withInstanceLock: (p, acc, fn) => withInstanceLock(queuedCfgPath, p, acc, fn, { lockTimeoutMs: 2000 }),
+    },
+  );
+  const queuedConnectPromise = waitingConnector.connect(fakeCtx({}).ctx, "work");
+  setTimeout(() => releaseTeardown(), 40);
+  await teardown;
+  await queuedConnectPromise;
+  const finalOnDisk = (await loadConfigSnapshot(queuedCfgPath)).config;
+  assert.ok(finalOnDisk.accounts.some((a) => a.provider === "telegram" && a.account === "work"), "queued reconnect reloaded fresh state and saved work back to disk");
+
   // Post-commit refresh failure still finishes teardown cleanly and preserves executable if another account exists.
   const midRace = createTelegramAccounts(
     { registerMcpServer: () => {}, unregisterMcpServer: () => {} } as never,

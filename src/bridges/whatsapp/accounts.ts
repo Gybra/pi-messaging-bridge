@@ -172,6 +172,9 @@ export function createWhatsAppAccounts(pi: ExtensionAPI, deps: WhatsAppDeps): Br
       const lock = <T>(fn: () => Promise<T>) => (deps.withInstanceLock ? deps.withInstanceLock("whatsapp", account, fn) : fn());
       try {
         await lock(async () => {
+          // Reload after acquiring the per-instance lock so a queued reconnect never acts on stale pre-teardown state.
+          const unreadable = await deps.reload?.();
+          if (unreadable) throw new Error(unreadable);
           let path = await chooseBridge(ctx);
           if (!path) return;
           let status;
@@ -289,12 +292,12 @@ export function createWhatsAppAccounts(pi: ExtensionAPI, deps: WhatsAppDeps): Br
           const dir = dataDir(account);
           if (dir && existsSync(dir)) left.push(`The WhatsApp data of "${account}" is kept in ${dir}.`);
           await forget(account);
+          // Strict CAS against the confirmed uninstall snapshot so an account added concurrently is never adopted or deleted.
           try {
-            if (deps.removeAccount) await deps.removeAccount("whatsapp", account);
-            else await deps.save(withoutAccount(deps.config(), "whatsapp", account));
+            await deps.save(withoutAccount(deps.config(), "whatsapp", account));
           } catch (error) {
             if (deps.config().accounts.some((a) => a.provider === "whatsapp" && a.account === account)) {
-              failed = `The WhatsApp account "${account}" was stopped, but its settings could not be updated (${(error as Error).message}).`;
+              failed = `The WhatsApp account "${account}" was stopped, but another session changed the accounts (${(error as Error).message}): uninstalling stopped so nothing else was removed.`;
               return;
             }
             left.push(`Pi could not refresh its servers after removing "${account}" (${(error as Error).message}).`);
@@ -306,14 +309,15 @@ export function createWhatsAppAccounts(pi: ExtensionAPI, deps: WhatsAppDeps): Br
       }
       try {
         const removeBridge = async () => {
+          if (await deps.hasOtherInstanceLocks?.("whatsapp")) {
+            throw new Error("another WhatsApp account is being set up in another session");
+          }
           await deleteDownloadedBridge(path, installDir, replaced);
         };
-        if (deps.removeUnusedBridge) {
-          await deps.removeUnusedBridge("whatsapp", removeBridge);
-        } else if (deps.config().bridges?.whatsapp) {
+        if (deps.config().bridges?.whatsapp) {
           await deps.save(withBridge(deps.config(), "whatsapp", undefined), { beforeCommit: removeBridge });
         } else {
-          await removeBridge();
+          await (deps.withSnapshot ? deps.withSnapshot(removeBridge) : removeBridge());
         }
       } catch (error) {
         return { complete: false, notes: [...left, `The downloaded WhatsApp bridge could not be deleted (${(error as Error).message}): choose Uninstall again to retry.`] };

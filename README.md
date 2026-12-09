@@ -2,7 +2,7 @@
 
 *One safe messaging layer for Pi agents: WhatsApp, Telegram, Gmail and Asana.*
 
-> **Status: 0.4 in development.** WhatsApp, Telegram, Gmail and Asana work, with several accounts each, plus optional in-session push notifications for WhatsApp and Telegram.
+> **Status: 0.4 in development.** WhatsApp, Telegram, Gmail and Asana work, with several accounts each, plus optional in-session push notifications for WhatsApp and Telegram (macOS and Linux; no polling).
 
 Read and search your work conversations from [Pi](https://pi.dev) through one set of tools, and send messages or emails only after you approve each one inside Pi's terminal.
 
@@ -112,7 +112,7 @@ The tools are in Pi's codemode namespace `messaging`. The raw tools of each acco
 
 ## Commands
 
-- `/messaging` connects and disconnects accounts, shows their status and chooses, per account, what the model may do (read, send, drafts, mark as read, labels) and, optionally, the only conversations it may read; it also uninstalls the package. Only you can change this; no tool can.
+- `/messaging` connects and disconnects accounts, shows their status and chooses, per account, what the model may do (read, send, drafts, mark as read, labels), opt-in in-session push notifications for WhatsApp/Telegram (macOS and Linux only; notifications fail closed without polling on unsupported platforms), and, optionally, the only conversations it may read; it also uninstalls the package. Only you can change this; no tool can.
 
 ## Development
 

@@ -33,6 +33,7 @@ const CONNECT_MESSAGES: Record<ConnectErrorCode, string> = {
   no_port: "bridge port unavailable",
   token_unavailable: "bridge token unavailable",
   status_unavailable: "bridge status unavailable",
+  unsupported_platform: "not supported on this platform",
 };
 
 /** Safe, fixed-code failure from resolving a bridge's loopback endpoint. */
@@ -111,9 +112,10 @@ export function formatNotification(target: NotificationTarget, preview: { chatNa
   ].join("\n");
 }
 
-function readBridge(endpoint: BridgeEndpoint, tool: string, body: Record<string, unknown>, signal: AbortSignal, timeoutMs: number): Promise<unknown> {
-  if (endpoint.token.length !== 32) return Promise.reject(new StreamError("invalid_token"));
-  if (signal.aborted) return Promise.reject(new StreamError("aborted"));
+async function readBridge(endpoint: BridgeEndpoint, tool: string, body: Record<string, unknown>, signal: AbortSignal, timeoutMs: number): Promise<unknown> {
+  if (endpoint.token.length !== 32) throw new StreamError("invalid_token");
+  if (signal.aborted) throw new StreamError("aborted");
+  const verifiedSocket = endpoint.connectSocket ? await endpoint.connectSocket(signal) : undefined;
   const host = `127.0.0.1:${endpoint.port}`;
   const payload = Buffer.from(JSON.stringify(body));
   const agent = new Agent({ keepAlive: false });
@@ -122,6 +124,7 @@ function readBridge(endpoint: BridgeEndpoint, tool: string, body: Record<string,
     const done = (err?: Error, value?: unknown) => {
       if (settled) return;
       settled = true;
+      verifiedSocket?.destroy();
       agent.destroy();
       if (err) reject(err);
       else resolve(value);
@@ -138,7 +141,7 @@ function readBridge(endpoint: BridgeEndpoint, tool: string, body: Record<string,
           "Content-Type": "application/json",
           "Content-Length": payload.length,
         },
-        agent,
+        ...(verifiedSocket ? { agent: false, createConnection: () => verifiedSocket } : { agent }),
         signal,
         timeout: timeoutMs,
       },
@@ -171,15 +174,16 @@ function readBridge(endpoint: BridgeEndpoint, tool: string, body: Record<string,
   });
 }
 
-function streamEvents(
+async function streamEvents(
   endpoint: BridgeEndpoint,
   provider: NotifyProvider,
   signal: AbortSignal,
   idleTimeoutMs: number,
   onEvent: (event: BridgeEvent) => void,
 ): Promise<void> {
-  if (endpoint.token.length !== 32) return Promise.reject(new StreamError("invalid_token"));
-  if (signal.aborted) return Promise.reject(new StreamError("aborted"));
+  if (endpoint.token.length !== 32) throw new StreamError("invalid_token");
+  if (signal.aborted) throw new StreamError("aborted");
+  const verifiedSocket = endpoint.connectSocket ? await endpoint.connectSocket(signal) : undefined;
   const host = `127.0.0.1:${endpoint.port}`;
   const agent = new Agent({ keepAlive: false });
   return new Promise((resolve, reject) => {
@@ -189,6 +193,7 @@ function streamEvents(
       if (settled) return;
       settled = true;
       if (idleTimer) clearTimeout(idleTimer);
+      verifiedSocket?.destroy();
       agent.destroy();
       if (err) reject(err);
       else resolve();
@@ -212,7 +217,7 @@ function streamEvents(
           Authorization: `Bearer ${Buffer.from(endpoint.token).toString("hex")}`,
           Accept: "application/x-ndjson",
         },
-        agent,
+        ...(verifiedSocket ? { agent: false, createConnection: () => verifiedSocket } : { agent }),
         signal,
       },
       (res) => {
@@ -478,6 +483,10 @@ export function createNotifier(deps: NotifierDeps): Notifier {
           endpoint = await deps.connect(watcher.target.provider, watcher.target.account, signal);
         } catch (error) {
           if (signal.aborted) return;
+          if (error instanceof BridgeConnectError && error.code === "unsupported_platform") {
+            watcher.state = "Notifications: not supported on this platform";
+            return; // Platform cannot verify loopback peer identity: fail closed without retrying.
+          }
           const reason = error instanceof BridgeConnectError ? CONNECT_MESSAGES[error.code] : "bridge unavailable";
           watcher.state = `Notifications: waiting for bridge (${reason})`;
           if (!(await sleep(backoff, signal))) return;

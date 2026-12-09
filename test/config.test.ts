@@ -264,10 +264,36 @@ test("withInstanceLock blocks same-name races and commitBridgeRemovalIfUnused re
 
   releasePersonal();
   await personalHeld;
-  const done = await commitBridgeRemovalIfUnused(path, "telegram", async () => { deleted = true; }, { excludeAccount: "work" });
+
+  // A connector arriving AFTER commitBridgeRemovalIfUnused starts deleting must serialize behind the config lock
+  // and cannot slip in between hasOtherInstanceLocks and deleteBridge!
+  let connectorEntered = false;
+  let deleteStarted!: () => void;
+  let releaseDelete!: () => void;
+  const deleteInProgress = new Promise<void>((r) => (deleteStarted = r));
+  const removal = commitBridgeRemovalIfUnused(
+    path,
+    "telegram",
+    async () => {
+      deleteStarted();
+      await new Promise<void>((r) => (releaseDelete = r));
+      deleted = true;
+    },
+    { excludeAccount: "work" },
+  );
+  await deleteInProgress;
+  const lateConnector = withInstanceLock(path, "telegram", "late", async () => {
+    connectorEntered = true;
+  });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(connectorEntered, false, "new connector cannot enter while bridge deletion holds config lock");
+  releaseDelete();
+  const done = await removal;
   assert.equal(done.deleted, true, "bridge deleted once no telegram accounts or locks remain");
   assert.equal(deleted, true);
   assert.equal(done.config.bridges?.telegram, undefined);
+  await lateConnector;
+  assert.equal(connectorEntered, true, "late connector proceeds cleanly after bridge deletion commits");
 
   releaseWork();
   await workHeld;

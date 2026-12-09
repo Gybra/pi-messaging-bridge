@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { lstat, readdir, readFile, readlink, realpath } from "node:fs/promises";
 import { Agent, request } from "node:http";
+import { connect as netConnect, type Socket } from "node:net";
 import { join } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_ACCOUNT, instanceArgs, instanceDir } from "../src/bridges/instance.ts";
@@ -22,6 +23,7 @@ import {
   commitBridgeRemovalIfUnused,
   configPath,
   EMPTY_CONFIG,
+  hasOtherInstanceLocks,
   loadConfigSnapshot,
   removeConfigFile,
   runWithConfigSnapshot,
@@ -50,8 +52,10 @@ type BridgeRuntime = {
   loadWhatsAppToken(dir: string): Promise<Uint8Array>;
   telegramDataDir(): string;
   loadTelegramToken(dir: string): Promise<Uint8Array>;
-  verifyListener?(bridgePath: string, account: string, port: number, signal?: AbortSignal): Promise<boolean>;
-  probeBridge?(port: number, signal?: AbortSignal): Promise<boolean>;
+  platform?: NodeJS.Platform;
+  /** Verifies the peer of an already-established TCP 4-tuple (127.0.0.1:localPort -> 127.0.0.1:port). */
+  verifyPeer?(bridgePath: string, account: string, port: number, localPort: number, signal?: AbortSignal): Promise<boolean>;
+  probeBridge?(port: number, connectSocket: (signal: AbortSignal) => Promise<Socket>, signal?: AbortSignal): Promise<boolean>;
 };
 
 const DEFAULT_BRIDGE_RUNTIME: BridgeRuntime = {
@@ -106,8 +110,11 @@ function runProcess(cmd: string, args: string[], signal?: AbortSignal): Promise<
   });
 }
 
-async function verifyDarwinListener(bridgePath: string, account: string, port: number, uid: number, signal?: AbortSignal): Promise<boolean> {
-  const out = await runProcess("lsof", ["-nP", `-iTCP@127.0.0.1:${port}`, "-sTCP:LISTEN", "-F", "pun"], signal);
+async function verifyDarwinPeer(bridgePath: string, account: string, port: number, localPort: number, uid: number, signal?: AbortSignal): Promise<boolean> {
+  // Look up the peer endpoint matching our exact established TCP 4-tuple: 127.0.0.1:port->127.0.0.1:localPort.
+  const want = `n127.0.0.1:${port}->127.0.0.1:${localPort}`;
+  const myPid = String(process.pid);
+  const out = await runProcess("lsof", ["-nP", `-iTCP@127.0.0.1:${localPort}`, "-sTCP:ESTABLISHED", "-F", "pun"], signal);
   const matches: { pid: string; uid: number }[] = [];
   let curPid: string | undefined;
   let curUid: number | undefined;
@@ -117,38 +124,58 @@ async function verifyDarwinListener(bridgePath: string, account: string, port: n
       curUid = undefined;
     } else if (line.startsWith("u")) {
       curUid = Number(line.slice(1));
-    } else if (line === `n127.0.0.1:${port}` && curPid && Number.isInteger(curUid)) {
+    } else if (line === want && curPid && curPid !== myPid && Number.isInteger(curUid)) {
       matches.push({ pid: curPid, uid: curUid! });
     }
   }
   if (matches.length !== 1 || matches[0].uid !== uid) return false;
-  const cmdline = (await runProcess("ps", ["-ww", "-o", "args=", "-p", matches[0].pid], signal)).trim();
+  const pid = matches[0].pid;
+  // Require BOTH OS-derived executable image identity (first txt mapping) AND exact instance arguments.
+  const txtOut = await runProcess("lsof", ["-nP", "-a", "-p", pid, "-d", "txt", "-Fn"], signal);
+  const txtLines = txtOut.split("\n");
+  let imagePath: string | undefined;
+  for (let i = 0; i < txtLines.length - 1; i++) {
+    if (txtLines[i] === "ftxt" && txtLines[i + 1].startsWith("n")) {
+      imagePath = txtLines[i + 1].slice(1);
+      break;
+    }
+  }
+  if (!imagePath) return false;
+  const [realImage, realBridge] = await Promise.all([realpath(imagePath), realpath(bridgePath)]);
+  if (realImage !== realBridge) return false;
+  const cmdline = (await runProcess("ps", ["-ww", "-o", "args=", "-p", pid], signal)).trim();
   const suffix = [...instanceArgs(account), "bridge"].join(" ");
-  const real = await realpath(bridgePath).catch(() => bridgePath);
-  return cmdline === `${bridgePath} ${suffix}` || cmdline === `${real} ${suffix}`;
+  return cmdline === `${bridgePath} ${suffix}` || cmdline === `${realBridge} ${suffix}`;
 }
 
-async function verifyLinuxListener(bridgePath: string, account: string, port: number, uid: number): Promise<boolean> {
+async function verifyLinuxPeer(bridgePath: string, account: string, port: number, localPort: number, uid: number, signal?: AbortSignal): Promise<boolean> {
+  const deadline = Date.now() + PROBE_TIMEOUT_MS;
+  if (signal?.aborted) return false;
   const tcp = await readFile("/proc/net/tcp", "utf8");
-  const target = `0100007F:${port.toString(16).toUpperCase().padStart(4, "0")}`;
+  const localHex = `0100007F:${port.toString(16).toUpperCase().padStart(4, "0")}`;
+  const remHex = `0100007F:${localPort.toString(16).toUpperCase().padStart(4, "0")}`;
   const inodes: string[] = [];
   for (const line of tcp.split("\n").slice(1)) {
     const cols = line.trim().split(/\s+/);
     if (cols.length < 10) continue;
-    if (cols[1] === target && cols[3] === "0A") {
+    // State 01 = TCP_ESTABLISHED; server side has local=port, rem=localPort.
+    if (cols[1] === localHex && cols[2] === remHex && cols[3] === "01") {
       if (Number(cols[7]) !== uid) return false;
       inodes.push(cols[9]);
     }
   }
   if (inodes.length !== 1) return false;
   const needle = `socket:[${inodes[0]}]`;
-  const real = await realpath(bridgePath).catch(() => bridgePath);
+  const realBridge = await realpath(bridgePath);
   const expectedArgs = [...instanceArgs(account), "bridge"];
+  const myPid = String(process.pid);
   for (const entry of await readdir("/proc")) {
-    if (!/^\d+$/.test(entry)) continue;
+    if (signal?.aborted || Date.now() >= deadline) return false;
+    if (!/^\d+$/.test(entry) || entry === myPid) continue;
     const fds = await readdir(`/proc/${entry}/fd`).catch(() => [] as string[]);
     let owns = false;
     for (const fd of fds) {
+      if (signal?.aborted || Date.now() >= deadline) return false;
       const link = await readlink(`/proc/${entry}/fd/${fd}`).catch(() => "");
       if (link === needle) {
         owns = true;
@@ -156,46 +183,146 @@ async function verifyLinuxListener(bridgePath: string, account: string, port: nu
       }
     }
     if (!owns) continue;
+    // Require OS-derived /proc/<pid>/exe image identity (never fall back to spoofable argv[0]).
+    const exe = await readlink(`/proc/${entry}/exe`).catch(() => "");
+    if (!exe) return false;
+    const realExe = await realpath(exe).catch(() => exe);
+    if (realExe !== realBridge) return false;
     const rawCmd = await readFile(`/proc/${entry}/cmdline`).catch(() => Buffer.alloc(0));
     const argv = rawCmd.toString("utf8").split("\0");
     if (argv.at(-1) === "") argv.pop();
-    const exe = await readlink(`/proc/${entry}/exe`).catch(() => "");
-    const binMatch = exe === real || argv[0] === bridgePath || argv[0] === real;
-    const argsMatch = argv.length === expectedArgs.length + 1 && expectedArgs.every((a, i) => argv[i + 1] === a);
-    return binMatch && argsMatch;
+    return argv.length === expectedArgs.length + 1 && expectedArgs.every((a, i) => argv[i + 1] === a);
   }
   return false;
 }
 
 /**
- * Verifies at the OS level that 127.0.0.1:<port> is served by THIS user's configured bridge
- * executable and exact instance arguments before any bearer token is loaded or sent.
- * Fails closed on platforms where listener identity cannot be verified (e.g. Windows).
+ * Verifies at the OS level that the peer of an already-established loopback TCP connection
+ * (127.0.0.1:localPort -> 127.0.0.1:port) is THIS user's configured bridge executable image
+ * running with the exact instance arguments.
  */
-export async function verifyBridgeListener(bridgePath: string, account: string, port: number, signal?: AbortSignal): Promise<boolean> {
+export async function verifyEstablishedPeer(
+  bridgePath: string,
+  account: string,
+  port: number,
+  localPort: number,
+  signal?: AbortSignal,
+): Promise<boolean> {
   if (signal?.aborted || process.getuid === undefined) return false;
   const uid = process.getuid();
   try {
-    if (process.platform === "darwin") return await verifyDarwinListener(bridgePath, account, port, uid, signal);
-    if (process.platform === "linux") return await verifyLinuxListener(bridgePath, account, port, uid);
+    if (process.platform === "darwin") return await verifyDarwinPeer(bridgePath, account, port, localPort, uid, signal);
+    if (process.platform === "linux") return await verifyLinuxPeer(bridgePath, account, port, localPort, uid, signal);
     return false;
   } catch {
     return false;
   }
 }
 
-function probeRequest(port: number, headers: Record<string, string>, expectedStatus: number, signal?: AbortSignal): Promise<boolean> {
+function dialLoopback(port: number, signal?: AbortSignal): Promise<Socket> {
+  if (signal?.aborted) return Promise.reject(new Error("aborted"));
+  return new Promise((resolve, reject) => {
+    const socket = netConnect({ host: "127.0.0.1", port });
+    let settled = false;
+    const done = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      socket.removeListener("connect", onConnect);
+      socket.removeListener("error", onError);
+      if (err) {
+        socket.destroy();
+        reject(err);
+      } else {
+        resolve(socket);
+      }
+    };
+    const onAbort = () => done(new Error("aborted"));
+    const onConnect = () => done();
+    const onError = (err: Error) => done(err);
+    const timer = setTimeout(() => done(new Error("timeout")), PROBE_TIMEOUT_MS);
+    timer.unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    socket.once("connect", onConnect);
+    socket.once("error", onError);
+  });
+}
+
+/**
+ * Opens a TCP socket to 127.0.0.1:<port> and verifies its established peer identity BEFORE any
+ * HTTP bytes (including the bearer token) are written to the socket. Destroys the socket with
+ * zero bytes written if verification fails.
+ */
+export async function connectVerifiedSocket(
+  bridgePath: string,
+  account: string,
+  port: number,
+  signal?: AbortSignal,
+  verifyPeer: (bridgePath: string, account: string, port: number, localPort: number, signal?: AbortSignal) => Promise<boolean> = verifyEstablishedPeer,
+): Promise<Socket> {
+  const socket = await dialLoopback(port, signal);
+  const localPort = socket.localPort;
+  if (!localPort) {
+    socket.destroy();
+    throw new BridgeConnectError("not_running");
+  }
+  // Wait briefly if the bridge's accept loop has not yet installed the established peer fd.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (signal?.aborted || socket.destroyed) {
+      socket.destroy();
+      throw new BridgeConnectError("not_running");
+    }
+    if (await verifyPeer(bridgePath, account, port, localPort, signal)) {
+      if (signal?.aborted || socket.destroyed) {
+        socket.destroy();
+        throw new BridgeConnectError("not_running");
+      }
+      return socket;
+    }
+    if (attempt < 2) await new Promise((r) => setTimeout(r, 20));
+  }
+  socket.destroy();
+  throw new BridgeConnectError("not_running");
+}
+
+async function probeRequest(
+  port: number,
+  connectSocket: (signal: AbortSignal) => Promise<Socket>,
+  headers: Record<string, string>,
+  expectedStatus: number,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const controller = new AbortController();
+  const probeSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+  let verifiedSocket: Socket;
+  try {
+    verifiedSocket = await connectSocket(probeSignal);
+  } catch {
+    return false;
+  }
   const agent = new Agent({ keepAlive: false });
   return new Promise((resolve) => {
     let settled = false;
     const done = (ok: boolean) => {
       if (settled) return;
       settled = true;
+      verifiedSocket.destroy();
       agent.destroy();
       resolve(ok);
     };
     const req = request(
-      { host: "127.0.0.1", port, method: "GET", path: "/api/status", headers: { Host: `127.0.0.1:${port}`, ...headers }, agent, signal, timeout: PROBE_TIMEOUT_MS },
+      {
+        host: "127.0.0.1",
+        port,
+        method: "GET",
+        path: "/api/status",
+        headers: { Host: `127.0.0.1:${port}`, ...headers },
+        agent: false,
+        createConnection: () => verifiedSocket,
+        signal: probeSignal,
+        timeout: PROBE_TIMEOUT_MS,
+      },
       (res) => {
         const chunks: Buffer[] = [];
         let size = 0;
@@ -239,18 +366,22 @@ function probeRequest(port: number, headers: Record<string, string>, expectedSta
 
 /**
  * Unauthenticated preflight checking whatsapp-mcp / tg-mcp's API guard (401 without token,
- * 403 with browser Origin, strict no-store/nosniff JSON error) before any bearer token is sent.
+ * 403 with browser Origin, strict no-store/nosniff JSON error) over peer-verified sockets.
  */
-export async function probeBridgeLoopback(port: number, signal?: AbortSignal): Promise<boolean> {
+export async function probeBridgeLoopback(
+  port: number,
+  connectSocket: (signal: AbortSignal) => Promise<Socket>,
+  signal?: AbortSignal,
+): Promise<boolean> {
   if (signal?.aborted) return false;
-  if (!(await probeRequest(port, {}, 401, signal))) return false;
+  if (!(await probeRequest(port, connectSocket, {}, 401, signal))) return false;
   if (signal?.aborted) return false;
-  return probeRequest(port, { Origin: "http://invalid.localhost" }, 403, signal);
+  return probeRequest(port, connectSocket, { Origin: "http://invalid.localhost" }, 403, signal);
 }
 
 /**
- * Resolves a running bridge's loopback port and token for push notifications without running
- * `status --json` (which sends the bearer token before checking the listener).
+ * Resolves a running bridge's loopback port, token, and transport-bound socket verifier for push
+ * notifications. Fails closed with unsupported_platform on OSes that cannot verify loopback peers.
  */
 export async function resolveBridgeEndpoint(
   provider: NotifyProvider,
@@ -259,6 +390,10 @@ export async function resolveBridgeEndpoint(
   signal?: AbortSignal,
   runtime: BridgeRuntime = DEFAULT_BRIDGE_RUNTIME,
 ): Promise<BridgeEndpoint> {
+  const platform = runtime.platform ?? process.platform;
+  if (!runtime.verifyPeer && platform !== "darwin" && platform !== "linux") {
+    throw new BridgeConnectError("unsupported_platform");
+  }
   const path = cfg.bridges?.[provider];
   if (!path) throw new BridgeConnectError("not_configured");
   let dir: string;
@@ -269,13 +404,12 @@ export async function resolveBridgeEndpoint(
   }
   const port = provider === "whatsapp" ? await readWhatsAppPort(dir, account) : await readTelegramPort(dir, account);
   if (!port) throw new BridgeConnectError("no_port");
-  const verify = runtime.verifyListener ?? verifyBridgeListener;
-  if (!(await verify(path, account, port, signal))) throw new BridgeConnectError("not_running");
+  const connectSocket = (s: AbortSignal) => connectVerifiedSocket(path, account, port, s, runtime.verifyPeer ?? verifyEstablishedPeer);
   const probe = runtime.probeBridge ?? probeBridgeLoopback;
-  if (!(await probe(port, signal))) throw new BridgeConnectError("not_running");
+  if (!(await probe(port, connectSocket, signal))) throw new BridgeConnectError("not_running");
   try {
     const token = provider === "whatsapp" ? await runtime.loadWhatsAppToken(dir) : await runtime.loadTelegramToken(dir);
-    return { port, token };
+    return { port, token, connectSocket };
   } catch {
     throw new BridgeConnectError("token_unavailable");
   }
@@ -428,6 +562,11 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
       syncNotifications();
       await refresh();
     },
+    async reload() {
+      const problem = await readConfig();
+      await refresh();
+      return problem;
+    },
     async withSnapshot(fn) {
       return runWithConfigSnapshot(file, requireWritable(), fn);
     },
@@ -452,6 +591,9 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
       syncNotifications();
       await refresh();
       return res.deleted;
+    },
+    hasOtherInstanceLocks(provider, excludeAccount) {
+      return hasOtherInstanceLocks(file, provider, excludeAccount);
     },
   };
   const bridges = deps.bridges(pi, access);

@@ -105,7 +105,29 @@ async function withConfigLock<T>(path: string, fn: () => Promise<T>, lockTimeout
 
 const instanceLockPath = (configFile: string, provider: ProviderId, account: string) => `${configFile}.${provider}-${account}.lock`;
 
-/** Reserves one (provider, account) instance across processes during connect, disconnect or uninstall. */
+async function tryCreateLockFile(lockPath: string, nonce: string): Promise<boolean> {
+  try {
+    const handle = await open(lockPath, "wx", 0o600);
+    try {
+      await handle.writeFile(nonce, "utf8");
+    } catch (writeErr) {
+      await handle.close().catch(() => undefined);
+      await rm(lockPath, { force: true }).catch(() => undefined);
+      throw writeErr;
+    }
+    await handle.close();
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw error;
+  }
+}
+
+/**
+ * Reserves one (provider, account) instance across processes during connect, disconnect or uninstall.
+ * Lock acquisition runs inside withConfigLock so admission of new connectors is strictly serialized
+ * with commitBridgeRemovalIfUnused's lock check and bridge deletion.
+ */
 export async function withInstanceLock<T>(
   configFile: string,
   provider: ProviderId,
@@ -113,13 +135,38 @@ export async function withInstanceLock<T>(
   fn: () => Promise<T>,
   options?: { lockTimeoutMs?: number },
 ): Promise<T> {
-  return withLockFile(instanceLockPath(configFile, provider, account), `${provider} account "${account}"`, fn, options?.lockTimeoutMs);
+  const lockPath = instanceLockPath(configFile, provider, account);
+  const nonce = `${process.pid}:${randomBytes(8).toString("hex")}\n`;
+  const timeoutMs = options?.lockTimeoutMs ?? LOCK_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const remaining = Math.max(1, deadline - Date.now());
+    const acquired = await withConfigLock(configFile, () => tryCreateLockFile(lockPath, nonce), remaining);
+    if (acquired) break;
+    if (Date.now() >= deadline) {
+      throw new Error(`${provider} account "${account}" is locked by another session (lock file: ${lockPath}); wait and try again, or remove the lock file if no other Pi session is running`);
+    }
+    await new Promise((r) => setTimeout(r, 10 + Math.floor(Math.random() * 15)));
+  }
+  try {
+    return await fn();
+  } finally {
+    const current = await readRawIfExists(lockPath).catch(() => null);
+    if (current === nonce) await rm(lockPath, { force: true }).catch(() => undefined);
+  }
 }
 
-async function hasOtherInstanceLocks(configFile: string, provider: ProviderId, excludeAccount?: string): Promise<boolean> {
+/** Checks whether any other instance lock for provider exists in the config directory; fails closed on read errors. */
+export async function hasOtherInstanceLocks(configFile: string, provider: ProviderId, excludeAccount?: string): Promise<boolean> {
   const prefix = `${basename(configFile)}.${provider}-`;
   const exclude = excludeAccount ? basename(instanceLockPath(configFile, provider, excludeAccount)) : undefined;
-  const entries = await readdir(dirname(configFile)).catch(() => [] as string[]);
+  let entries: string[];
+  try {
+    entries = await readdir(dirname(configFile));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
   return entries.some((name) => name.startsWith(prefix) && name.endsWith(".lock") && name !== exclude);
 }
 

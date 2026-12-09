@@ -100,8 +100,10 @@ export type WhatsAppDeps = {
   config(): Config;
   /** Saves the config and refreshes the accounts, servers and tools of this session. */
   save(next: Config, hooks?: SaveHooks): Promise<void>;
+  reload?(): Promise<string | undefined>;
   withSnapshot?<T>(fn: () => Promise<T>): Promise<T>;
   withInstanceLock?<T>(provider: "whatsapp", account: string, fn: () => Promise<T>): Promise<T>;
   removeAccount?(provider: "whatsapp", account: string): Promise<void>;
   removeUnusedBridge?(provider: "whatsapp", deleteBridge: () => Promise<void>, excludeAccount?: string): Promise<boolean>;
+  hasOtherInstanceLocks?(provider: "whatsapp", excludeAccount?: string): Promise<boolean>;
 };

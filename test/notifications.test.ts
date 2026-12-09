@@ -556,7 +556,7 @@ test("raw connect errors and unknown wire states are never shown in menu status,
   }
 });
 
-test("BridgeConnectError exposes only fixed safe status labels", async () => {
+test("BridgeConnectError exposes fixed safe status labels and stops without retry on unsupported_platform", async () => {
   const notifier = createNotifier({
     connect: async () => {
       throw new BridgeConnectError("not_running");
@@ -569,6 +569,24 @@ test("BridgeConnectError exposes only fixed safe status labels", async () => {
     await waitFor(() => /bridge not running/.test(notifier.status("telegram", "default") ?? ""));
   } finally {
     notifier.stop();
+  }
+
+  let calls = 0;
+  const unsupported = createNotifier({
+    connect: async () => {
+      calls++;
+      throw new BridgeConnectError("unsupported_platform");
+    },
+    emit: () => {},
+    reconnectMs: 20,
+  });
+  try {
+    unsupported.sync([{ provider: "whatsapp", account: "default" }]);
+    await waitFor(() => /not supported on this platform/.test(unsupported.status("whatsapp", "default") ?? ""));
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(calls, 1, "unsupported_platform stops cleanly without retrying");
+  } finally {
+    unsupported.stop();
   }
 });
 
