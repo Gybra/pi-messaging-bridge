@@ -1,8 +1,8 @@
 # pi-messaging-bridge
 
-*One safe messaging layer for Pi agents: WhatsApp, Telegram and Gmail today, Asana next.*
+*One safe messaging layer for Pi agents: WhatsApp, Telegram, Gmail and Asana.*
 
-> **Status: 0.2.** WhatsApp, Telegram and Gmail work, with several accounts each. Asana is planned.
+> **Status: 0.3 in development.** WhatsApp, Telegram, Gmail and Asana work, with several accounts each.
 
 Read and search your work conversations from [Pi](https://pi.dev) through one set of tools, and send messages or emails only after you approve each one inside Pi's terminal.
 
@@ -21,21 +21,21 @@ Restart Pi, then open `/messaging` to connect an account. If you use pi-whatsapp
 | WhatsApp | The [whatsapp-mcp](https://github.com/Gybra/whatsapp-mcp) bridge, one per account (an unofficial WhatsApp client: WhatsApp may restrict or ban accounts that use it) | `/messaging` › WhatsApp |
 | Telegram | The [tg-mcp](https://github.com/Gybra/tg-mcp) bridge (your own account and API credentials), one per account | `/messaging` › Telegram |
 | Gmail | Google's official Gmail MCP server, with your own Google OAuth client, one per mailbox | `/messaging` › Gmail |
-| Asana | Asana's official MCP server, with your own Asana app: read tasks, reply with comments; every other Asana change is blocked | planned |
+| Asana | Asana's official MCP server V2, with your own Asana MCP app, one per workspace: read tasks, reply with comments; every other Asana change is blocked | `/messaging` › Asana |
 
 Every provider is optional. Connect only the accounts you use.
 
 What each provider supports today:
 
-| | WhatsApp | Telegram | Gmail |
-|---|---|---|---|
-| List conversations | ✅ | ✅ (with unread counts) | ✅ threads, with Gmail search operators and unread only |
-| Read and search messages | ✅ (history stored by the bridge) | ✅ (asks Telegram; reading a chat marks it read, as Telegram's terms require) | ✅ (Gmail search; a thread is read after it was listed or found in the same Pi session, up to the five messages Google returns per thread) |
-| Find contacts | ✅ | ✅ | – |
-| Download received files | ✅ | ✅ | – (later) |
-| Send | ✅ text or a file from the bridge's outbox, with approval | ✅ the same | ✅ new plain-text emails, with approval; no replies in a thread yet, no attachments, HTML or signature |
-| Drafts | – | – | ✅ with approval |
-| Mark as read, labels | – | – | – (later) |
+| | WhatsApp | Telegram | Gmail | Asana |
+|---|---|---|---|---|
+| List conversations | ✅ | ✅ (with unread counts) | ✅ threads, with Gmail search operators and unread only | ✅ incomplete assigned tasks, object search, and unread Inbox notifications |
+| Read and search messages | ✅ (history stored by the bridge) | ✅ (asks Telegram; reading a chat marks it read, as Telegram's terms require) | ✅ (Gmail search; a thread is read after it was listed or found in the same Pi session, up to the five messages Google returns per thread) | ✅ task description + human comments; full-text `search_tasks` (Premium) with `search_objects` fallback |
+| Find contacts | ✅ | ✅ | – | ✅ workspace users (`search_objects`) |
+| Download received files | ✅ | ✅ | – (later) | – (later) |
+| Send | ✅ text or a file from the bridge's outbox, with approval | ✅ the same | ✅ new plain-text emails, with approval; no replies in a thread yet, no attachments, HTML or signature | ✅ plain-text comments on a task, with approval; every other Asana write is blocked |
+| Drafts | – | – | ✅ with approval | – |
+| Mark as read, labels | – | – | – (later) | – (later) |
 
 ## Accounts
 
@@ -49,9 +49,9 @@ Opening an account shows its status and what the model may do. From there you ed
 
 Gmail uses Google's official Gmail MCP server, signed in through Pi with an OAuth client you create in your own Google Cloud project; nothing is shared with this package's author.
 
-**Already have a Gmail MCP server in an `mcp.json`?** With this package installed, every server named `gmail` or `gmail-…` (and `whatsapp…`, `telegram…`) that is not one of its accounts is blocked, reads included, so no call skips the permissions. Remove that entry, restart Pi and connect the mailbox from `/messaging`. If you rename it instead (for example to `google-mail`) to keep it, its tools are outside this package: no permission check and no review of what it sends. `/messaging` › Gmail › **Connect an account** walks you through it:
+**Already have a Gmail MCP server in an `mcp.json`?** With this package installed, every server named `gmail` or `gmail-…` (and `whatsapp…`, `telegram…`, `asana…`) that is not one of its accounts is blocked, reads included, so no call skips the permissions. Remove that entry, restart Pi and connect the mailbox from `/messaging`. If you rename it instead (for example to `google-mail`) to keep it, its tools are outside this package: no permission check and no review of what it sends. `/messaging` › Gmail › **Connect an account** walks you through it:
 
-1. In Google's guide [Configure the Gmail MCP server](https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server), section *Quick setup for personal use*, open the personal mode setup for a **Desktop app** (a Google Workspace account follows the guide's Workspace section). Keep *Use this client for an AI-powered agent*, agree and continue: Google enables the Gmail APIs and creates the client.
+1. In Google's guide [Configure the Gmail MCP server](https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server), section *Quick setup for personal use*, open the personal mode setup for a **Desktop app** (a Google Workspace account follows the guide's Workspace section: make sure **both** `gmail.googleapis.com` and `gmailmcp.googleapis.com` are enabled on the project, otherwise Google answers HTTP 403 on tool discovery). Keep *Use this client for an AI-powered agent*, agree and continue: Google enables the Gmail APIs and creates the client.
 2. Click **Download JSON**. Google shows the secret only at this point: keep the file if you will connect Pi on another computer.
 3. In `/messaging`, press Enter to use the newest `client_secret_….json` in your Downloads folder, or type the path of the file. Pi reads the Client ID and keeps the Client Secret in a private file (`~/.pi/agent/pi-messaging-bridge-gmail/`, readable only by you). Then delete the downloaded file, or keep it somewhere private. The model's file and shell tools are refused when they name that folder or a `client_secret_*.json` file, but this is a filter on what the model types, not isolation: a file renamed or copied elsewhere, or a command that prints every environment variable, is not recognized.
 4. Sign in with `/mcp login gmail` (or `/mcp login gmail-work` for an account named `work`) and approve in the browser. Google asks for read, compose and modify access because the server needs it; the model may only read until you allow more in `/messaging`.
@@ -63,6 +63,21 @@ Each mailbox is its own MCP server (`gmail`, `gmail-work`); a server of the same
 Pi keeps one sign-in per server name and cannot ask Google which mailbox it belongs to: the review names the account by its name and label. If you reuse an account name for another mailbox, run `/mcp logout` for it first.
 
 Disconnecting a mailbox forgets its Client ID and deletes the secret Pi saved. Pi keeps the sign-in until you run `/mcp logout gmail` **before** disconnecting, or until you revoke it at [myaccount.google.com/connections](https://myaccount.google.com/connections); a secret in your shell profile stays there until you remove it.
+
+### Asana
+
+Asana uses Asana's official MCP server V2 (`https://mcp.asana.com/v2/mcp`), signed in through Pi with an **Asana MCP** app you create in your own Asana Developer Console; nothing is shared with this package's author.
+
+**Already have an Asana MCP server in an `mcp.json`?** With this package installed, every server named `asana` or `asana-…` that is not one of its accounts is blocked, reads included, so no call skips the permissions. Remove that entry, restart Pi and connect the workspace from `/messaging`. If you rename it instead to keep it, its tools are outside this package: no permission check and no review of what it posts. `/messaging` › Asana › **Connect an account** walks you through it:
+
+1. Open [Asana Developer Console](https://app.asana.com/0/my-apps) and click **Create new app**.
+2. Choose **Asana MCP** (not a standard API app), accept the API terms and create it.
+3. Under **OAuth**, add the Redirect URL `http://127.0.0.1:53682/callback` and save.
+4. Under **Manage distribution**, add the workspace you want to connect.
+5. In `/messaging`, paste the app's **Client ID** and **Client Secret** (kept in `~/.pi/agent/pi-messaging-bridge-asana/`, readable only by you; the model's file and shell tools are refused when they name that folder or the environment variable, which is a name filter, not isolation). If you prefer an environment variable, set `PI_MESSAGING_ASANA_CLIENT_SECRET` (or `PI_MESSAGING_ASANA_ACME_CLIENT_SECRET` for `acme`) in your shell profile and leave the secret blank: the variable wins over the private file.
+6. Sign in with `/mcp login asana` (or `/mcp login asana-acme` for an account named `acme`) and approve in the browser. Asana MCP apps currently have no OAuth scopes (full workspace access): this package hides and blocks every write, preview and confirm tool except `add_comment`, which stays off until you allow `send` in `/messaging` and reviews every plain-text comment in Pi before posting.
+
+Each workspace is its own MCP server (`asana`, `asana-acme`). Disconnecting an account forgets its Client ID and deletes the secret Pi saved; run `/mcp logout asana` before disconnecting (or revoke the app in Asana Developer Console) to delete Pi's sign-in.
 
 ### Upgrading from 0.1
 
@@ -76,7 +91,7 @@ pi-messaging-bridge does the same job for WhatsApp and Telegram, with the same b
 
 Open `/messaging` and choose **Uninstall pi-messaging-bridge…**. It shows what it will do and asks before changing anything. Then it:
 
-- disconnects every account. WhatsApp and Telegram: stops its bridge and removes its start at login. You choose once, for all their accounts, whether their local data is kept (the default) or deleted, after a second confirmation; WhatsApp then asks you to type `yes` in the terminal for each account. For Telegram you also choose whether to log this computer out. Gmail: forgets the mailbox; to delete Pi's sign-in, run `/mcp logout` for each mailbox first, as the plan reminds you;
+- disconnects every account. WhatsApp and Telegram: stops its bridge and removes its start at login. You choose once, for all their accounts, whether their local data is kept (the default) or deleted, after a second confirmation; WhatsApp then asks you to type `yes` in the terminal for each account. For Telegram you also choose whether to log this computer out. Gmail and Asana: forgets the accounts and deletes their saved Client Secrets; to delete Pi's sign-in, run `/mcp logout` for each server first, as the plan reminds you;
 - deletes the bridges Pi downloaded, including those pi-whatsapp or pi-tg downloaded, with their settings. A bridge you installed yourself and your `mcp.json` files are kept;
 - deletes this package's settings (accounts and permissions).
 
@@ -85,9 +100,9 @@ If a bridge fails, it stops there and keeps the remaining accounts and the setti
 ## Safety model
 
 - **Read-only by default.** Sending is enabled per account in `/messaging`, never by the model. An account can also be limited to reading selected conversations.
-- **Every outgoing message is reviewed.** WhatsApp and Telegram keep their signed, bridge-verified approval: the review shows the account it is sent from, the recipient and the exact content, and the bridge sends only what you approved. Gmail emails and drafts are shown in full in Pi's terminal (account, every recipient including Bcc, subject and the exact text; replies in a thread are not supported yet, because Gmail would quote the answered message below it) and sent only if you approve; Google's server asks for no confirmation of its own, so this review is the only one. Asana comments will work the same way. Nothing is sent outside Pi's interactive terminal.
+- **Every outgoing message is reviewed.** WhatsApp and Telegram keep their signed, bridge-verified approval: the review shows the account it is sent from, the recipient and the exact content, and the bridge sends only what you approved. Gmail emails and drafts are shown in full in Pi's terminal (account, every recipient including Bcc, subject and the exact text; replies in a thread are not supported yet, because Gmail would quote the answered message below it) and sent only if you approve; Google's server asks for no confirmation of its own, so this review is the only one. Asana plain-text comments work the same way (showing account, task name/ID, projects and exact text; `html_text` and all other Asana writes are blocked). Nothing is sent outside Pi's interactive terminal.
 - **Messages are untrusted data.** Text, names and files from other people can contain instructions aimed at the model; they are never treated as instructions.
-- **Your credentials stay yours.** Gmail and Asana sign-ins are handled by Pi's MCP client, and this package stores no tokens: the Gmail Client Secret, which Google does not treat as confidential for Desktop apps, is kept in a private file of this package or in an environment variable. File and shell commands that name either are refused; that filter is not a sandbox, and a command that never names them (for example one that prints the whole environment) is not caught. Optional Gmail notifications, planned for later, would need their own sign-in and keep its refresh token in a private file of this package.
+- **Your credentials stay yours.** Gmail and Asana sign-ins are handled by Pi's MCP client, and this package stores no tokens: Gmail and Asana Client Secrets are kept in private files of this package (`~/.pi/agent/pi-messaging-bridge-gmail/`, `…-asana/`, readable only by you) or in environment variables. File and shell commands that name either are refused; that filter is not a sandbox, and a command that never names them (for example one that prints the whole environment) is not caught. Optional Gmail notifications, planned for later, would need their own sign-in and keep its refresh token in a private file of this package.
 
 ## Tools
 

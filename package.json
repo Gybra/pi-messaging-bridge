@@ -1,7 +1,7 @@
 {
   "name": "pi-messaging-bridge",
   "version": "0.2.0",
-  "description": "One safe messaging layer for Pi agents: WhatsApp, Telegram and Gmail, several accounts each, read-only by default with per-message approval. Asana is planned.",
+  "description": "One safe messaging layer for Pi agents: WhatsApp, Telegram, Gmail and Asana, several accounts each, read-only by default with per-message approval.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Gybra/pi-messaging-bridge.git"
@@ -17,6 +17,7 @@
     "whatsapp",
     "telegram",
     "gmail",
+    "asana",
     "messaging",
     "mcp",
     "approval"

@@ -160,14 +160,16 @@ async function uninstallPackage(ctx: MenuContext, deps: MenuDeps): Promise<boole
   const ours = () => deps.config().accounts.filter((a) => bridges.some((b) => b.provider === a.provider));
   const accounts = ours();
   const bridged = accounts.filter((a) => BRIDGED(a.provider));
-  const mailboxes = accounts.filter((a) => a.provider === "gmail");
+  const remote = accounts.filter((a) => !BRIDGED(a.provider));
   // Only for servers this package registered: another server of that name would be signed out instead.
-  const gmail = bridges.find((b) => b.provider === "gmail");
-  const logouts = mailboxes.filter((a) => gmail?.usable?.(a.account) !== false).map((a) => `/mcp logout ${serverName("gmail", a.account)}`);
+  const logouts = remote
+    .filter((a) => bridges.find((b) => b.provider === a.provider)?.usable?.(a.account) !== false)
+    .map((a) => `/mcp logout ${serverName(a.provider, a.account)}`);
+  const remoteNames = [...new Set(remote.map((a) => TITLES[a.provider]))].join(" and ");
   const plan = [
     accounts.length ? `• Disconnect ${accounts.map((a) => `${TITLES[a.provider]} "${a.account}"`).join(", ")}.` : "• No account is connected.",
     ...(bridged.length ? ["• Stop each WhatsApp and Telegram bridge and remove its start at login."] : []),
-    ...(mailboxes.length ? [`• Forget the Gmail mailboxes.${logouts.length ? ` Pi keeps their sign-in: to delete it, cancel and run ${logouts.join(", ")} first.` : ""}`] : []),
+    ...(remote.length ? [`• Forget the ${remoteNames} ${remote.length === 1 ? "account" : "accounts"}.${logouts.length ? ` Pi keeps their sign-in: to delete it, cancel and run ${logouts.join(", ")} first.` : ""}`] : []),
     "• Delete the WhatsApp and Telegram bridges Pi downloaded, also those pi-whatsapp or pi-tg downloaded. A bridge you installed yourself is kept.",
     "• Delete this package's settings: accounts and permissions.",
     "• Leave your mcp.json files unchanged.",

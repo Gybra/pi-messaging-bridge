@@ -3,13 +3,14 @@
 // shown, and paths are escaped before they reach the terminal.
 import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, lstat, mkdir, open, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { isGoogleClientId } from "../config.ts";
 import { escapeReviewText } from "../bridges/telegram/review.ts";
 
-// Google's Client Secrets are letters, digits, - and _: nothing Pi could read as a $VAR or a !command.
+// OAuth Client Secrets are letters, digits, - and _: nothing Pi could read as a $VAR or a !command.
 const CLIENT_SECRET = /^[A-Za-z0-9_-]{10,200}$/;
+export const isClientSecret = (value: string): boolean => CLIENT_SECRET.test(value);
 const MAX_CLIENT_FILE = 64 * 1024;
 export const CLIENT_FILE = /^client_secret_.*\.json$/;
 /** A downloaded client file named anywhere in a path or a shell command, also "client_secret_… (1).json". */
@@ -23,33 +24,40 @@ export const shownPath = (path: string) =>
 
 const notAClientFile = (path: string) => new Error(`${shownPath(basename(path))} is not the file of a Desktop app OAuth client`);
 
-/** Reads a client file without following a link, and never more than a small file's bytes. */
-export async function readClientFile(path: string): Promise<Client> {
-  let handle;
-  try {
-    // Not through a link, and without waiting: opening a named pipe for reading would block until a writer comes.
-    handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-  } catch {
-    throw notAClientFile(path);
+/** Reads a small regular JSON file without following links or blocking on FIFOs. */
+export async function readSmallJson(path: string, maxBytes: number, noFollowFlag = constants.O_NOFOLLOW ?? 0): Promise<unknown> {
+  // On Windows O_NOFOLLOW is 0: reject links with lstat first, then verify the opened handle is a regular file.
+  let pre: Awaited<ReturnType<typeof lstat>> | undefined;
+  if (!noFollowFlag) {
+    pre = await lstat(path);
+    if (!pre.isFile()) throw new Error("not a regular file");
   }
+  // Not through a link, and without waiting: opening a named pipe for reading would block until a writer comes.
+  const handle = await open(path, constants.O_RDONLY | noFollowFlag | (constants.O_NONBLOCK ?? 0));
   try {
     const info = await handle.stat();
-    if (!info.isFile() || info.size > MAX_CLIENT_FILE) throw notAClientFile(path);
-    const buffer = Buffer.alloc(MAX_CLIENT_FILE + 1);
+    if (!info.isFile() || info.size > maxBytes) throw new Error("not a small regular file");
+    if (pre && pre.ino !== 0 && info.ino !== 0 && (info.ino !== pre.ino || info.dev !== pre.dev)) throw new Error("file changed while opening");
+    const buffer = Buffer.alloc(maxBytes + 1);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    if (bytesRead > MAX_CLIENT_FILE) throw notAClientFile(path);
-    let value: unknown;
-    try {
-      value = JSON.parse(buffer.subarray(0, bytesRead).toString("utf8"));
-    } catch {
-      throw notAClientFile(path);
-    }
-    const client = (value as { installed?: Record<string, unknown> } | null)?.installed;
-    if (!isClient(client)) throw notAClientFile(path);
-    return { clientId: client.client_id, clientSecret: client.client_secret };
+    if (bytesRead > maxBytes) throw new Error("file too large");
+    return JSON.parse(buffer.subarray(0, bytesRead).toString("utf8"));
   } finally {
     await handle.close();
   }
+}
+
+/** Reads a client file without following a link, and never more than a small file's bytes. */
+export async function readClientFile(path: string): Promise<Client> {
+  let value: unknown;
+  try {
+    value = await readSmallJson(path, MAX_CLIENT_FILE);
+  } catch {
+    throw notAClientFile(path);
+  }
+  const client = (value as { installed?: Record<string, unknown> } | null)?.installed;
+  if (!isClient(client)) throw notAClientFile(path);
+  return { clientId: client.client_id, clientSecret: client.client_secret };
 }
 
 const isClient = (value: Record<string, unknown> | undefined): value is { client_id: string; client_secret: string } =>
@@ -73,8 +81,10 @@ export async function newestClientFile(dir: string): Promise<string | undefined>
 }
 
 /** Keeps each account's Client ID and Secret, so a secret is only used with its own Client ID. */
-export function secretStore(dir: string) {
+export function secretStore(dir: string, isClientId: (value: string) => boolean = isGoogleClientId) {
   const file = (account: string) => join(dir, `${account}.json`);
+  const validPair = (value: { clientId?: unknown; clientSecret?: unknown }): value is Client =>
+    typeof value.clientId === "string" && isClientId(value.clientId) && typeof value.clientSecret === "string" && CLIENT_SECRET.test(value.clientSecret);
 
   /** Whether the folder is missing or a real folder: never act through a link put in its place. */
   async function safeDir(): Promise<boolean> {
@@ -85,8 +95,8 @@ export function secretStore(dir: string) {
   async function read(account: string): Promise<Client | undefined> {
     if (!(await safeDir())) return undefined;
     try {
-      const value = JSON.parse(await readFile(file(account), "utf8")) as { clientId?: unknown; clientSecret?: unknown };
-      return isClient({ client_id: value.clientId, client_secret: value.clientSecret }) ? { clientId: value.clientId as string, clientSecret: value.clientSecret as string } : undefined;
+      const value = (await readSmallJson(file(account), MAX_CLIENT_FILE)) as { clientId?: unknown; clientSecret?: unknown } | null;
+      return value && validPair(value) ? { clientId: value.clientId, clientSecret: value.clientSecret } : undefined;
     } catch {
       return undefined;
     }

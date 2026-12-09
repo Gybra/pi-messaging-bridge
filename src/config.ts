@@ -85,6 +85,11 @@ export function isGoogleClientId(value: string): boolean {
   return value.length <= 200 && /^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/.test(value);
 }
 
+/** Whether value looks like an Asana OAuth Client ID (numeric GID). */
+export function isAsanaClientId(value: string): boolean {
+  return /^[0-9]{5,64}$/.test(value);
+}
+
 /** Whether name can be an account name (and so a bridge instance name). */
 export function isAccountName(name: string): boolean {
   return name.length <= 32 && ACCOUNT_NAME.test(name);
@@ -126,8 +131,11 @@ function accountProblem(value: unknown): string | undefined {
     return `permissions must be distinct values of ${OPERATIONS.join(", ")}`;
   }
   if (value.readFrom !== undefined && !isStringList(value.readFrom)) return "readFrom must be a list of non-empty strings";
-  if (value.clientId !== undefined && (value.provider !== "gmail" || typeof value.clientId !== "string" || !isGoogleClientId(value.clientId))) {
-    return "clientId must be a Google OAuth Client ID, for Gmail accounts only";
+  if (value.clientId !== undefined) {
+    const valid =
+      typeof value.clientId === "string" &&
+      ((value.provider === "gmail" && isGoogleClientId(value.clientId)) || (value.provider === "asana" && isAsanaClientId(value.clientId)));
+    if (!valid) return "clientId must be a Google OAuth Client ID (Gmail) or Asana Client ID (Asana)";
   }
   return undefined;
 }

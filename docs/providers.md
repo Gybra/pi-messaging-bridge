@@ -2,11 +2,11 @@
 
 Scope: **WhatsApp, Telegram, Gmail, Asana**. No other provider is analyzed or planned. Slack was replaced by Asana, which the maintainer uses.
 
-Legend: ✅ supported and reliable today · 🟡 technically possible, not supported by the chosen backend yet · ❌ not available. For Gmail and the planned Asana provider the marks describe the vendor's MCP server, not what this package exposes (see the README); the Asana column is unverified until the read-only test S6.
+Legend: ✅ supported and reliable today · 🟡 technically possible, not supported by the chosen backend yet · ❌ not available. For Gmail and Asana the marks describe the vendor's MCP server, not what this package exposes (see the README); Asana's read tools were verified by read-only spike S6, while live `add_comment` elicitation and long-lived token refresh are still to verify manually.
 
 ## Comparative matrix
 
-| | WhatsApp | Telegram | Gmail | Asana (planned, unverified) |
+| | WhatsApp | Telegram | Gmail | Asana |
 |---|---|---|---|---|
 | Backend (MVP) | whatsapp-mcp, one instance per account, managed by this package | tg-mcp, one instance per account, managed by this package | Official Gmail MCP server | Official Asana MCP server (V2) |
 | API kind | Unofficial (whatsmeow, multi-device) | Official MTProto API, third-party client (gotd) | Official | Official |
@@ -17,10 +17,10 @@ Legend: ✅ supported and reliable today · 🟡 technically possible, not suppo
 | History | ✅ local store, from link time + WhatsApp history sync | ✅ full server history | ✅ full mailbox | ✅ task description and comments |
 | New-message notifications (not in this package yet: planned) | The bridge pushes events (events protocol v1); Pi does not show them yet | The bridge pushes events (events protocol v1); Pi does not show them yet | Planned: poll `history.list` every 5 min (own sign-in, metadata scope); not part of the Gmail MCP server | None |
 | Search | ✅ substring over local store | ✅ server-side, per chat or global | ✅ Gmail query syntax (`search_threads`) | ✅ `search_tasks` (Premium) or `search_objects` |
-| Unread | ❌ not tracked | ✅ `unread_count` per chat | ✅ `is:unread` / `UNREAD` label | 🟡 inbox notifications (to verify) |
+| Unread | ❌ not tracked | ✅ `unread_count` per chat | ✅ `is:unread` / `UNREAD` label | ✅ Inbox notifications (`get_notifications`, `is_read`) |
 | Mark as read | ❌ | 🟡 implicit when reading latest messages (Telegram ToS) | ✅ remove `UNREAD` via `update_message_labels` | ❌ |
 | Threads | ❌ (quoted replies not exposed) | 🟡 `reply_to_message_id` read; forum topics read-only | ✅ native threads | ❌ (comments are flat) |
-| Send / reply | ✅ text, file, voice; signed approval | ✅ text, file, voice; signed approval; no reply-to | ✅ send, reply, forward, drafts | ✅ any write, including comments (no scopes). Planned package policy: comments only, each reviewed; every other write blocked |
+| Send / reply | ✅ text, file, voice; signed approval | ✅ text, file, voice; signed approval; no reply-to | ✅ send, reply, forward, drafts | ✅ any write, including comments (no scopes). Package policy: comments only, each reviewed; every other write blocked |
 | Attachments in | ✅ `download_media` to private folder | ✅ `download_media` | ❌ download not in MCP server (metadata only) | 🟡 later |
 | Attachments out | ✅ from `outbox/`, frozen bytes | ✅ from `outbox/`, frozen bytes | ✅ `attachments` field, 25 MB total | ❌ |
 | Labels / organisation | ❌ | 🟡 archived flag only | ✅ labels, filters, trash, spam | ❌ (projects, sections and tags read as task data) |
@@ -83,11 +83,12 @@ Two different products must stay separate:
 
 ## Asana
 
-- **Backend (MVP):** official Asana MCP server V2 (`https://mcp.asana.com/v2/mcp`), one Pi MCP server per workspace (`asana-<alias>`): Asana tokens are scoped to one workspace.
-- **Auth:** OAuth through Pi with the user's own pre-registered Asana MCP app (no dynamic client registration), redirect `http://127.0.0.1:<port>/callback`, client secret in an environment variable.
-- **Scopes:** none. The token reaches every tool the user could use, including creating, editing, completing and deleting tasks: read-only and comment-only are enforced by this package, which blocks every Asana write except `add_comment`.
-- **Model fit:** Asana is not a chat. Conversation = **task**, messages = its description and comments (stories); the task's assignee, due date, completion and projects stay in `extra`. The inbox comes from `get_my_tasks` and `get_notifications`; a task list from `get_tasks`.
-- **Search:** `search_tasks` (Asana Premium) or `search_objects` (names).
-- **Send:** a comment on a task (`add_comment`), reviewed with the workspace, the task, its projects and the exact text.
-- **To verify in S6 (read-only):** tool names and outputs, token refresh after an hour and a Pi restart, whether `get_notifications` gives unread state, whether write tools expect MCP elicitation.
-- **Not supported:** attachments, notifications in Pi, any other write.
+- **Backend (MVP):** official Asana MCP server V2 (`https://mcp.asana.com/v2/mcp`), one Pi MCP server per workspace (`asana`, `asana-<alias>`): Asana tokens are scoped to one workspace (verified in read-only spike S6, 2026-12-09, 52 tools).
+- **Auth:** OAuth through Pi with the user's own pre-registered **Asana MCP** app (no dynamic client registration), redirect `http://127.0.0.1:53682/callback`, Client Secret in `${PI_MESSAGING_ASANA[_<ACCOUNT>]_CLIENT_SECRET}` when set or kept in a private file (`~/.pi/agent/pi-messaging-bridge-asana/<account>.json`, 0600) and passed in Pi's in-memory registration.
+- **Scopes:** none (confirmed in Asana Developer Console: MCP apps request full workspace access). Read-only and comment-only are enforced by this package, which hides and blocks every Asana write, preview and confirm tool except `add_comment`.
+- **Model fit:** Asana is not a chat. Conversation = **task**, messages = its description and human comments (`get_task` + `get_task_stories`, filtering out `system` stories); the task's assignee, due date, completion, projects and `permalink_url` stay in `extra`. `listConversations` returns incomplete assigned tasks (`get_my_tasks`), unread Inbox notifications (`get_notifications`, `is_read: false`) when `unreadOnly` is set, or object name search (`search_objects`).
+- **Search:** `search_tasks` (Asana Premium) with automatic fallback to `search_objects` (`resource_type: "task"`), plus single-task description/comment filtering when `conversationId` is given.
+- **Contacts:** `search_objects` with `resource_type: "user"` (avoids `get_users` failing above 2,000 workspace users).
+- **Send:** a plain-text comment on a task (`add_comment` with `task_id`, `text`, and optional `is_pinned`; `html_text` and extra fields are blocked), reviewed in Pi's TUI with the account, task name/ID, projects (when cached from reads) and exact text.
+- **Still to verify manually:** whether `add_comment` expects MCP elicitation (to test on a private test task) and OAuth token refresh after an hour and a Pi restart.
+- **Not supported:** attachments, `update_notifications` (`mark_read`), notifications in Pi, any other write.

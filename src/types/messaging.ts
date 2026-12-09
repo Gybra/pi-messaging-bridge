@@ -7,7 +7,7 @@ export type AttachmentRef = { id?: string; name?: string; mime?: string; size?: 
 
 export type Conversation = {
   id: string;
-  kind: "direct" | "group" | "channel" | "email_thread" | "self";
+  kind: "direct" | "group" | "channel" | "email_thread" | "task" | "self";
   name: string;
   unreadCount?: number;
   lastActivity?: string;

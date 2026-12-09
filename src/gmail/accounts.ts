@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { NAMES_CLIENT_FILE, newestClientFile, readClientFile, secretStore, shownPath } from "./client-file.ts";
 import { forgetMailbox, gmail } from "../providers/gmail/index.ts";
-import { gmailWriteProblem, isGmailWrite, reviewGmail } from "../review.ts";
+import { enqueueReview, gmailWriteProblem, isGmailWrite, reviewGmail } from "../review.ts";
 import type { BridgeAccounts } from "../types/bridges.ts";
 import type { Config } from "../types/config.ts";
 
@@ -75,7 +75,6 @@ function conflictIn(configured: Configured, name: string): string | undefined {
 
 export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAccounts {
   const registered = new Map<string, string>(); // account → the registration, as JSON
-  let reviews: Promise<unknown> = Promise.resolve(); // one review at a time
   const open = new Set<AbortController>(); // reviews shown or waiting, closed on shutdown
   // Pi reads mcp.json files when it starts: what they defined then counts until Pi restarts, even
   // for a mailbox added later, and so does a conflict seen once.
@@ -182,9 +181,7 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
       if (ctx.signal?.aborted) stop();
       ctx.signal?.addEventListener("abort", stop, { once: true });
       open.add(controller);
-      const review = reviews.then(() => reviewGmail(ctx, tool, input, `Gmail account "${named(account)}"`, controller.signal));
-      reviews = review.catch(() => undefined);
-      const approved = await review.catch(() => false);
+      const approved = await enqueueReview(() => reviewGmail(ctx, tool, input, `Gmail account "${named(account)}"`, controller.signal)).catch(() => false);
       open.delete(controller);
       ctx.signal?.removeEventListener("abort", stop);
       return approved ? undefined : { block: true, reason: `The user did not approve this email. ${nothing} Do not retry unless the user asks.` };
@@ -199,7 +196,7 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
           "Connect a Gmail account",
           [
             "Gmail uses Google's official Gmail MCP server with your own Google OAuth client. In a browser:",
-            `1. Open ${SETUP_GUIDE}, section "Quick setup for personal use", and open the personal mode setup for a Desktop app. For a Google Workspace account, follow the guide's Workspace section instead.`,
+            `1. Open ${SETUP_GUIDE}, section "Quick setup for personal use", and open the personal mode setup for a Desktop app. For a Google Workspace account, follow the guide's Workspace section and enable both Gmail API (gmail.googleapis.com) and Gmail MCP API (gmailmcp.googleapis.com).`,
             '2. Choose or create a project, keep Application type "Desktop app" and "Use this client for an AI-powered agent", agree and continue.',
             '3. Click "Download JSON" to save the client file (client_secret_….json). It holds the Client Secret, which Google shows only now.',
             "Continue when the file is downloaded.",
