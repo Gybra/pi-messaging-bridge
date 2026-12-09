@@ -45,7 +45,17 @@ function fakeCtx(answers: { input?: (string | undefined)[]; confirm?: boolean[];
 function setupAccounts(config: Config, env: NodeJS.ProcessEnv = SECRET, agentDir = mkdtempSync(join(tmpdir(), "pmb-agent-"))) {
   let current = config;
   const fake = fakePi();
-  const accounts = createGmailAccounts(fake.pi as never, { agentDir, config: () => current, save: async (next) => void (current = next), env });
+  const cwd = mkdtempSync(join(tmpdir(), "pmb-cwd-"));
+  // Like the extension: saving the config registers the accounts again.
+  const accounts: ReturnType<typeof createGmailAccounts> = createGmailAccounts(fake.pi as never, {
+    agentDir,
+    config: () => current,
+    save: async (next) => {
+      current = next;
+      await accounts.register(fakeCtx({}, "tui", cwd).ctx, current.accounts.filter((a) => a.provider === "gmail").map((a) => a.account));
+    },
+    env,
+  });
   return { ...fake, accounts, agentDir, config: () => current };
 }
 
@@ -87,7 +97,8 @@ test("connecting asks the Client ID, saves it read-only and says how to sign in"
   const missing = setupAccounts({ version: 1, accounts: [] }, {});
   const later = fakeCtx({ input: [CLIENT_ID] });
   await missing.accounts.connect(later.ctx, "work");
-  assert.match(later.notices.at(-1)!, /until PI_MESSAGING_GMAIL_WORK_CLIENT_SECRET holds the Client Secret/);
+  assert.match(later.notices.at(-1)!, /until PI_MESSAGING_GMAIL_WORK_CLIENT_SECRET holds the Client Secret.*then open this account in \/messaging and choose Check the setup\.$/);
+  assert.doesNotMatch(later.notices.at(-1)!, /\/mcp login/, "no sign-in before the server is registered");
 });
 
 test("a wrong Client ID or Escape changes nothing and never echoes what was typed; an empty answer keeps the saved one", async () => {
@@ -112,7 +123,7 @@ test("a server of the same name in an mcp.json keeps the mailbox blocked", async
   const flow = fakeCtx();
   await env.accounts.register(flow.ctx, ["default"]);
   assert.deepEqual([...env.servers.keys()], []);
-  assert.match(flow.notices[0], /defines a server Pi uses instead of "gmail".*stays blocked, and \/mcp login or logout for that name would act on the other server/);
+  assert.match(flow.notices[0], /^The Gmail account "default" is blocked: .*defines a server Pi uses instead of "gmail", so \/mcp login or logout for that name would act on it: rename or remove it, then restart Pi\.$/);
   assert.equal(env.accounts.usable!("default"), false, "messaging_status does not show it connected");
   const read = await env.accounts.approve(send({}, "search_threads"), fakeCtx().ctx, "default", "search_threads");
   assert.match(read!.reason!, /not connected through pi-messaging-bridge/);
@@ -135,7 +146,7 @@ test("a server of the same name in an mcp.json keeps the mailbox blocked", async
     const flow = fakeCtx();
     await other.accounts.register(flow.ctx, ["default"]);
     assert.deepEqual([...other.servers.keys()], [], text);
-    assert.match(flow.notices[0], /stays blocked.*rename or remove it, then restart Pi/);
+    assert.match(flow.notices[0], text.startsWith("{ not") ? /is not valid JSON.*repair the file or restore read access, then restart Pi/ : /rename or remove it, then restart Pi/);
   }
   const unrelated = setupAccounts({ version: 1, accounts: [mailbox("default")] });
   writeFileSync(join(unrelated.agentDir, "mcp.json"), "\uFEFF" + JSON.stringify({ mcpServers: { notion: {} } }));
@@ -153,7 +164,7 @@ test("a mailbox added after Pi started is checked against the servers Pi loaded 
   await env.accounts.register(flow.ctx, ["work"]);
   assert.deepEqual([...env.servers.keys()], []);
   assert.equal(env.accounts.usable!("work"), false);
-  assert.match(await env.accounts.status("work"), /stays blocked/);
+  assert.match(await env.accounts.status("work"), /is blocked/);
 });
 
 test("a blocked mailbox never suggests signing in or out of the other server", async () => {
@@ -174,7 +185,7 @@ test("a blocked mailbox never suggests signing in or out of the other server", a
   });
   await accounts.connect(flow.ctx, "default");
   assert.doesNotMatch(flow.notices.at(-1)!, /Now sign in/);
-  assert.match(flow.notices.at(-1)!, /^Saved\. .*stays blocked/);
+  assert.match(flow.notices.at(-1)!, /^Saved\. The Gmail account "default" is blocked/);
   await accounts.disconnect(flow.ctx, "default");
   assert.doesNotMatch(flow.shown.at(-1)!, /\/mcp logout/);
   assert.match(flow.shown.at(-1)!, /revoke the access at https:\/\/myaccount\.google\.com\/connections/);
@@ -188,7 +199,12 @@ test("a registration Pi refuses, or a changed Client ID, leaves nothing of the o
   };
   await env.accounts.register(refusing.ctx, ["default"]);
   assert.equal(env.accounts.usable!("default"), false);
-  assert.match(refusing.notices[0], /could not be added to Pi: name taken/);
+  assert.match(refusing.notices[0], /Pi did not add its server "gmail" \(name taken by another extension\)/);
+  // Neither Connect nor the status sends the user to sign in to a server that is not this one.
+  const again = fakeCtx({ input: [""] });
+  await env.accounts.connect(again.ctx, "default");
+  assert.match(again.notices.at(-1)!, /^Saved\. The Gmail account "default" is blocked: Pi did not add its server/);
+  for (const text of [again.notices.at(-1)!, await env.accounts.status("default")]) assert.doesNotMatch(text, /run \/mcp login|sign in with/);
   // A new Client ID may sign in to another mailbox: the threads read with the old one are forgotten.
   const changed = setupAccounts({ version: 1, accounts: [mailbox("default")] });
   await changed.accounts.register(fakeCtx().ctx, ["default"]);
@@ -198,6 +214,16 @@ test("a registration Pi refuses, or a changed Client ID, leaves nothing of the o
   await changed.accounts.register(fakeCtx().ctx, ["default"]);
   await assert.rejects(gmail.getMessages!(call, { conversationId: "t5", limit: 5 }), /find this thread/);
   assert.equal(changed.log.filter((l) => l === "register gmail").length, 2);
+});
+
+test("a conflict is reported before a missing secret, and a mailbox not yet added suggests no sign-in", async () => {
+  const env = setupAccounts({ version: 1, accounts: [] }, {});
+  writeFileSync(join(env.agentDir, "mcp.json"), JSON.stringify({ mcpServers: { gmail: {} } }));
+  const flow = fakeCtx({ input: [CLIENT_ID] });
+  await env.accounts.connect(flow.ctx, "default");
+  assert.match(flow.notices.at(-1)!, /^Saved\. The Gmail account "default" is blocked/, "not the missing secret");
+  const fresh = setupAccounts({ version: 1, accounts: [mailbox("default")] });
+  assert.equal(await fresh.accounts.status("default"), "Not added to Pi yet: choose Check the setup.");
 });
 
 test("a mailbox registered without its secret, or not at all, has every tool blocked", async () => {
