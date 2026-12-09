@@ -101,7 +101,7 @@ test("connecting saves Client ID and Client Secret via masked prompt in a privat
 
   let typedMixed: string | undefined;
   const mixedPrompt = new SecretPrompt({ title: "Asana Client Secret", prompt: "Paste secret", theme, finish: (v) => (typedMixed = v), requestRender: () => {} });
-  mixedPrompt.handleInput("\x1b[97;2u"); // CSI-u Shift+A -> "A"
+  mixedPrompt.handleInput("\x1b[97:65;2u"); // Kitty CSI-u Shift+A (codepoint 97, shifted 65) -> "A"
   mixedPrompt.handleInput("b");
   mixedPrompt.handleInput("\x1b[13u");
   assert.equal(typedMixed, "Ab", "CSI-u encoded printable characters are preserved");
