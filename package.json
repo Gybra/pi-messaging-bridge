@@ -1,8 +1,7 @@
 {
   "name": "pi-messaging-bridge",
-  "version": "0.0.0",
-  "private": true,
-  "description": "One safe messaging layer for Pi agents: WhatsApp, Telegram, Slack and Gmail, read-only by default with per-message approval",
+  "version": "0.1.0",
+  "description": "One safe messaging layer for Pi agents: WhatsApp and Telegram, several accounts each, read-only by default with per-message approval. Slack and Gmail are planned.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Gybra/pi-messaging-bridge.git"
@@ -17,9 +16,9 @@
     "pi",
     "whatsapp",
     "telegram",
-    "slack",
-    "gmail",
-    "mcp"
+    "messaging",
+    "mcp",
+    "approval"
   ],
   "files": [
     "extensions",
@@ -40,6 +39,7 @@
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
     "typebox": "*"
   },
   "devDependencies": {

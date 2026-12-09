@@ -2,9 +2,17 @@
 
 *One safe messaging layer for Pi agents: WhatsApp, Telegram, Slack and Gmail.*
 
-> **Status: in development.** WhatsApp and Telegram work, with several accounts each; Slack and Gmail are not available yet. Not published.
+> **Status: 0.1.** WhatsApp and Telegram work, with several accounts each. Slack and Gmail are planned.
 
 Read and search your work conversations from [Pi](https://pi.dev) through one set of tools, and send messages or emails only after you approve each one inside Pi's terminal.
+
+## Install
+
+```bash
+pi install npm:pi-messaging-bridge
+```
+
+Restart Pi, then open `/messaging` to connect an account. If you use pi-whatsapp or pi-tg, read [the section below](#if-you-use-pi-whatsapp-or-pi-tg) first.
 
 ## Providers
 
