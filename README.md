@@ -2,7 +2,7 @@
 
 *One safe messaging layer for Pi agents: WhatsApp, Telegram and Gmail today, Asana next.*
 
-> **Status: 0.2 in development.** WhatsApp, Telegram and Gmail work, with several accounts each. Asana is planned.
+> **Status: 0.2.** WhatsApp, Telegram and Gmail work, with several accounts each. Asana is planned.
 
 Read and search your work conversations from [Pi](https://pi.dev) through one set of tools, and send messages or emails only after you approve each one inside Pi's terminal.
 
