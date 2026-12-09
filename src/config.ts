@@ -11,7 +11,7 @@ export const OPERATIONS = ["read", "send", "draft", "mark_read", "labels"] as co
 const ACCOUNT_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const BRIDGE_PROVIDERS = ["whatsapp", "telegram"];
 const REQUIRED_KEYS = ["account", "permissions", "provider"];
-const OPTIONAL_KEYS = ["label", "readFrom", "clientId"];
+const OPTIONAL_KEYS = ["label", "readFrom", "clientId", "notifications"];
 // Configs written before the send allowlist was removed; the field is dropped on load.
 const LEGACY_KEYS = ["sendTo"];
 const MAX_LIST = 500;
@@ -24,13 +24,13 @@ export function configPath(agentDir: string): string {
   return join(agentDir, "pi-messaging-bridge.json");
 }
 
-/** Reads this extension's settings. A missing file means no account has more than read access. */
-export async function loadConfig(path: string): Promise<Config> {
+/** Reads this extension's settings together with the raw file content (or null if missing) for compare-and-swap saves. */
+export async function loadConfigSnapshot(path: string): Promise<{ config: Config; raw: string | null }> {
   let text: string;
   try {
     text = await readFile(path, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return EMPTY_CONFIG;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { config: EMPTY_CONFIG, raw: null };
     throw error;
   }
   let value: unknown;
@@ -43,17 +43,43 @@ export async function loadConfig(path: string): Promise<Config> {
   if (problem) throw new Error(`${path} is not a valid pi-messaging-bridge config (${problem})`);
   const config = value as Config;
   for (const account of config.accounts) for (const key of LEGACY_KEYS) delete (account as Record<string, unknown>)[key];
-  return config;
+  return { config, raw: text };
 }
 
+/** Reads this extension's settings. A missing file means no account has more than read access. */
+export async function loadConfig(path: string): Promise<Config> {
+  return (await loadConfigSnapshot(path)).config;
+}
+
+/** Formats a validated config exactly as saveConfig writes it. */
+export const serializeConfig = (config: Config): string => `${JSON.stringify(config, null, 2)}\n`;
+
 /** Writes the settings atomically, readable only by the user. The file never holds secrets. */
-export async function saveConfig(path: string, config: Config): Promise<void> {
+export async function saveConfig(path: string, config: Config, options?: { expectedRaw?: string | null }): Promise<void> {
   const problem = configProblem(config);
   if (problem) throw new Error(`refusing to save an invalid config: ${problem}`);
+  if (options && "expectedRaw" in options) {
+    let current: string | null;
+    try {
+      current = await readFile(path, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") current = null;
+      else throw error;
+    }
+    if (current !== options.expectedRaw) {
+      throw new Error(`${path} was changed by another session; reload /messaging and try again`);
+    }
+  }
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
-  await writeFile(tmp, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600, flag: "wx" });
-  await rename(tmp, path);
+  try {
+    await writeFile(tmp, serializeConfig(config), { mode: 0o600, flag: "wx" });
+    await rename(tmp, path);
+  } catch (error) {
+    const { rm } = await import("node:fs/promises");
+    await rm(tmp, { force: true }).catch(() => undefined);
+    throw error;
+  }
 }
 
 export function accountSettings(config: Config, provider: ProviderId, account: string): AccountSettings {
@@ -136,6 +162,9 @@ function accountProblem(value: unknown): string | undefined {
       typeof value.clientId === "string" &&
       ((value.provider === "gmail" && isGoogleClientId(value.clientId)) || (value.provider === "asana" && isAsanaClientId(value.clientId)));
     if (!valid) return "clientId must be a Google OAuth Client ID (Gmail) or Asana Client ID (Asana)";
+  }
+  if (value.notifications !== undefined && (typeof value.notifications !== "boolean" || !BRIDGE_PROVIDERS.includes(value.provider as string))) {
+    return "notifications must be true or false, for WhatsApp and Telegram accounts only";
   }
   return undefined;
 }

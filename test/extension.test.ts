@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { createServer, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,18 +19,20 @@ function fakePi(mcpTools: string[], otherCommands: string[] = []) {
   const tools = new Map<string, Tool>();
   const handlers = new Map<string, Handler[]>();
   const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
+  const sentMessages: { message: unknown; options: unknown }[] = [];
   let loading = true; // like Pi, tools cannot be listed while extensions load
   const pi = {
     registerTool: (tool: Tool) => void tools.set(tool.name, tool),
     on: (event: string, handler: Handler) => void handlers.set(event, [...(handlers.get(event) ?? []), handler]),
     registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => Promise<void> }) => void commands.set(name, command),
+    sendMessage: (message: unknown, options: unknown) => void sentMessages.push({ message, options }),
     getCommands: () => [...otherCommands, ...commands.keys()].map((name) => ({ name })),
     getAllTools: () => {
       if (loading) throw new Error("Extension runtime not initialized");
       return [...mcpTools, ...tools.keys()].map((name) => ({ name }));
     },
   };
-  return { pi, tools, handlers, commands, loaded: () => void (loading = false) };
+  return { pi, tools, handlers, commands, sentMessages, loaded: () => void (loading = false) };
 }
 
 /** A bridge account manager that records what the extension asks of it. */
@@ -251,4 +256,53 @@ test("a long message is cut in lists but read in full alone", async () => {
   const alone = await run(env, "messaging_get_messages", { provider: "whatsapp", conversationId: "a@s.whatsapp.net", limit: 1 }, results);
   assert.ok(alone.text.includes(long));
   assert.doesNotMatch(alone.text, /more characters/);
+});
+
+test("in-session notifications start on session_start, send with triggerTurn: false, and stop on session_shutdown", async () => {
+  const token = randomBytes(32);
+  let streamRes: ServerResponse | undefined;
+  let closed = false;
+  const server = createServer((req, res) => {
+    if (req.url === "/api/events") {
+      streamRes = res;
+      res.on("close", () => (closed = true));
+      res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+      res.write('{"type":"state","state":"online","connected":true}\n');
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    if (req.url === "/api/read/list_chats") return void res.end(JSON.stringify({ chats: [] }));
+    res.end(JSON.stringify({ jid: "a@s.whatsapp.net", name: "Ada", last_message: { id: "m1", sender_name: "Ada", content: "Ping", is_from_me: false } }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    const agentDir = mkdtempSync(join(tmpdir(), "pmb-ext-notify-"));
+    const cfg = { version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read"], notifications: true }], bridges: { whatsapp: "/opt/whatsapp-mcp" } };
+    writeFileSync(configPath(agentDir), JSON.stringify(cfg));
+    const fake = fakePi(["mcp__whatsapp__list_chats"]);
+    const bridges = fakeBridges();
+    setup(fake.pi as never, {
+      agentDir,
+      providers: [fakeProvider],
+      bridges: () => [bridges.bridge],
+      connectEvents: async () => ({ port, token }),
+    });
+    fake.loaded();
+    assert.equal(streamRes, undefined, "nothing connects before session_start");
+    await fake.handlers.get("session_start")![0]({}, { ui: { notify: () => {} } });
+    for (let i = 0; i < 100 && !streamRes; i++) await new Promise((r) => setTimeout(r, 15));
+    const stream = streamRes as ServerResponse | undefined;
+    assert.ok(stream, "stream opened on session_start");
+    stream.write('{"type":"message","chat_jid":"a@s.whatsapp.net","id":"m1","timestamp":"2026-12-09T12:00:00Z","is_from_me":false}\n');
+    for (let i = 0; i < 100 && fake.sentMessages.length === 0; i++) await new Promise((r) => setTimeout(r, 15));
+    assert.equal(fake.sentMessages.length, 1);
+    assert.deepEqual(fake.sentMessages[0].options, { triggerTurn: false }, "notify-only: never triggers a turn");
+    await fake.handlers.get("session_shutdown")![0]({ reason: "quit" }, {});
+    for (let i = 0; i < 100 && !closed; i++) await new Promise((r) => setTimeout(r, 15));
+    assert.equal(closed, true, "stream closed on session_shutdown");
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

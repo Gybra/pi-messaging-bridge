@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { DEFAULT_ACCOUNT } from "../src/bridges/instance.ts";
+import { DEFAULT_ACCOUNT, instanceDir } from "../src/bridges/instance.ts";
 import { createWhatsAppAccounts } from "../src/bridges/whatsapp/accounts.ts";
 import { createSessionSigner } from "../src/bridges/whatsapp/approval.ts";
 import { bridgeStatus } from "../src/bridges/whatsapp/bridge-cli.ts";
@@ -14,9 +14,10 @@ import { createSessionSigner as createTelegramSigner } from "../src/bridges/tele
 import { bridgeStatus as telegramStatus } from "../src/bridges/telegram/bridge-cli.ts";
 import { createBridgeClient as createTelegramClient } from "../src/bridges/telegram/bridge-client.ts";
 import { bridgeDataDir as telegramDataDir, loadBridgeToken as loadTelegramToken } from "../src/bridges/telegram/paths.ts";
-import { configPath, EMPTY_CONFIG, loadConfig, saveConfig } from "../src/config.ts";
+import { configPath, EMPTY_CONFIG, loadConfigSnapshot, saveConfig, serializeConfig } from "../src/config.ts";
 import { protectedToolCall } from "../src/guard.ts";
 import { messagingMenu } from "../src/menu.ts";
+import { createNotifier } from "../src/notifications.ts";
 import { policyBlock } from "../src/policy.ts";
 import { asana } from "../src/providers/asana/index.ts";
 import { gmail } from "../src/providers/gmail/index.ts";
@@ -26,6 +27,7 @@ import { createRegistry } from "../src/registry.ts";
 import { registerTools } from "../src/tools.ts";
 import type { BridgeAccounts } from "../src/types/bridges.ts";
 import type { Config } from "../src/types/config.ts";
+import type { BridgeEndpoint, Notifier, NotifyProvider } from "../src/types/notifications.ts";
 import type { Provider } from "../src/types/provider.ts";
 import type { BridgeRelease } from "../src/types/whatsapp.ts";
 
@@ -37,6 +39,8 @@ type Deps = {
   providers: readonly Provider[];
   /** The managers of the bridge providers' accounts. */
   bridges(pi: ExtensionAPI, access: ConfigAccess): BridgeAccounts[];
+  /** Resolves a bridge's loopback port and API token for push notifications; omitted in tests that do not test notifications. */
+  connectEvents?(provider: NotifyProvider, account: string, config: Config): Promise<BridgeEndpoint>;
 };
 
 // The packages this one replaces for a provider; when one is loaded, this package steps aside for that provider.
@@ -91,6 +95,18 @@ function defaultDeps(): Deps {
       createGmailAccounts(pi, { agentDir, ...access, env: process.env }),
       createAsanaAccounts(pi, { agentDir, ...access, env: process.env }),
     ],
+    async connectEvents(provider, account, cfg) {
+      const path = cfg.bridges?.[provider];
+      if (!path) throw new Error("bridge is not configured");
+      if (provider === "whatsapp") {
+        const port = (await bridgeStatus(path, account)).api_port || (account === DEFAULT_ACCOUNT ? 8080 : 0);
+        if (!port) throw new Error("bridge has not run yet");
+        return { port, token: await loadBridgeToken(instanceDir(orEmpty(() => bridgeDataDir()), account)) };
+      }
+      const port = (await telegramStatus(path, account)).api_port;
+      if (!port) throw new Error("bridge has no API port yet");
+      return { port, token: await loadTelegramToken(instanceDir(orEmpty(() => telegramDataDir()), account)) };
+    },
   };
 }
 
@@ -101,9 +117,19 @@ export default function (pi: ExtensionAPI): void {
 export function setup(pi: ExtensionAPI, deps: Deps): void {
   const file = configPath(deps.agentDir);
   let config: Config = EMPTY_CONFIG;
+  let configRaw: string | null = null;
   let configProblem: string | undefined; // why the file could not be read; the session then runs read-only
   let session: ExtensionContext | undefined; // the latest context, for registering servers after changes
   const managedElsewhere = new Map<string, string>();
+  const notifier: Notifier | undefined = deps.connectEvents
+    ? createNotifier({
+        connect: (provider, account) => deps.connectEvents!(provider, account, config),
+        emit: (message) => {
+          // Notify-only: never starts a turn, never calls a tool.
+          pi.sendMessage(message, { triggerTurn: false });
+        },
+      })
+    : undefined;
   // Calls made by the messaging_* tools; their provider calls skip the read allowlist, which the tools apply themselves.
   const facadeCalls = new Set<string>();
   const registry = createRegistry(deps.providers, {
@@ -113,12 +139,28 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     usable: (p, account) => bridges.find((b) => b.provider === p.id)?.usable?.(account) ?? true,
   });
 
+  function syncNotifications(): void {
+    if (!notifier || !session) return;
+    const targets = config.accounts
+      .filter(
+        (a): a is typeof a & { provider: NotifyProvider } =>
+          (a.provider === "whatsapp" || a.provider === "telegram") &&
+          a.notifications === true &&
+          a.permissions.includes("read") &&
+          !managedElsewhere.has(a.provider) &&
+          Boolean(config.bridges?.[a.provider]),
+      )
+      .map((a) => ({ provider: a.provider, account: a.account, label: a.label, readFrom: a.readFrom }));
+    notifier.sync(targets);
+  }
+
   async function refresh(): Promise<void> {
     if (session) {
       for (const bridge of bridges) {
         const accounts = managedElsewhere.has(bridge.provider) ? [] : config.accounts.filter((a) => a.provider === bridge.provider).map((a) => a.account);
         await bridge.register(session, accounts);
       }
+      syncNotifications();
     }
     registerTools(pi, registry, facadeCalls, registry.accounts());
   }
@@ -126,8 +168,9 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   const access: ConfigAccess = {
     config: () => config,
     async save(next) {
-      await saveConfig(file, next);
+      await saveConfig(file, next, { expectedRaw: configRaw });
       config = next;
+      configRaw = serializeConfig(next);
       configProblem = undefined;
       await refresh();
     },
@@ -148,7 +191,9 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   /** Reads the settings file; an unreadable one never grants anything. Returns why it is unreadable. */
   async function readConfig(): Promise<string | undefined> {
     try {
-      config = await loadConfig(file);
+      const snap = await loadConfigSnapshot(file);
+      config = snap.config;
+      configRaw = snap.raw;
       configProblem = undefined;
     } catch (error) {
       config = EMPTY_CONFIG;
@@ -190,6 +235,8 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   });
 
   pi.on("session_shutdown", async (event) => {
+    notifier?.stop();
+    session = undefined;
     for (const bridge of bridges) await bridge.shutdown(event.reason);
   });
 
@@ -200,6 +247,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
       const removeConfig = async () => {
         await rm(file, { force: true });
         config = EMPTY_CONFIG;
+        configRaw = null;
         configProblem = undefined;
         await refresh();
       };
@@ -208,7 +256,9 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
         await refresh();
         return problem;
       };
-      await messagingMenu(ctx, { registry, bridges, managedElsewhere: () => managedElsewhere, ...access, removeConfig, reloadConfig });
+      const notificationStatus = (provider: Provider["id"], account: string) =>
+        notifier && (provider === "whatsapp" || provider === "telegram") ? notifier.status(provider, account) : undefined;
+      await messagingMenu(ctx, { registry, bridges, managedElsewhere: () => managedElsewhere, ...access, removeConfig, reloadConfig, notificationStatus });
     },
   });
 }

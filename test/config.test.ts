@@ -3,7 +3,7 @@ import { mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { accountSettings, configPath, EMPTY_CONFIG, isAccountName, loadConfig, READ_ONLY, saveConfig, withAccount, withBridge, withoutAccount } from "../src/config.ts";
+import { accountSettings, configPath, EMPTY_CONFIG, isAccountName, loadConfig, loadConfigSnapshot, READ_ONLY, saveConfig, withAccount, withBridge, withoutAccount } from "../src/config.ts";
 import type { Config } from "../src/types/config.ts";
 
 const dir = () => mkdtempSync(join(tmpdir(), "pmb-config-"));
@@ -53,6 +53,9 @@ test("rejects anything unexpected", async () => {
     { version: 1, accounts: [{ provider: "asana", account: "default", permissions: ["read"], clientId: "1234567890-abc.apps.googleusercontent.com" }] },
     { version: 1, accounts: [{ provider: "asana", account: "default", permissions: ["read"], clientId: "123" }] },
     { version: 1, accounts: [{ provider: "asana", account: "default", permissions: ["read"], clientId: "not-digits" }] },
+    { version: 1, accounts: [{ provider: "gmail", account: "default", permissions: ["read"], notifications: true }] },
+    { version: 1, accounts: [{ provider: "asana", account: "default", permissions: ["read"], notifications: true }] },
+    { version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read"], notifications: "yes" }] },
   ];
   for (const value of bad) {
     const path = join(dir(), "pi-messaging-bridge.json");
@@ -95,4 +98,19 @@ test("withAccount replaces only the matching entry", () => {
   assert.deepEqual(next.accounts, [{ provider: "whatsapp", account: "default", permissions: ["read"] }]);
   assert.equal(withAccount(valid, { provider: "gmail", account: "work", permissions: ["read"] }).accounts.length, 2);
   assert.equal(valid.accounts[0].permissions.length, 2, "original untouched");
+});
+
+test("notifications option is valid for WhatsApp/Telegram and saveConfig rejects concurrent edits (CAS)", async () => {
+  const path = configPath(dir());
+  const first = await loadConfigSnapshot(path);
+  assert.equal(first.raw, null);
+  const cfg: Config = { version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read"], notifications: true }] };
+  await saveConfig(path, cfg, { expectedRaw: first.raw });
+  const second = await loadConfigSnapshot(path);
+  assert.deepEqual(second.config, cfg);
+  // Another session changes the file on disk: saving against the stale snapshot fails without overwriting.
+  const other: Config = { version: 1, accounts: [{ provider: "telegram", account: "default", permissions: ["read"], notifications: true }] };
+  await saveConfig(path, other, { expectedRaw: second.raw });
+  await assert.rejects(saveConfig(path, cfg, { expectedRaw: second.raw }), /changed by another session/);
+  assert.deepEqual(await loadConfig(path), other, "other session's write was preserved");
 });

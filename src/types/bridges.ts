@@ -49,4 +49,6 @@ export type MenuDeps = {
   removeConfig(): Promise<void>;
   /** Reads the settings file again; returns why it cannot be read, if it cannot. */
   reloadConfig(): Promise<string | undefined>;
+  /** Status of an account's in-session notifications, when enabled. */
+  notificationStatus?(provider: ProviderId, account: string): string | undefined;
 };

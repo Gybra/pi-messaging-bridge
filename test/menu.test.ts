@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { messagingMenu } from "../src/menu.ts";
+import { editAccount, messagingMenu } from "../src/menu.ts";
 import { createRegistry } from "../src/registry.ts";
 import type { BridgeAccounts } from "../src/types/bridges.ts";
 import type { Config } from "../src/types/config.ts";
@@ -215,4 +215,20 @@ test("needs the interactive terminal", async () => {
   const notices: string[] = [];
   await messagingMenu({ mode: "print", hasUI: false, ui: { notify: (m: string) => notices.push(m) } } as never, env({ version: 1, accounts: [] }).deps);
   assert.match(notices[0], /interactive terminal/);
+});
+
+test("in-session notifications toggle appears for WhatsApp/Telegram with confirmation, not Gmail/Asana", async () => {
+  const waStatus = { provider: "whatsapp" as const, account: "default", server: "whatsapp", available: true, permissions: ["read" as const], capabilities: [] };
+  const on = ui(["[ ] In-session notifications", "Save"], [], [true]);
+  const enabled = await editAccount(on.ctx, waStatus, { provider: "whatsapp", account: "default", permissions: ["read"] });
+  assert.equal(enabled?.notifications, true);
+  assert.match(on.asked[0], /Enable in-session notifications\?/);
+  const off = ui(["[x] In-session notifications", "Save"]);
+  const disabled = await editAccount(off.ctx, waStatus, enabled);
+  assert.equal(disabled?.notifications, undefined);
+
+  const gmailStatus = { provider: "gmail" as const, account: "default", server: "gmail", available: true, permissions: ["read" as const], capabilities: [] };
+  const gm = ui(["Cancel"]);
+  await editAccount(gm.ctx, gmailStatus, { provider: "gmail", account: "default", permissions: ["read"] });
+  assert.ok(!gm.shown[0].some((o) => o.includes("In-session notifications")), "not offered for Gmail");
 });

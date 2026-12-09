@@ -131,7 +131,9 @@ async function accountMenu(ctx: MenuContext, bridge: BridgeAccounts, account: Ac
     const current = deps.config().accounts.find((a) => a.provider === account.provider && a.account === account.account);
     const allowed = `Allowed: ${current?.permissions.join(", ") || "nothing"}`;
     const status = await bridge.status(account.account);
-    const choice = await ctx.ui.select(withNotice(ctx, `${title}\n${status}\n${allowed}`), [...Object.values(actions), BACK]);
+    const notify = deps.notificationStatus?.(account.provider, account.account);
+    const header = [title, status, ...(notify ? [notify] : []), allowed].join("\n");
+    const choice = await ctx.ui.select(withNotice(ctx, header), [...Object.values(actions), BACK]);
     if (choice === undefined || choice === BACK) return;
     if (choice === actions.permissions) await editPermissions(ctx, account, deps);
     else if (choice === actions.reconnect) await bridge.connect(ctx, account.account);
@@ -252,10 +254,25 @@ export async function editAccount(ctx: ExtensionCommandContext, status: AccountS
     : { provider: status.provider, account: status.account, permissions: ["read"] };
   for (;;) {
     const toggles = OPERATIONS.map((op) => `${entry.permissions.includes(op) ? "[x]" : "[ ]"} ${LABELS[op]}`);
+    const notifyLabel = BRIDGED(status.provider) ? `${entry.notifications ? "[x]" : "[ ]"} In-session notifications (new messages)` : undefined;
     const readFrom = `Read only from: ${entry.readFrom ? entry.readFrom.join(", ") : "all conversations"}`;
-    const choice = await ctx.ui.select(`Permissions for ${accountName(status)}`, [...toggles, readFrom, "Save", "Cancel"]);
+    const items = [...toggles, ...(notifyLabel ? [notifyLabel] : []), readFrom, "Save", "Cancel"];
+    const choice = await ctx.ui.select(`Permissions for ${accountName(status)}`, items);
     if (choice === undefined || choice === "Cancel") return undefined;
     if (choice === "Save") return entry;
+    if (notifyLabel && choice === notifyLabel) {
+      if (entry.notifications) {
+        delete entry.notifications;
+      } else if (
+        await ctx.ui.confirm(
+          "Enable in-session notifications?",
+          "While Pi is open, new messages pushed by this account's local bridge appear as untrusted notifications in chat (no polling). Notifications never start a turn, never reply, respect Read only from, and stop when Pi closes.",
+        )
+      ) {
+        entry.notifications = true;
+      }
+      continue;
+    }
     if (choice === readFrom) {
       const value = await ctx.ui.input("Conversations the model may read (IDs, comma-separated; empty for all)", entry.readFrom?.join(", ") ?? "");
       if (value !== undefined) entry.readFrom = splitList(value).length ? splitList(value) : undefined;

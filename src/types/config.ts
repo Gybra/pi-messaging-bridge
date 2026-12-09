@@ -10,6 +10,8 @@ export type AccountConfig = {
   readFrom?: string[];
   /** Gmail / Asana: the account's OAuth Client ID (not a secret; the secret is in a private file or environment variable). */
   clientId?: string;
+  /** WhatsApp / Telegram: show in-session notifications when new messages arrive (opt-in, off by default). */
+  notifications?: boolean;
 };
 
 /** The bridge executable this package runs for WhatsApp and Telegram accounts (absolute paths). */
