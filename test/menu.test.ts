@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { getKeybindings, visibleWidth } from "@earendil-works/pi-tui";
 import { editAccount, messagingMenu, pickChats } from "../src/menu.ts";
 import { createRegistry } from "../src/registry.ts";
 import type { BridgeAccounts } from "../src/types/bridges.ts";
@@ -327,4 +328,119 @@ test("the chat picker toggles, searches, adds by ID or WhatsApp phone number, es
   const offline = ui(["[x] 42", "Done"]);
   assert.deepEqual(await pickChats(offline.ctx, "x", "telegram", ["42"], async () => Promise.reject(new Error("down"))), [], "an emptied filter allows no chat");
   assert.match(offline.titles[0], /could not be listed/);
+});
+
+test("the chat picker keeps the cursor position when toggling in a long TUI list", async () => {
+  const chats = Array.from({ length: 20 }, (_, i) => ({ id: String(i + 1), name: `Chat ${i + 1}`, kind: "contact" as const }));
+  const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
+  const steps: ((c: { render(w: number): string[]; handleInput?(d: string): void }) => void)[] = [
+    // Step 1: scroll down to Chat 12 (5 actions + 11 chats = 16 downs) and toggle it on.
+    (c) => {
+      for (let i = 0; i < 16; i++) c.handleInput!("\x1b[B");
+      c.handleInput!("\r");
+    },
+    // Step 2: should reopen right on [x] Chat 12 (not at the top); move down 1 to Chat 13 and toggle it on.
+    (c) => {
+      const rendered = c.render(100).join("\n");
+      assert.match(rendered, /→ \[x\] Chat 12 · contact · 12/);
+      c.handleInput!("\x1b[B");
+      c.handleInput!("\r");
+    },
+    // Step 3: should reopen right on [x] Chat 13; press Esc to cancel or jump to Done (17 ups -> Done).
+    (c) => {
+      const rendered = c.render(100).join("\n");
+      assert.match(rendered, /→ \[x\] Chat 13 · contact · 13/);
+      for (let i = 0; i < 17; i++) c.handleInput!("\x1b[A");
+      c.handleInput!("\r");
+    },
+  ];
+  let step = 0;
+  const ctx = {
+    mode: "tui",
+    hasUI: true,
+    ui: {
+      select: async () => {
+        throw new Error("should use custom selector in TUI");
+      },
+      input: async () => "",
+      confirm: async () => true,
+      notify: () => {},
+      custom: async (factory: (tui: { requestRender(): void }, theme: unknown, keys: unknown, done: (v: unknown) => void) => { render(w: number): string[]; handleInput?(d: string): void }) =>
+        new Promise((resolve) => {
+          const component = factory({ requestRender() {} }, theme, {}, resolve);
+          steps[step++]!(component);
+        }),
+    },
+  } as never;
+  const picked = await pickChats(ctx, "Notify only from", "telegram", undefined, async () => chats);
+  assert.deepEqual(picked, ["12", "13"]);
+});
+
+test("the TUI chat picker distinguishes long names, wraps titles for mouse clicks, supports j/k, clips width 1 and reports blocked status", async () => {
+  const longName = "A".repeat(60);
+  const chats = [
+    { id: "user:111111", name: longName, kind: "contact" as const },
+    { id: "user:222222", name: longName, kind: "contact" as const },
+  ];
+  const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
+  const customOpts: unknown[] = [];
+  type Comp = { render(w: number): string[]; handleInput?(d: string): void; handleMouse?(e: { type: string; button?: string; y: number; x: number }): unknown };
+  const steps: ((c: Comp) => void)[] = [
+    (c) => {
+      // Width 1 must never emit a line wider than 1 column.
+      for (const line of c.render(1)) assert.ok(visibleWidth(line) <= 1, `overwide at width 1: ${JSON.stringify(line)}`);
+      // Long title with a newline wraps cleanly and keeps the empty-state meaning visible.
+      const at80 = c.render(80);
+      const joined = at80.join("\n");
+      assert.match(joined, /none chosen = all chats/);
+      // Navigate with j to the two 60-char contacts (5 actions -> first contact at index 5) and verify both IDs are distinguishable on screen.
+      for (let i = 0; i < 5; i++) c.handleInput!("j");
+      assert.match(c.render(80).join("\n"), /user:111111/);
+      c.handleInput!("j");
+      assert.match(c.render(80).join("\n"), /user:222222/);
+      c.handleInput!("k");
+      assert.match(c.render(80).join("\n"), /user:111111/);
+      // Select user:111111.
+      c.handleInput!("\r");
+    },
+    (c) => {
+      // Click the first option ("Done") using its actual rendered row after the wrapped multi-line title.
+      const lines = c.render(50);
+      const doneRow = lines.findIndex((l) => l.includes("Done"));
+      assert.ok(doneRow > 3, "long title wrapped to multiple lines");
+      c.handleMouse!({ type: "press", button: "left", x: 2, y: doneRow });
+      c.handleMouse!({ type: "click", button: "left", x: 2, y: doneRow });
+    },
+  ];
+  let step = 0;
+  const ctx = {
+    mode: "tui",
+    hasUI: true,
+    ui: {
+      select: async () => {
+        throw new Error("should use custom selector in TUI");
+      },
+      input: async () => "",
+      confirm: async () => true,
+      notify: () => {},
+      custom: async (factory: (tui: { requestRender(): void }, theme: unknown, keys: unknown, done: (v: unknown) => void) => Comp, opts?: unknown) => {
+        customOpts.push(opts);
+        return new Promise((resolve) => {
+          const component = factory({ requestRender() {} }, theme, {}, resolve);
+          steps[step++]!(component);
+        });
+      },
+    },
+  } as never;
+  const kb = getKeybindings();
+  const prevBindings = kb.getUserBindings();
+  kb.setUserBindings({ ...prevBindings, "tui.select.down": "j", "tui.select.up": "k" });
+  let picked: unknown;
+  try {
+    picked = await pickChats(ctx, "Read only from (Very Long Account\nName Label)", "telegram", undefined, async () => chats);
+  } finally {
+    kb.setUserBindings(prevBindings);
+  }
+  assert.deepEqual(picked, ["user:111111"]);
+  assert.deepEqual(customOpts[0], { blocked: { kind: "question", message: "Choose chats in /messaging" } });
 });

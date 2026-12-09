@@ -2,6 +2,7 @@
 // disconnect; and uninstalling the whole package. Only the user reaches it; no tool can change
 // accounts or permissions.
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { SelectList, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { isAccountName, OPERATIONS, withAccount } from "./config.ts";
 import { DEFAULT_ACCOUNT, serverName } from "./bridges/instance.ts";
 import { escapeReviewText } from "./bridges/telegram/review.ts";
@@ -325,8 +326,84 @@ const splitList = (value: string) => [...new Set(value.split(",").map((s) => s.t
 
 const CANCELLED = Symbol("cancelled");
 const KIND_LABEL = { contact: "contact", group: "group", channel: "channel", saved: "saved messages" } as const;
+const PICKER_VISIBLE = 10;
 // A chat name or ID comes from other people: one escaped line, never terminal control sequences.
 const escapedLine = (text: string) => escapeReviewText(text.replace(/[\r\n]+/g, " ")).text;
+
+/** Shows a selector starting at `initialIndex`, so toggling a chat in a long list stays in place. */
+async function selectAt(ctx: ExtensionCommandContext, title: string, options: string[], initialIndex: number): Promise<string | undefined> {
+  if (ctx.mode !== "tui" || !ctx.hasUI || typeof ctx.ui.custom !== "function" || !options.length) {
+    return ctx.ui.select(title, options);
+  }
+  return ctx.ui.custom<string | undefined>((tui, theme, _keybindings, done) => {
+    let finished = false;
+    const finish = (value: string | undefined) => {
+      if (finished) return;
+      finished = true;
+      done(value);
+    };
+    const list = new SelectList(
+      options.map((label, i) => ({ value: String(i), label })),
+      PICKER_VISIBLE,
+      {
+        selectedPrefix: (t) => theme.fg("accent", t),
+        selectedText: (t) => theme.fg("accent", t),
+        description: (t) => theme.fg("muted", t),
+        scrollInfo: (t) => theme.fg("muted", t),
+        noMatch: (t) => theme.fg("muted", t),
+      },
+    );
+    let currentIndex = Math.max(0, Math.min(initialIndex, options.length - 1));
+    list.setSelectedIndex(currentIndex);
+    list.onSelectionChange = (item) => {
+      currentIndex = Number(item.value);
+    };
+    list.onSelect = (item) => finish(options[Number(item.value)]);
+    list.onCancel = () => finish(undefined);
+    let listStartY = 3; // top border, wrapped title lines, blank line
+    const component: Component & { capturesViewportInput: boolean; handleMouse(event: TuiMouseEvent): ReturnType<SelectList["handleMouse"]> } = {
+      capturesViewportInput: true,
+      render(width) {
+        const w = Math.max(1, width);
+        const rule = theme.fg("border", "─".repeat(w));
+        const titleLines = wrapTextWithAnsi(theme.fg("accent", theme.bold(escapedLine(title))), w);
+        listStartY = 1 + titleLines.length + 1;
+        const selected = options[currentIndex] ?? "";
+        const detail = visibleWidth(selected) > w - 4 ? ["", ...wrapTextWithAnsi(theme.fg("muted", selected), w)] : [];
+        const lines = [
+          rule,
+          ...titleLines,
+          "",
+          ...list.render(w),
+          ...detail,
+          "",
+          theme.fg("dim", truncateToWidth("↑↓/jk navigate  enter select  esc cancel", w, "")),
+          rule,
+        ];
+        return lines.map((line) => truncateToWidth(line, w, ""));
+      },
+      handleInput(data) {
+        if (data === "j" || data === "k") {
+          currentIndex = data === "j" ? (currentIndex === options.length - 1 ? 0 : currentIndex + 1) : currentIndex === 0 ? options.length - 1 : currentIndex - 1;
+          list.setSelectedIndex(currentIndex);
+        } else {
+          list.handleInput(data);
+        }
+        if (!finished) tui.requestRender();
+      },
+      handleMouse(event) {
+        if (event.type !== "wheel" && event.y < listStartY) return undefined;
+        const result = list.handleMouse({ ...event, y: event.y - listStartY });
+        if (result?.handled && !finished) tui.requestRender();
+        return result;
+      },
+      invalidate() {
+        list.invalidate();
+      },
+    };
+    return component;
+  }, { blocked: { kind: "question", message: "Choose chats in /messaging" } });
+}
 
 /**
  * Lets the user tick chats from the account's recent ones (or add an ID, or a WhatsApp phone number).
@@ -358,6 +435,7 @@ export async function pickChats(
   }
   let touched = false;
   let filter = "";
+  let selectedIndex = 0;
   const DONE = "Done";
   const ALL = "All chats (no filter)";
   const SEARCH = "Search by name…";
@@ -388,13 +466,15 @@ export async function pickChats(
     const header = `${title}: ${chosen.size ? `${chosen.size} chosen` : empty}${filter ? ` · filter "${escapedLine(filter)}"` : ""}${note}`;
     // Actions first: Pi's selector shows ten rows at a time and opens at the top.
     const items = [DONE, SEARCH, BY_ID, ...(provider === "whatsapp" ? [BY_PHONE] : []), ALL, CANCEL, ...rows.keys()];
-    const choice = await ctx.ui.select(header, items);
+    const choice = await selectAt(ctx, header, items, selectedIndex);
     if (choice === undefined || choice === CANCEL) return CANCELLED;
+    selectedIndex = Math.max(0, items.indexOf(choice));
     // Done never widens a filter: an emptied one allows no chat; only "All chats" removes it.
     if (choice === DONE) return chosen.size ? [...chosen] : unrestricted ? undefined : [];
     if (choice === ALL) return undefined;
     if (choice === SEARCH) {
       filter = ((await ctx.ui.input("Show chats whose name contains", filter)) ?? "").trim().toLowerCase();
+      selectedIndex = 0;
       continue;
     }
     if (choice === BY_ID) {
