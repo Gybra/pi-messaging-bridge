@@ -579,7 +579,7 @@ export function createNotifier(deps: NotifierDeps): Notifier {
                 // A message unambiguously newer than watcher startup (a later second) arrived after opt-in,
                 // e.g. while earlier connection attempts failed: deliver it instead of seeding it as old.
                 const firstMs = c.timestamp ? Date.parse(c.timestamp) : NaN;
-                if (!c.outgoing && !Number.isNaN(firstMs) && firstMs >= startedAtSec + 1000 && !delivered.has(dedupKey)) {
+                if (c.outgoing === false && !Number.isNaN(firstMs) && firstMs >= startedAtSec + 1000 && !delivered.has(dedupKey)) {
                   emitOne(c.conversationId, c.messageId, c.timestamp, { chatName: c.chatName, sender: c.sender, text: c.text, media: c.media });
                   continue;
                 }
@@ -587,7 +587,8 @@ export function createNotifier(deps: NotifierDeps): Notifier {
                 continue;
               }
               if (delivered.has(dedupKey) || baseline.has(dedupKey)) continue;
-              if (c.outgoing) {
+              // Unknown direction (missing or malformed field) is never delivered as incoming.
+              if (c.outgoing !== false) {
                 addBounded(delivered, dedupKey);
                 continue;
               }

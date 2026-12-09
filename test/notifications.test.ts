@@ -1165,6 +1165,7 @@ test("message received after opt-in but before the first successful stream is de
           { jid: "same@s.whatsapp.net", name: "Same", last_message: { id: "same-1", content: "ambiguous", is_from_me: false, timestamp: "2026-12-09T12:00:00Z" } },
           { jid: "mine@s.whatsapp.net", name: "Mine", last_message: { id: "mine-1", content: "own", is_from_me: true, timestamp: "2026-12-09T12:00:02Z" } },
           { jid: "new@s.whatsapp.net", name: "New", last_message: { id: "new-1", sender_name: "Nia", content: "while offline", is_from_me: false, timestamp: "2026-12-09T12:00:02Z" } },
+          { jid: "dir@s.whatsapp.net", name: "NoDir", last_message: { id: "nodir-1", content: "direction unknown", timestamp: "2026-12-09T12:00:02Z" } },
         ]),
       );
       return;
