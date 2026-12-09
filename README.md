@@ -68,7 +68,7 @@ Disconnecting a mailbox forgets its Client ID and deletes the secret Pi saved. P
 
 Asana uses Asana's official MCP server V2 (`https://mcp.asana.com/v2/mcp`), signed in through Pi with an **Asana MCP** app you create in your own Asana Developer Console; nothing is shared with this package's author.
 
-**Already have an Asana MCP server in an `mcp.json`?** With 0.3 installed, every server whose normalized Pi tool prefix starts with `asana_` — such as `asana`, `asana-work` or `asana_work` — that is not one of its accounts is blocked, reads included, so no call skips the permissions. Remove that entry, restart Pi and connect the workspace from `/messaging`. If you rename it instead to a name outside that prefix (for example `work-tasks`) to keep it, its tools are outside this package: no permission check and no review of what it posts. `/messaging` › Asana › **Connect an account** walks you through it:
+**Already have an Asana MCP server in an `mcp.json`?** With this package installed, every server whose normalized Pi tool prefix starts with `asana_` — such as `asana`, `asana-work` or `asana_work` — that is not one of its accounts is blocked, reads included, so no call skips the permissions. Remove that entry, restart Pi and connect the workspace from `/messaging`. If you rename it instead to a name outside that prefix (for example `work-tasks`) to keep it, its tools are outside this package: no permission check and no review of what it posts. `/messaging` › Asana › **Connect an account** walks you through it:
 
 1. Open [Asana Developer Console](https://app.asana.com/0/my-apps) and click **Create new app**.
 2. Choose **Asana MCP** (not a standard API app), accept the API terms and create it.

@@ -357,7 +357,7 @@ AGENTS.md was copied faithfully from pi-tg; these rules conflicted with the requ
 - **Facade mapping:** a fake `ctx.executeTool` records calls and returns fixtures shaped like the bridges' Go structs and the vendors' documented schemas, with fictional identifiers only.
 - **Review:** escaping (control, bidi, zero-width), Cancel default, non-TUI denial, one-at-a-time, no retry after uncertain result.
 - **Config/guard:** exact-keys validation, 0600 atomic writes, blocked model access to config and `mcp-auth.json` (paths spelled with `~`, `$HOME`, `\`).
-- **No secret leakage:** errors and notifications never contain tokens, client secrets or message text.
+- **No secret leakage:** errors and status lines never contain tokens, client secrets or message text; bridge events carry only identifiers, and the opt-in WhatsApp/Telegram notifications may show a short message preview (inside the untrusted-data envelope) but never credentials.
 - **Manual verification** (maintainer-approved, real accounts): Telegram Saved Messages only, Gmail to self, an Asana comment on a private test task; recorded in a `docs/manual-verification.md` like the bridges.
 
 ## 14. Complexity estimate
