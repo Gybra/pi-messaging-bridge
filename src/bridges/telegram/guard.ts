@@ -33,10 +33,15 @@ export function protectedTelegramCall(event: { toolName: string; input: Record<s
   const installDir = normalize(paths.installDir);
   // The install directory also matches by its name, so ~ or $HOME spellings are caught.
   const protectedRoots = [...dataRoots, installDir, installDir.split("/").pop() ?? "", "pi-tg-bridge", "pi-tg.json"].filter(Boolean);
-  const parents = [...DATA_DIR_SUFFIXES, normalize(paths.dataDir)].filter(Boolean).map((dir) => dir.slice(0, dir.lastIndexOf("/"))).filter(Boolean);
+  // The names of the folders that hold the data directory ("share", "Application Support", "Local"…).
+  const parents = [...DATA_DIR_SUFFIXES, normalize(paths.dataDir)]
+    .filter(Boolean)
+    .map((dir) => dir.slice(0, dir.lastIndexOf("/")))
+    .map((parent) => new RegExp(`(^|[/\\s"'=])${escapeRegExp(parent.slice(parent.lastIndexOf("/") + 1))}($|[/\\s"';|&<>])`));
   // ".." can join a parent folder and the bridge's folder in endless spellings (spaces, quotes,
-  // nested shells). Instead of resolving them, text with a ".." segment that names both is blocked.
-  const viaDotDot = (text: string) => DOT_DOT.test(text) && DATA_NAME.test(text) && parents.some((parent) => text.includes(parent));
+  // nested shells, detours such as ".local/bin/../share"). Instead of resolving them, text with a
+  // ".." segment that names the bridge's folder and the folder holding it is blocked.
+  const viaDotDot = (text: string) => DOT_DOT.test(text) && DATA_NAME.test(text) && parents.some((parent) => parent.test(text));
   const exposes = (written: string): boolean => {
     let text = written;
     // The outbox holds files staged for sending (each still reviewed by the user) and
@@ -47,7 +52,9 @@ export function protectedTelegramCall(event: { toolName: string; input: Record<s
     }
     return protectedRoots.some((root) => text.includes(root)) || (field === "command" && PROTECTED_COMMAND.test(text)) || viaDotDot(text);
   };
-  if (exposes(normalize(value))) {
+  // A command is also checked as the shell reads it, without quotes and backslashes: `tg-mcp 'logout'`.
+  const unquoted = normalize(value.replace(/["'\\]/g, ""));
+  if (exposes(normalize(value)) || (field === "command" && PROTECTED_COMMAND.test(unquoted))) {
     return "Blocked: the Telegram bridge's session, credentials, login and pairing are off limits to the model. Only the bridge's outbox and downloads folders may be used. Ask the user to do this themselves.";
   }
   return undefined;

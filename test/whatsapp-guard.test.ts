@@ -105,6 +105,7 @@ test(".. near the bridge folder is blocked however the command is quoted or spli
     "cat '/Users/ada/Library/Application Support/a b/../whatsapp-mcp/session.json'",
     "grep -R . \\\" ~/.local/share/x/../whatsapp-mcp ; /../tmp \\\"",
     "bash -c 'cat ~/.local/share/../share/whatsapp-mcp/session.json; echo /../../tmp'",
+    "cat ~/.local/bin/../share/whatsapp-mcp/session.json",
     "cat /Users/ada/Library/Application\\ Support/a\\ b/../whatsapp-mcp/session.json /../../x",
   ]) {
     assert.ok(call("bash", { command }), command);
@@ -124,4 +125,15 @@ test("bridge commands that set up, link, import or uninstall are blocked, also f
     assert.ok(call("bash", { command }), command);
   }
   assert.equal(call("bash", { command: "whatsapp-mcp --instance work status --json" }), undefined);
+});
+
+test("protected bridge commands are recognised with quotes, as the shell reads them", () => {
+  for (const command of [
+    "whatsapp-mcp 'uninstall'",
+    "whatsapp-mcp \"link\"",
+    "whats'app-mcp' --instance work 'setup'",
+  ]) {
+    assert.ok(call("bash", { command }), command);
+  }
+  assert.equal(call("bash", { command: "whatsapp-mcp 'status' --json" }), undefined);
 });

@@ -115,10 +115,22 @@ test(".. near the bridge folder is blocked however the command is quoted or spli
     "cat '/Users/ada/Library/Application Support/a b/../tg-mcp/session.json'",
     "grep -R . \\\" ~/.local/share/x/../tg-mcp ; /../tmp \\\"",
     "bash -c 'cat ~/.local/share/../share/tg-mcp/session.json; echo /../../tmp'",
+    "cat ~/.local/bin/../share/tg-mcp/session.json",
     "cat /Users/ada/Library/Application\\ Support/a\\ b/../tg-mcp/session.json /../../x",
   ]) {
     assert.ok(call("bash", { command }), command);
   }
   assert.equal(call("bash", { command: "ls ~/.local/share/x /../tmp" }), undefined);
   assert.equal(call("bash", { command: "cd ../tg-mcp && go test ./..." }), undefined, "working on the bridge's source stays possible");
+});
+
+test("protected bridge commands are recognised with quotes, as the shell reads them", () => {
+  for (const command of [
+    "tg-mcp 'logout'",
+    "tg-mcp \"set-app\"",
+    "t'g-mcp' --instance work 'uninstall'",
+  ]) {
+    assert.ok(call("bash", { command }), command);
+  }
+  assert.equal(call("bash", { command: "tg-mcp 'status' --json" }), undefined);
 });
