@@ -12,11 +12,14 @@ import { escapeReviewText } from "../bridges/telegram/review.ts";
 const CLIENT_SECRET = /^[A-Za-z0-9_-]{10,200}$/;
 const MAX_CLIENT_FILE = 64 * 1024;
 export const CLIENT_FILE = /^client_secret_.*\.json$/;
+/** A downloaded client file named anywhere in a path or a shell command, also "client_secret_… (1).json". */
+export const NAMES_CLIENT_FILE = /client_secret_[^/\\]*?\.json/i;
 
 type Client = { clientId: string; clientSecret: string };
 
-/** A path as the terminal may show it: control and invisible characters made visible. */
-export const shownPath = (path: string) => escapeReviewText(path.replace(/\s+/g, " ")).text;
+/** A path as the terminal may show it: spaces kept, every control or invisible character (tabs and line breaks too) made visible. */
+export const shownPath = (path: string) =>
+  escapeReviewText(path.replace(/[\t\n]/g, (c) => `⟨U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}⟩`)).text;
 
 const notAClientFile = (path: string) => new Error(`${shownPath(basename(path))} is not the file of a Desktop app OAuth client`);
 
@@ -24,7 +27,8 @@ const notAClientFile = (path: string) => new Error(`${shownPath(basename(path))}
 export async function readClientFile(path: string): Promise<Client> {
   let handle;
   try {
-    handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    // Not through a link, and without waiting: opening a named pipe for reading would block until a writer comes.
+    handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   } catch {
     throw notAClientFile(path);
   }
@@ -72,7 +76,14 @@ export async function newestClientFile(dir: string): Promise<string | undefined>
 export function secretStore(dir: string) {
   const file = (account: string) => join(dir, `${account}.json`);
 
+  /** Whether the folder is missing or a real folder: never act through a link put in its place. */
+  async function safeDir(): Promise<boolean> {
+    const info = await lstat(dir).catch(() => undefined);
+    return info === undefined || info.isDirectory();
+  }
+
   async function read(account: string): Promise<Client | undefined> {
+    if (!(await safeDir())) return undefined;
     try {
       const value = JSON.parse(await readFile(file(account), "utf8")) as { clientId?: unknown; clientSecret?: unknown };
       return isClient({ client_id: value.clientId, client_secret: value.clientSecret }) ? { clientId: value.clientId as string, clientSecret: value.clientSecret as string } : undefined;
@@ -105,7 +116,10 @@ export function secretStore(dir: string) {
     },
     read,
     write,
-    remove: (account: string) => rm(file(account), { force: true }),
+    async remove(account: string): Promise<void> {
+      if (!(await safeDir())) throw new Error(`${shownPath(dir)} is not a folder`);
+      await rm(file(account), { force: true });
+    },
     removeAll: () => rm(dir, { recursive: true, force: true }),
   };
 }

@@ -380,7 +380,7 @@ AGENTS.md was copied faithfully from pi-tg; these rules conflicted with the requ
 | D2 | C1: Gmail/Asana approval model | **Decided:** (a) in-process review in the TUI |
 | D3 | Facade exposure | **Decided:** `codemode` |
 | D4 | New-message notifications | **Decided:** push from whatsapp-mcp/tg-mcp (events protocol v1, released in v0.2.0); Gmail polled every 5 min; none for Asana |
-| D5 | Client secret storage | **Decided:** environment variable on every OS; **amended 2026-12-09 for Gmail:** or a private file of this package (`pi-messaging-bridge-gmail/<account>.secret`, 0600 in a 0700 folder) filled from Google's downloaded client file, passed to Pi in the in-memory registration; the variable wins when set |
+| D5 | Client secret storage | **Decided:** environment variable on every OS; **amended 2026-12-09 for Gmail:** or a private file of this package (`pi-messaging-bridge-gmail/<account>.json`, 0600 in a 0700 folder) filled from Google's downloaded client file, passed to Pi in the in-memory registration; the variable wins when set |
 | D6 | Gmail: Personal-mode client for `@gmail.com`, Internal client for Workspace; accept that the MCP server's scopes include modify/compose | **Decided:** yes; SDK read-only fallback only if asked |
 | D7 | Asana replaces Slack, which the maintainer does not use | **Decided:** the user's own Asana MCP app, one account per workspace; the only write is a comment on a task, after review |
 | D9 | WhatsApp/Telegram setup, login, approval, uninstall | **Decided:** absorbed into this package (code copied from pi-whatsapp/pi-tg); pi-whatsapp and pi-tg stay maintained and unchanged |

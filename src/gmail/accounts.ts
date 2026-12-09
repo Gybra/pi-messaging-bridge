@@ -8,7 +8,7 @@ import { DEFAULT_ACCOUNT } from "../bridges/instance.ts";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { CLIENT_FILE, newestClientFile, readClientFile, secretStore, shownPath } from "./client-file.ts";
+import { NAMES_CLIENT_FILE, newestClientFile, readClientFile, secretStore, shownPath } from "./client-file.ts";
 import { forgetMailbox, gmail } from "../providers/gmail/index.ts";
 import { gmailWriteProblem, isGmailWrite, reviewGmail } from "../review.ts";
 import type { BridgeAccounts } from "../types/bridges.ts";
@@ -239,14 +239,29 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
         return ctx.ui.notify("That is neither a client file nor a Google OAuth Client ID, which looks like 1234567890-abc123.apps.googleusercontent.com. Nothing was changed.", "error");
       }
       const saved = { ...(entry(account) ?? { provider: "gmail" as const, account, permissions: ["read" as const] }), clientId };
-      // The settings and the saved secret change together: if the settings cannot be saved, the previous pair stays.
+      // The settings and the saved secret change together: if the settings are not saved, the previous pair stays.
       const previous = await secrets.read(account);
+      let wrote = false;
       try {
-        if (secret) await secrets.write(account, { clientId, clientSecret: secret });
+        if (secret) {
+          await secrets.write(account, { clientId, clientSecret: secret });
+          wrote = true;
+        }
         await deps.save(withAccount(deps.config(), saved));
       } catch (error) {
-        if (secret) await (previous ? secrets.write(account, previous) : secrets.remove(account)).catch(() => undefined);
-        return ctx.ui.notify(`The Gmail account could not be saved (${(error as Error).message}). Nothing was changed.`, "error");
+        const why = (error as Error).message;
+        // Saving writes the settings, then refreshes Pi: a refresh failure leaves the new pair committed.
+        if (entry(account)?.clientId === clientId) {
+          return ctx.ui.notify(`The Gmail account was saved, but Pi could not refresh its servers (${why}): choose Check the setup.`, "warning");
+        }
+        if (wrote) {
+          try {
+            await (previous ? secrets.write(account, previous) : secrets.remove(account));
+          } catch (undo) {
+            return ctx.ui.notify(`The Gmail account could not be saved (${why}), and its saved secret could not be put back (${(undo as Error).message}): choose Check the setup.`, "error");
+          }
+        }
+        return ctx.ui.notify(`The Gmail account could not be saved (${why}). Nothing was changed.`, "error");
       }
       const name = server(account);
       const allowed = saved.permissions.join(", ") || "nothing";
@@ -285,7 +300,11 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
       if (!go) return;
       await deps.save(withoutAccount(deps.config(), "gmail", account));
       unregister(account);
-      await secrets.remove(account);
+      try {
+        await secrets.remove(account);
+      } catch (error) {
+        return ctx.ui.notify(`Disconnected the Gmail account "${named(account)}", but its saved secret could not be deleted (${(error as Error).message}).`, "warning");
+      }
       ctx.ui.notify(`Disconnected the Gmail account "${named(account)}".`, "info");
     },
 
@@ -331,12 +350,7 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
       const target = PATH_TOOLS.has(event.toolName) ? event.input.path : SHELL_TOOLS.has(event.toolName) ? event.input.command : undefined;
       if (typeof target !== "string") return undefined;
       const text = target.toLowerCase();
-      const names = text.split(/[\s'"\\/]+/);
-      if (
-        text.includes(SECRETS_DIR) ||
-        names.some((name) => CLIENT_FILE.test(name)) ||
-        (SHELL_TOOLS.has(event.toolName) && /pi_messaging_gmail\w*client_secret/.test(text))
-      ) {
+      if (text.includes(SECRETS_DIR) || NAMES_CLIENT_FILE.test(text) || (SHELL_TOOLS.has(event.toolName) && /pi_messaging_gmail\w*client_secret/.test(text))) {
         return "Blocked: Gmail OAuth Client Secrets (Pi's saved copies, downloaded client_secret_*.json files and their environment variables) are off limits to the model.";
       }
       return undefined;

@@ -10,7 +10,7 @@ Named after the bridges' `docs/threat-model.md` convention. WhatsApp, Telegram a
 | Approval signing keys | This package's process memory: one key per provider per Pi process, paired with each account's bridge, never stored | This package (code copied from pi-whatsapp / pi-tg) |
 | Downloaded bridge executables | `~/.pi/agent/pi-messaging-bridge-whatsapp`, `…-telegram`, checksum-verified | This package |
 | Gmail / Asana OAuth tokens | `~/.pi/agent/mcp-auth.json` (0600) | Pi |
-| Gmail / Asana OAuth client secrets | Environment variables, referenced as `${VAR}`; for Gmail also `~/.pi/agent/pi-messaging-bridge-gmail/<account>.secret` (0600, folder 0700), deleted on disconnect and uninstall | User / this package |
+| Gmail / Asana OAuth client secrets | Environment variables, referenced as `${VAR}`; for Gmail also `~/.pi/agent/pi-messaging-bridge-gmail/<account>.json` (0600, folder 0700), deleted on disconnect and uninstall | User / this package |
 | Gmail notification refresh token (`gmail.metadata`), planned: notifications are deferred | This package's token file (0600, atomic writes) | This package |
 | Bridge API tokens (read for notifications) | Bridge data dirs; read in memory, never copied | whatsapp-mcp / tg-mcp |
 | Permissions, read allowlists, account aliases | `~/.pi/agent/pi-messaging-bridge.json` (0600, no secrets) | This package |

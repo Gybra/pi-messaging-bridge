@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -106,9 +107,9 @@ test("connecting asks the Client ID, saves it read-only and says how to sign in"
 
 // A fictional Desktop app client file, as Google's "Download JSON" saves it.
 const SECRET_VALUE = "GOCSPX-fictional0123456789";
-const clientFile = (dir: string, name = "client_secret_123.apps.googleusercontent.com.json", kind = "installed", secret = SECRET_VALUE) => {
+const clientFile = (dir: string, name = "client_secret_123.apps.googleusercontent.com.json", kind = "installed", secret = SECRET_VALUE, clientId = CLIENT_ID) => {
   const path = join(dir, name);
-  writeFileSync(path, JSON.stringify({ [kind]: { client_id: CLIENT_ID, client_secret: secret, redirect_uris: ["http://localhost"] } }));
+  writeFileSync(path, JSON.stringify({ [kind]: { client_id: clientId, client_secret: secret, redirect_uris: ["http://localhost"] } }));
   return path;
 };
 
@@ -182,6 +183,8 @@ test("disconnecting deletes the saved secret; uninstalling deletes every one; th
     ["grep", { pattern: "x", path: dir }],
     ["read", { path: file }],
     ["bash", { command: `jq . "${file}"` }],
+    ["read", { path: "~/Downloads/client_secret_123 (1).json" }],
+    ["bash", { command: 'cat "$HOME/Downloads/client_secret_123 (2).json"' }],
   ] as const) {
     assert.match(env.accounts.guard({ toolName, input })!, /are off limits to the model/, toolName);
   }
@@ -208,6 +211,13 @@ test("the client file is looked for after the steps, links and big files are ref
     await other.accounts.connect(flow.ctx, "default");
     assert.match(flow.notices[0], /is not the file of a Desktop app OAuth client/, path);
   }
+  // A named pipe is refused at once instead of waiting for a writer.
+  const fifo = join(other.downloads, "client_secret_pipe.json");
+  execFileSync("mkfifo", [fifo]);
+  const piped = fakeCtx({ input: [fifo] });
+  await other.accounts.connect(piped.ctx, "default");
+  assert.match(piped.notices[0], /is not the file of a Desktop app OAuth client/);
+  execFileSync("rm", [fifo]);
   // Only regular files are offered: the link is skipped, the big file is offered and refused.
   const offered = fakeCtx({ input: [undefined] });
   await other.accounts.connect(offered.ctx, "default");
@@ -218,6 +228,14 @@ test("the client file is looked for after the steps, links and big files are ref
   const shown = fakeCtx({ input: [undefined] });
   await odd.accounts.connect(shown.ctx, "default");
   assert.ok(shown.shown[1].includes("client_secret_⟨U+001B⟩[2Jx.json") && !shown.shown[1].includes("\u001b"));
+  // Spaces are kept as they are, so the path shown is the path on disk; of two files the newest is offered.
+  const two = setupAccounts({ version: 1, accounts: [] }, {});
+  const older = clientFile(two.downloads, "client_secret_a.json");
+  utimesSync(older, new Date(1000), new Date(1000));
+  clientFile(two.downloads, "client_secret_b  (1).json");
+  const pick = fakeCtx({ input: [undefined] });
+  await two.accounts.connect(pick.ctx, "default");
+  assert.ok(pick.shown[1].includes("client_secret_b  (1).json"), "both spaces kept, newest offered");
 });
 
 test("a secret is used only with its own Client ID, and a failed save keeps the previous pair", { skip: process.platform === "win32" }, async () => {
@@ -242,11 +260,45 @@ test("a secret is used only with its own Client ID, and a failed save keeps the 
     },
     env: {},
   });
-  const replacement = clientFile(failing.downloads, "client_secret_new.json", "installed", "GOCSPX-anotherclient0123");
+  const replacement = clientFile(failing.downloads, "client_secret_new.json", "installed", "GOCSPX-anotherclient0123", "999-other.apps.googleusercontent.com");
   const flow = fakeCtx({ input: [replacement] });
   await broken.connect(flow.ctx, "default");
   assert.match(flow.notices.at(-1)!, /could not be saved \(disk full\)\. Nothing was changed\./);
   assert.equal(readFileSync(join(failing.agentDir, SECRETS_DIR, "default.json"), "utf8"), before);
+  // Saved, then Pi's refresh failed: the new pair is committed and kept, and the notice says so.
+  let persisted = failing.config();
+  const refreshing = createGmailAccounts(failing.pi as never, {
+    agentDir: failing.agentDir,
+    downloads: failing.downloads,
+    config: () => persisted,
+    save: async (next) => {
+      persisted = next;
+      throw new Error("refresh failed");
+    },
+    env: {},
+  });
+  const after = fakeCtx({ input: [replacement] });
+  await refreshing.connect(after.ctx, "default");
+  assert.match(after.notices.at(-1)!, /was saved, but Pi could not refresh its servers \(refresh failed\)/);
+  assert.equal(JSON.parse(readFileSync(join(failing.agentDir, SECRETS_DIR, "default.json"), "utf8")).clientId, "999-other.apps.googleusercontent.com");
+});
+
+test("a link in place of the secrets folder is never written, read or deleted through", { skip: process.platform === "win32" }, async () => {
+  const env = setupAccounts({ version: 1, accounts: [] }, {});
+  const elsewhere = mkdtempSync(join(tmpdir(), "pmb-elsewhere-"));
+  writeFileSync(join(elsewhere, "default.json"), "unrelated");
+  symlinkSync(elsewhere, join(env.agentDir, SECRETS_DIR));
+  const flow = fakeCtx({ input: [clientFile(env.downloads)] });
+  await env.accounts.connect(flow.ctx, "default");
+  assert.match(flow.notices.at(-1)!, /could not be saved \(.* is not a folder\)\. Nothing was changed\./);
+  assert.equal(readFileSync(join(elsewhere, "default.json"), "utf8"), "unrelated");
+  // Disconnecting an account does not delete through the link either.
+  const linked = setupAccounts({ version: 1, accounts: [mailbox("default")] }, {});
+  symlinkSync(elsewhere, join(linked.agentDir, SECRETS_DIR));
+  const leaving = fakeCtx({ confirm: [true] });
+  await linked.accounts.disconnect(leaving.ctx, "default");
+  assert.equal(readFileSync(join(elsewhere, "default.json"), "utf8"), "unrelated");
+  assert.match(leaving.notices.at(-1)!, /its saved secret could not be deleted \(.* is not a folder\)/);
 });
 
 test("uninstalling deletes saved secrets even when no account is left", async () => {
