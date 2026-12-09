@@ -2,7 +2,7 @@
 // disconnect; and uninstalling the whole package. Only the user reaches it; no tool can change
 // accounts or permissions.
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { SelectList, truncateToWidth, type Component, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import { SelectList, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { isAccountName, OPERATIONS, withAccount } from "./config.ts";
 import { DEFAULT_ACCOUNT, serverName } from "./bridges/instance.ts";
 import { escapeReviewText } from "./bridges/telegram/review.ts";
@@ -356,29 +356,35 @@ async function selectAt(ctx: ExtensionCommandContext, title: string, options: st
     list.setSelectedIndex(initialIndex);
     list.onSelect = (item) => finish(item.value);
     list.onCancel = () => finish(undefined);
-    const headerLines = 3; // top border, title, blank line
+    let listStartY = 3; // top border, wrapped title lines, blank line
     const component: Component & { capturesViewportInput: boolean; handleMouse(event: TuiMouseEvent): ReturnType<SelectList["handleMouse"]> } = {
       capturesViewportInput: true,
       render(width) {
         const w = Math.max(1, width);
         const rule = theme.fg("border", "─".repeat(w));
-        return [
+        const titleLines = wrapTextWithAnsi(theme.fg("accent", theme.bold(escapedLine(title))), w);
+        listStartY = 1 + titleLines.length + 1;
+        const selected = list.getSelectedItem()?.value ?? "";
+        const detail = visibleWidth(selected) > w - 4 ? ["", ...wrapTextWithAnsi(theme.fg("muted", selected), w)] : [];
+        const lines = [
           rule,
-          theme.fg("accent", theme.bold(truncateToWidth(title, w))),
+          ...titleLines,
           "",
           ...list.render(w),
+          ...detail,
           "",
-          theme.fg("dim", truncateToWidth("↑↓ navigate  enter select  esc cancel", w)),
+          theme.fg("dim", truncateToWidth("↑↓/jk navigate  enter select  esc cancel", w, "")),
           rule,
         ];
+        return lines.map((line) => truncateToWidth(line, w, ""));
       },
       handleInput(data) {
-        list.handleInput(data);
+        list.handleInput(data === "j" ? "\x1b[B" : data === "k" ? "\x1b[A" : data);
         if (!finished) tui.requestRender();
       },
       handleMouse(event) {
-        if (event.type !== "wheel" && event.y < headerLines) return undefined;
-        const result = list.handleMouse({ ...event, y: event.y - headerLines });
+        if (event.type !== "wheel" && event.y < listStartY) return undefined;
+        const result = list.handleMouse({ ...event, y: event.y - listStartY });
         if (result?.handled && !finished) tui.requestRender();
         return result;
       },
@@ -387,7 +393,7 @@ async function selectAt(ctx: ExtensionCommandContext, title: string, options: st
       },
     };
     return component;
-  });
+  }, { blocked: { kind: "question", message: "Choose chats in /messaging" } });
 }
 
 /**
