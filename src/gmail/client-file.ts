@@ -3,7 +3,7 @@
 // shown, and paths are escaped before they reach the terminal.
 import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, lstat, mkdir, open, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { isGoogleClientId } from "../config.ts";
 import { escapeReviewText } from "../bridges/telegram/review.ts";
@@ -24,33 +24,33 @@ export const shownPath = (path: string) =>
 
 const notAClientFile = (path: string) => new Error(`${shownPath(basename(path))} is not the file of a Desktop app OAuth client`);
 
-/** Reads a client file without following a link, and never more than a small file's bytes. */
-export async function readClientFile(path: string): Promise<Client> {
-  let handle;
-  try {
-    // Not through a link, and without waiting: opening a named pipe for reading would block until a writer comes.
-    handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-  } catch {
-    throw notAClientFile(path);
-  }
+/** Reads a small regular JSON file without following links or blocking on FIFOs. */
+async function readSmallJson(path: string, maxBytes: number): Promise<unknown> {
+  // Not through a link, and without waiting: opening a named pipe for reading would block until a writer comes.
+  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const info = await handle.stat();
-    if (!info.isFile() || info.size > MAX_CLIENT_FILE) throw notAClientFile(path);
-    const buffer = Buffer.alloc(MAX_CLIENT_FILE + 1);
+    if (!info.isFile() || info.size > maxBytes) throw new Error("not a small regular file");
+    const buffer = Buffer.alloc(maxBytes + 1);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    if (bytesRead > MAX_CLIENT_FILE) throw notAClientFile(path);
-    let value: unknown;
-    try {
-      value = JSON.parse(buffer.subarray(0, bytesRead).toString("utf8"));
-    } catch {
-      throw notAClientFile(path);
-    }
-    const client = (value as { installed?: Record<string, unknown> } | null)?.installed;
-    if (!isClient(client)) throw notAClientFile(path);
-    return { clientId: client.client_id, clientSecret: client.client_secret };
+    if (bytesRead > maxBytes) throw new Error("file too large");
+    return JSON.parse(buffer.subarray(0, bytesRead).toString("utf8"));
   } finally {
     await handle.close();
   }
+}
+
+/** Reads a client file without following a link, and never more than a small file's bytes. */
+export async function readClientFile(path: string): Promise<Client> {
+  let value: unknown;
+  try {
+    value = await readSmallJson(path, MAX_CLIENT_FILE);
+  } catch {
+    throw notAClientFile(path);
+  }
+  const client = (value as { installed?: Record<string, unknown> } | null)?.installed;
+  if (!isClient(client)) throw notAClientFile(path);
+  return { clientId: client.client_id, clientSecret: client.client_secret };
 }
 
 const isClient = (value: Record<string, unknown> | undefined): value is { client_id: string; client_secret: string } =>
@@ -88,8 +88,8 @@ export function secretStore(dir: string, isClientId: (value: string) => boolean 
   async function read(account: string): Promise<Client | undefined> {
     if (!(await safeDir())) return undefined;
     try {
-      const value = JSON.parse(await readFile(file(account), "utf8")) as { clientId?: unknown; clientSecret?: unknown };
-      return validPair(value) ? { clientId: value.clientId, clientSecret: value.clientSecret } : undefined;
+      const value = (await readSmallJson(file(account), MAX_CLIENT_FILE)) as { clientId?: unknown; clientSecret?: unknown } | null;
+      return value && validPair(value) ? { clientId: value.clientId, clientSecret: value.clientSecret } : undefined;
     } catch {
       return undefined;
     }

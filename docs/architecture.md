@@ -166,8 +166,8 @@ type Call = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
 | history | ✅ | ✅ | ✅ | ✅ description + comments |
 | threads | – | – | ✅ | – |
 | search | ✅ | ✅ | ✅ | ✅ |
-| contacts | ✅ | ✅ | – (participants from mail) | – |
-| unread | – | ✅ | ✅ | – (inbox notifications, to verify in S6) |
+| contacts | ✅ | ✅ | – (participants from mail) | ✅ (`search_objects`) |
+| unread | – | ✅ | ✅ | ✅ (`get_notifications`) |
 | mark_read | – | – (implicit) | ✅ | – |
 | download | ✅ | ✅ | later | later |
 | send / reply | ✅ / – | ✅ / – | ✅ / ✅ | ✅ comment / – |

@@ -1,9 +1,10 @@
 // The review of an outgoing Gmail email/draft or Asana comment in Pi's terminal, before the MCP
 // call runs. Neither has a bridge that verifies approvals: this review is the only confirmation
 // (architecture C1(a)), so a call is allowed only with arguments the review shows in full.
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import { truncateToWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
 import { DraftReview, escapeReviewText } from "./bridges/telegram/review.ts";
-import type { KnownTask } from "./providers/asana/index.ts";
+import type { KnownTask } from "./types/asana.ts";
 
 type GmailWrite = "send_message" | "create_draft";
 type ReviewLine = ConstructorParameters<typeof DraftReview>[0]["lines"][number];
@@ -21,12 +22,25 @@ const MAX_RECIPIENTS = 100;
 export const isGmailWrite = (tool: string): tool is GmailWrite => tool === "send_message" || tool === "create_draft";
 export const isAsanaWrite = (tool: string): tool is "add_comment" => tool === "add_comment";
 
+// Shared across Gmail and Asana so two interactive reviews never open on top of each other (T14).
+let pendingReviews: Promise<unknown> = Promise.resolve();
+
+/** Runs one interactive review at a time across every review-based provider. */
+export function enqueueReview(run: () => Promise<boolean>): Promise<boolean> {
+  const review = pendingReviews.then(run);
+  pendingReviews = review.catch(() => undefined);
+  return review;
+}
+
+const formatRejectedKeys = (keys: string[]) =>
+  keys.slice(0, 5).map((k) => escapeReviewText(k.replace(/[\t\n]/g, " ")).text.slice(0, 40)).join(", ") + (keys.length > 5 ? ", …" : "");
+
 /** Why a Gmail write cannot be reviewed as given, or undefined. */
 export function gmailWriteProblem(tool: GmailWrite, input: Record<string, unknown>): string | undefined {
   const extra = Object.keys(input).filter((key) => !ALLOWED.includes(key));
   const nothing = tool === "send_message" ? "Nothing was sent." : "No draft was saved.";
   if (extra.length) {
-    return `pi-messaging-bridge reviews only new plain-text Gmail messages, so ${extra.join(", ")} is not allowed (replies, HTML, attachments, signatures and sending existing drafts are not supported). ${nothing}`;
+    return `pi-messaging-bridge reviews only new plain-text Gmail messages, so ${formatRejectedKeys(extra)} is not allowed (replies, HTML, attachments, signatures and sending existing drafts are not supported). ${nothing}`;
   }
   for (const field of RECIPIENTS) {
     const value = input[field];
@@ -110,7 +124,7 @@ export async function reviewGmail(ctx: ExtensionContext, tool: GmailWrite, input
 export function asanaWriteProblem(input: Record<string, unknown>): string | undefined {
   const extra = Object.keys(input).filter((key) => !ASANA_ALLOWED.includes(key));
   if (extra.length) {
-    return `pi-messaging-bridge reviews only plain-text Asana comments, so ${extra.join(", ")} is not allowed (html_text and extra fields are not supported). Nothing was posted.`;
+    return `pi-messaging-bridge reviews only plain-text Asana comments, so ${formatRejectedKeys(extra)} is not allowed (html_text and extra fields are not supported). Nothing was posted.`;
   }
   if (typeof input.task_id !== "string" || !ASANA_GID.test(input.task_id)) {
     return "task_id must be an Asana task GID (digits only). Nothing was posted.";
@@ -152,4 +166,70 @@ export function asanaReviewLines(input: Record<string, unknown>, from: string, t
 /** Shows the exact Asana comment and resolves true only when the user approves it; an abort closes it. */
 export async function reviewAsana(ctx: ExtensionContext, input: Record<string, unknown>, from: string, task?: KnownTask, signal?: AbortSignal): Promise<boolean> {
   return showReview(ctx, asanaReviewLines(input, from, task), "Review outgoing Asana comment", "Approve and comment", signal);
+}
+
+const MAX_SECRET_INPUT = 256;
+const isPrintable = (data: string) => data.length > 0 && !/[\p{Cc}]/u.test(data);
+
+/** Masked TUI input for secrets: shows only bullets so pasted credentials never appear on screen. */
+export class SecretPrompt implements Component {
+  value = "";
+  private readonly title: string;
+  private readonly prompt: string;
+  private readonly theme: Pick<Theme, "fg" | "bold">;
+  private readonly finish: (value: string | undefined) => void;
+  private readonly requestRender: () => void;
+
+  constructor(options: { title: string; prompt: string; theme: Pick<Theme, "fg" | "bold">; finish: (value: string | undefined) => void; requestRender: () => void }) {
+    this.title = options.title;
+    this.prompt = options.prompt;
+    this.theme = options.theme;
+    this.finish = options.finish;
+    this.requestRender = options.requestRender;
+  }
+
+  render(width: number): string[] {
+    const t = this.theme;
+    const w = Math.max(width, 10);
+    const body = [
+      ...wrapTextWithAnsi(this.prompt, w),
+      `> ${"•".repeat([...this.value].length)}█`,
+      t.fg("muted", "Hidden while typing · Enter to continue · Esc to cancel"),
+    ];
+    return [t.fg("accent", t.bold(this.title)), ...body].map((line) => truncateToWidth(line, width));
+  }
+
+  handleInput(data: string): void {
+    // Strip bracketed-paste markers (\x1b[200~ ... \x1b[201~) so pasted secrets work seamlessly.
+    const clean = data.replace(/\x1b\[20[01]~/g, "");
+    if (clean === "\x1b" || clean === "\x03") return this.finish(undefined);
+    if (clean === "\r" || clean === "\n") return this.finish(this.value);
+    if (clean === "\x7f" || clean === "\b") {
+      const chars = [...this.value];
+      chars.pop();
+      this.value = chars.join("");
+      return this.requestRender();
+    }
+    const text = clean.replace(/[\r\n]/g, "");
+    if (!isPrintable(text)) return;
+    const chars = [...this.value, ...text].slice(0, MAX_SECRET_INPUT);
+    this.value = chars.join("");
+    this.requestRender();
+  }
+
+  invalidate(): void {}
+}
+
+/** Prompts for a secret in Pi's TUI without displaying it in plaintext. */
+export function promptSecret(ctx: ExtensionContext, title: string, prompt: string): Promise<string | undefined> {
+  if (ctx.mode !== "tui" || !ctx.hasUI) return Promise.resolve(undefined);
+  return ctx.ui.custom<string | undefined>((tui, theme, _keybindings, done) => {
+    let finished = false;
+    const finish = (value: string | undefined) => {
+      if (finished) return;
+      finished = true;
+      done(value);
+    };
+    return new SecretPrompt({ title, prompt, theme, finish, requestRender: () => tui.requestRender() });
+  }, REVIEW_OVERLAY);
 }

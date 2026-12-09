@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { ASANA_MCP_URL, createAsanaAccounts, SECRETS_DIR, secretVariable } from "../src/asana/accounts.ts";
+import { createGmailAccounts } from "../src/gmail/accounts.ts";
 import { asana, forgetWorkspace } from "../src/providers/asana/index.ts";
-import { asanaReviewLines, asanaWriteProblem } from "../src/review.ts";
+import { asanaReviewLines, asanaWriteProblem, SecretPrompt } from "../src/review.ts";
 import type { Config } from "../src/types/config.ts";
 
 const CLIENT_ID = "1221313202338413";
@@ -24,7 +25,7 @@ function fakePi() {
   return { pi, servers, log };
 }
 
-function fakeCtx(answers: { input?: (string | undefined)[]; confirm?: boolean[]; review?: boolean[]; intro?: boolean } = {}, mode = "tui", cwd = mkdtempSync(join(tmpdir(), "pmb-asana-cwd-"))) {
+function fakeCtx(answers: { input?: (string | undefined)[]; secret?: (string | undefined)[]; confirm?: boolean[]; review?: boolean[]; intro?: boolean } = {}, mode = "tui", cwd = mkdtempSync(join(tmpdir(), "pmb-asana-cwd-"))) {
   const notices: string[] = [];
   const shown: string[] = [];
   const ctx = {
@@ -35,7 +36,7 @@ function fakeCtx(answers: { input?: (string | undefined)[]; confirm?: boolean[];
       notify: (m: string) => void notices.push(m),
       input: async (title: string) => (shown.push(title), answers.input?.shift()),
       confirm: async (title: string, message = "") => (shown.push(`${title}\n${message}`), title === "Connect an Asana workspace" ? (answers.intro ?? true) : (answers.confirm?.shift() ?? false)),
-      custom: async () => answers.review?.shift() ?? false,
+      custom: async () => (answers.secret?.length ? answers.secret.shift() : (answers.review?.shift() ?? false)),
     },
   };
   return { ctx: ctx as never, notices, shown };
@@ -77,9 +78,20 @@ test("each workspace with its secret is registered with Pi OAuth, secret only as
   assert.equal(secretVariable("my-team"), "PI_MESSAGING_ASANA_MY_TEAM_CLIENT_SECRET");
 });
 
-test("connecting saves Client ID and Client Secret in a private file and env var wins when set", { skip: process.platform === "win32" }, async () => {
+test("connecting saves Client ID and Client Secret via masked prompt in a private file and env var wins when set", { skip: process.platform === "win32" }, async () => {
+  // Verify the masked TUI component never renders the typed or pasted secret in plaintext.
+  const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s };
+  let submitted: string | undefined;
+  const prompt = new SecretPrompt({ title: "Asana Client Secret", prompt: "Paste secret", theme, finish: (v) => (submitted = v), requestRender: () => {} });
+  prompt.handleInput(`\x1b[200~${SECRET_VALUE}\x1b[201~`);
+  const rendered = prompt.render(80).join("\n");
+  assert.ok(!rendered.includes(SECRET_VALUE), "rendered output never contains the secret");
+  assert.ok(rendered.includes("•".repeat(SECRET_VALUE.length)), "shows bullets for the secret");
+  prompt.handleInput("\r");
+  assert.equal(submitted, SECRET_VALUE);
+
   const env = setupAccounts({ version: 1, accounts: [] }, {});
-  const flow = fakeCtx({ input: [` ${CLIENT_ID} `, ` ${SECRET_VALUE} `] });
+  const flow = fakeCtx({ input: [` ${CLIENT_ID} `], secret: [` ${SECRET_VALUE} `] });
   await env.accounts.connect(flow.ctx, "default");
   assert.match(flow.shown[0], /^Connect an Asana workspace\n[\s\S]*MCP[\s\S]*http:\/\/127\.0\.0\.1:53682\/callback/);
   assert.deepEqual(env.config().accounts, [workspace("default")]);
@@ -108,7 +120,7 @@ test("bad Client IDs and unsafe secrets are refused without echoing what was typ
   assert.ok(!badId.notices[0].includes(SECRET_VALUE), "never echo input that may be a secret");
 
   for (const badSecret of ["$SHELL_SECRET_1", "!echo_secret_1", "short", "bad secret with spaces"]) {
-    const flow = fakeCtx({ input: [CLIENT_ID, badSecret] });
+    const flow = fakeCtx({ input: [CLIENT_ID], secret: [badSecret] });
     await env.accounts.connect(flow.ctx, "default");
     assert.match(flow.notices[0], /Nothing was changed\.$/, badSecret);
     assert.ok(!flow.notices[0].includes(badSecret), "never echo rejected secret");
@@ -118,7 +130,7 @@ test("bad Client IDs and unsafe secrets are refused without echoing what was typ
 
 test("connect rolls back a written secret on uncommitted save failure (even with same Client ID), and keeps it on post-commit refresh failure", { skip: process.platform === "win32" }, async () => {
   const env = setupAccounts({ version: 1, accounts: [] }, {});
-  await env.accounts.connect(fakeCtx({ input: [CLIENT_ID, SECRET_VALUE] }).ctx, "default");
+  await env.accounts.connect(fakeCtx({ input: [CLIENT_ID], secret: [SECRET_VALUE] }).ctx, "default");
   const original = readFileSync(join(env.agentDir, SECRETS_DIR, "default.json"), "utf8");
 
   // Same Client ID, rotated secret, save fails before commit -> previous secret is restored.
@@ -130,7 +142,7 @@ test("connect rolls back a written secret on uncommitted save failure (even with
     },
     env: {},
   });
-  const rotated = fakeCtx({ input: ["", "rotated0123456789abcdef012345678"] });
+  const rotated = fakeCtx({ input: [""], secret: ["rotated0123456789abcdef012345678"] });
   await notSaved.connect(rotated.ctx, "default");
   assert.match(rotated.notices.at(-1)!, /could not be saved \(disk full\)\. Nothing was changed\./);
   assert.equal(readFileSync(join(env.agentDir, SECRETS_DIR, "default.json"), "utf8"), original);
@@ -146,7 +158,7 @@ test("connect rolls back a written secret on uncommitted save failure (even with
     },
     env: {},
   });
-  const changed = fakeCtx({ input: [OTHER_ID, "other0123456789abcdef01234567890"] });
+  const changed = fakeCtx({ input: [OTHER_ID], secret: ["other0123456789abcdef01234567890"] });
   await refreshFails.connect(changed.ctx, "default");
   assert.match(changed.notices.at(-1)!, /was saved, but Pi could not refresh its servers \(refresh failed\)/);
   assert.equal(JSON.parse(readFileSync(join(env.agentDir, SECRETS_DIR, "default.json"), "utf8")).clientId, OTHER_ID);
@@ -154,7 +166,7 @@ test("connect rolls back a written secret on uncommitted save failure (even with
 
 test("disconnect keeps secret on uncommitted failure, and deletes it once removal commits even if refresh fails", { skip: process.platform === "win32" }, async () => {
   const env = setupAccounts({ version: 1, accounts: [] }, {});
-  await env.accounts.connect(fakeCtx({ input: [CLIENT_ID, SECRET_VALUE] }).ctx, "default");
+  await env.accounts.connect(fakeCtx({ input: [CLIENT_ID], secret: [SECRET_VALUE] }).ctx, "default");
   let persisted = env.config();
   const make = (save: (next: Config) => Promise<void>) =>
     createAsanaAccounts(env.pi as never, { agentDir: env.agentDir, config: () => persisted, save, env: {} });
@@ -176,7 +188,23 @@ test("disconnect keeps secret on uncommitted failure, and deletes it once remova
   assert.match(refreshFailed.notices.at(-1)!, /Disconnected .* but Pi could not refresh its servers \(refresh failed\)/);
 });
 
-test("uninstall removes saved secrets even with no accounts left, and refuses symlinked secret dirs", { skip: process.platform === "win32" }, async () => {
+test("uninstall preserves secrets on uncommitted save failure, cleans up on commit or orphan dir, and ignores symlinked secret files and dirs", { skip: process.platform === "win32" }, async () => {
+  // Uncommitted save failure keeps the secret intact for a retry.
+  const keep = setupAccounts({ version: 1, accounts: [] }, {});
+  await keep.accounts.connect(fakeCtx({ input: [CLIENT_ID], secret: [SECRET_VALUE] }).ctx, "default");
+  const failing = createAsanaAccounts(keep.pi as never, {
+    agentDir: keep.agentDir,
+    config: keep.config,
+    save: async () => {
+      throw new Error("disk full");
+    },
+    env: {},
+  });
+  const failed = await failing.uninstall(fakeCtx().ctx, { purge: false, logout: false });
+  assert.equal(failed.complete, false);
+  assert.ok(existsSync(join(keep.agentDir, SECRETS_DIR, "default.json")), "secret preserved when settings removal did not commit");
+
+  // Orphan secrets dir with no accounts left is still cleaned up.
   const env = setupAccounts({ version: 1, accounts: [] }, {});
   mkdirSync(join(env.agentDir, SECRETS_DIR));
   writeFileSync(join(env.agentDir, SECRETS_DIR, "orphan.json"), JSON.stringify({ clientId: CLIENT_ID, clientSecret: SECRET_VALUE }));
@@ -184,16 +212,23 @@ test("uninstall removes saved secrets even with no accounts left, and refuses sy
   assert.equal(result.complete, true);
   assert.ok(!existsSync(join(env.agentDir, SECRETS_DIR)));
 
-  // Symlinked secrets dir is never read or overwritten.
-  const linked = setupAccounts({ version: 1, accounts: [workspace("default")] }, {});
+  // Symlinked secrets dir AND symlinked account file inside a real dir are never read.
+  const linkedDir = setupAccounts({ version: 1, accounts: [workspace("default")] }, {});
   const target = mkdtempSync(join(tmpdir(), "pmb-asana-target-"));
-  writeFileSync(join(target, "default.json"), JSON.stringify({ clientId: CLIENT_ID, clientSecret: SECRET_VALUE }));
-  symlinkSync(target, join(linked.agentDir, SECRETS_DIR));
-  await linked.accounts.register(fakeCtx().ctx, ["default"]);
-  assert.equal(linked.servers.size, 0, "secret inside symlinked dir is ignored");
+  const targetFile = join(target, "default.json");
+  writeFileSync(targetFile, JSON.stringify({ clientId: CLIENT_ID, clientSecret: SECRET_VALUE }));
+  symlinkSync(target, join(linkedDir.agentDir, SECRETS_DIR));
+  await linkedDir.accounts.register(fakeCtx().ctx, ["default"]);
+  assert.equal(linkedDir.servers.size, 0, "secret inside symlinked dir is ignored");
+
+  const linkedFile = setupAccounts({ version: 1, accounts: [workspace("default")] }, {});
+  mkdirSync(join(linkedFile.agentDir, SECRETS_DIR));
+  symlinkSync(targetFile, join(linkedFile.agentDir, SECRETS_DIR, "default.json"));
+  await linkedFile.accounts.register(fakeCtx().ctx, ["default"]);
+  assert.equal(linkedFile.servers.size, 0, "symlinked account secret file is ignored");
 });
 
-test("mcp.json server name conflict blocks registration and withholds /mcp login", async () => {
+test("mcp.json server name conflict and redacted registration errors withhold /mcp login and secrets", async () => {
   const agentDir = mkdtempSync(join(tmpdir(), "pmb-asana-agent-"));
   writeFileSync(join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: { asana: { url: "https://other.example/mcp" } } }));
   const env = setupAccounts({ version: 1, accounts: [workspace("default")] }, ENV_SECRETS, agentDir);
@@ -203,11 +238,30 @@ test("mcp.json server name conflict blocks registration and withholds /mcp login
   assert.equal(env.accounts.usable!("default"), false);
   assert.match(await env.accounts.status("default"), /defines a server Pi uses instead of "asana"/);
   assert.doesNotMatch(await env.accounts.status("default"), /sign in with \/mcp login/);
+
+  // Raw exception from registerMcpServer is never echoed verbatim in notices or status.
+  const throwingPi = {
+    registerMcpServer: () => {
+      throw new Error(`bad config with ${SECRET_VALUE}`);
+    },
+    unregisterMcpServer: () => {},
+  };
+  const leaked = createAsanaAccounts(throwingPi as never, {
+    agentDir: mkdtempSync(join(tmpdir(), "pmb-asana-throw-")),
+    config: () => ({ version: 1, accounts: [workspace("default")] }),
+    save: async () => {},
+    env: ENV_SECRETS,
+  });
+  const noticeCtx = fakeCtx();
+  await leaked.register(noticeCtx.ctx, ["default"]);
+  const status = await leaked.status("default");
+  assert.ok(!noticeCtx.notices.join("").includes(SECRET_VALUE), "notice redacts raw registration error");
+  assert.ok(!status.includes(SECRET_VALUE), "status redacts raw registration error");
 });
 
 test("comment review validates arguments, escapes hidden characters, includes cached task details and serializes reviews", async () => {
   assert.match(asanaWriteProblem({ task_id: "2001", html_text: "<body>hi</body>" })!, /html_text is not allowed/);
-  assert.match(asanaWriteProblem({ task_id: "2001", text: "hi", extra: 1 })!, /extra is not allowed/);
+  assert.match(asanaWriteProblem({ task_id: "2001", text: "hi", ["bad\u202Ekey"]: 1 })!, /bad⟨U\+202E⟩key is not allowed/, "control chars in rejected field names are escaped");
   assert.match(asanaWriteProblem({ task_id: "abc", text: "hi" })!, /task_id must be an Asana task GID/);
   assert.match(asanaWriteProblem({ task_id: "2001", text: "  " })!, /text must be the plain text/);
   assert.match(asanaWriteProblem({ task_id: "2001", text: "hi", is_pinned: "yes" })!, /is_pinned must be true or false/);
@@ -240,7 +294,7 @@ test("comment review validates arguments, escapes hidden characters, includes ca
   assert.equal(await env.accounts.approve(comment({ task_id: "2001", text: "Hi" }), fakeCtx({ review: [true] }).ctx, "default", "add_comment"), undefined, "approved");
   assert.ok((await env.accounts.approve(comment({ task_id: "2001", text: "Hi" }), fakeCtx({ review: [false] }).ctx, "default", "add_comment"))?.block, "declined");
 
-  // Two simultaneous reviews run one after the other.
+  // Two simultaneous reviews — including mixed Gmail + Asana — run one after the other.
   let active = 0;
   let overlap = false;
   const slowCtx = {
@@ -256,11 +310,19 @@ test("comment review validates arguments, escapes hidden characters, includes ca
       },
     },
   } as never;
+  const gmailEnv = createGmailAccounts(fakePi().pi as never, {
+    agentDir: mkdtempSync(join(tmpdir(), "pmb-mixed-gmail-")),
+    downloads: mkdtempSync(join(tmpdir(), "pmb-mixed-dl-")),
+    config: () => ({ version: 1, accounts: [{ provider: "gmail", account: "default", permissions: ["read", "send"], clientId: "1234567890-abcdef123.apps.googleusercontent.com" }] }),
+    save: async () => {},
+    env: { PI_MESSAGING_GMAIL_CLIENT_SECRET: "fictional" },
+  });
+  await gmailEnv.register(fakeCtx().ctx, ["default"]);
   await Promise.all([
     env.accounts.approve(comment({ task_id: "2001", text: "One" }), slowCtx, "default", "add_comment"),
-    env.accounts.approve(comment({ task_id: "2001", text: "Two" }), slowCtx, "default", "add_comment"),
+    gmailEnv.approve({ toolName: "mcp__gmail__send_message", toolCallId: "g1", input: { to: ["ada@example.com"], subject: "Hi", body: "Two" } } as never, slowCtx, "default", "send_message"),
   ]);
-  assert.equal(overlap, false, "reviews never overlap");
+  assert.equal(overlap, false, "Gmail and Asana reviews never overlap");
   forgetWorkspace("asana");
 });
 

@@ -2,7 +2,7 @@
 
 Scope: **WhatsApp, Telegram, Gmail, Asana**. No other provider is analyzed or planned. Slack was replaced by Asana, which the maintainer uses.
 
-Legend: ✅ supported and reliable today · 🟡 technically possible, not supported by the chosen backend yet · ❌ not available. For Gmail and the planned Asana provider the marks describe the vendor's MCP server, not what this package exposes (see the README); the Asana column is unverified until the read-only test S6.
+Legend: ✅ supported and reliable today · 🟡 technically possible, not supported by the chosen backend yet · ❌ not available. For Gmail and Asana the marks describe the vendor's MCP server, not what this package exposes (see the README); Asana's read tools were verified by read-only spike S6, while live `add_comment` elicitation and long-lived token refresh are still to verify manually.
 
 ## Comparative matrix
 
@@ -89,6 +89,6 @@ Two different products must stay separate:
 - **Model fit:** Asana is not a chat. Conversation = **task**, messages = its description and human comments (`get_task` + `get_task_stories`, filtering out `system` stories); the task's assignee, due date, completion, projects and `permalink_url` stay in `extra`. `listConversations` returns incomplete assigned tasks (`get_my_tasks`), unread Inbox notifications (`get_notifications`, `is_read: false`) when `unreadOnly` is set, or object name search (`search_objects`).
 - **Search:** `search_tasks` (Asana Premium) with automatic fallback to `search_objects` (`resource_type: "task"`), plus single-task description/comment filtering when `conversationId` is given.
 - **Contacts:** `search_objects` with `resource_type: "user"` (avoids `get_users` failing above 2,000 workspace users).
-- **Send:** a plain-text comment on a task (`add_comment` with `task_id` and `text` only; `html_text` and extra fields are blocked), reviewed in Pi's TUI with the account, task name/ID, projects (when cached from reads) and exact text.
+- **Send:** a plain-text comment on a task (`add_comment` with `task_id`, `text`, and optional `is_pinned`; `html_text` and extra fields are blocked), reviewed in Pi's TUI with the account, task name/ID, projects (when cached from reads) and exact text.
 - **Still to verify manually:** whether `add_comment` expects MCP elicitation (tested on a private test task) and OAuth token refresh after an hour and a Pi restart.
 - **Not supported:** attachments, `update_notifications` (`mark_read`), notifications in Pi, any other write.

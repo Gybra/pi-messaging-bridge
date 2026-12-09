@@ -9,7 +9,7 @@ import { DEFAULT_ACCOUNT } from "../bridges/instance.ts";
 import { isAsanaClientId, withAccount, withoutAccount } from "../config.ts";
 import { isClientSecret, secretStore } from "../gmail/client-file.ts";
 import { asana, forgetWorkspace, knownTask } from "../providers/asana/index.ts";
-import { asanaWriteProblem, isAsanaWrite, reviewAsana } from "../review.ts";
+import { asanaWriteProblem, enqueueReview, isAsanaWrite, promptSecret, reviewAsana } from "../review.ts";
 import type { BridgeAccounts } from "../types/bridges.ts";
 import type { Config } from "../types/config.ts";
 
@@ -69,11 +69,10 @@ function conflictIn(configured: Configured, name: string): string | undefined {
 
 export function createAsanaAccounts(pi: ExtensionAPI, deps: AsanaDeps): BridgeAccounts {
   const registered = new Map<string, string>();
-  let reviews: Promise<unknown> = Promise.resolve();
   const open = new Set<AbortController>();
   let atStart: Configured | undefined;
   const conflicts = new Map<string, string>();
-  const refused = new Map<string, string>();
+  const refused = new Map<string, "conflict" | "other">();
 
   const accounts = () => deps.config().accounts.filter((a) => a.provider === "asana");
   const entry = (account: string) => accounts().find((a) => a.account === account);
@@ -94,12 +93,12 @@ export function createAsanaAccounts(pi: ExtensionAPI, deps: AsanaDeps): BridgeAc
   function blocker(account: string): string | undefined {
     const conflict = conflicts.get(account);
     if (conflict) return `The Asana account "${named(account)}" is blocked: ${conflict}.`;
-    const reason = refused.get(account);
-    if (reason) {
-      const blocked = `The Asana account "${named(account)}" is blocked: Pi did not add its server "${server(account)}" (${reason})`;
-      return /already registered by extension|conflicts with registered server/.test(reason)
-        ? `${blocked}, so /mcp login or logout for that name would act on another server. Remove the extension that uses that name, or connect the workspace under another account name.`
-        : `${blocked}. Fix that, then choose Check the setup.`;
+    const kind = refused.get(account);
+    if (kind) {
+      const blocked = `The Asana account "${named(account)}" is blocked: Pi did not add its server "${server(account)}"`;
+      return kind === "conflict"
+        ? `${blocked} because another extension already uses that server name, so /mcp login or logout for that name would act on another server. Remove the extension that uses that name, or connect the workspace under another account name.`
+        : `${blocked}. Fix the server registration problem, then choose Check the setup.`;
     }
     return undefined;
   }
@@ -145,7 +144,9 @@ export function createAsanaAccounts(pi: ExtensionAPI, deps: AsanaDeps): BridgeAc
           registered.set(account, key);
           refused.delete(account);
         } catch (error) {
-          refused.set(account, (error as Error).message);
+          // Classify without echoing raw registration error text, which might carry registration details.
+          const message = (error as Error).message;
+          refused.set(account, /already registered by extension|conflicts with registered server/.test(message) ? "conflict" : "other");
           ctx.ui.notify(blocker(account)!, "warning");
         }
       }
@@ -166,9 +167,7 @@ export function createAsanaAccounts(pi: ExtensionAPI, deps: AsanaDeps): BridgeAc
       ctx.signal?.addEventListener("abort", stop, { once: true });
       open.add(controller);
       const task = knownTask(server(account), String(input.task_id));
-      const review = reviews.then(() => reviewAsana(ctx, input, `Asana account "${named(account)}"`, task, controller.signal));
-      reviews = review.catch(() => undefined);
-      const approved = await review.catch(() => false);
+      const approved = await enqueueReview(() => reviewAsana(ctx, input, `Asana account "${named(account)}"`, task, controller.signal)).catch(() => false);
       open.delete(controller);
       ctx.signal?.removeEventListener("abort", stop);
       return approved ? undefined : { block: true, reason: "The user did not approve this Asana comment. Nothing was posted. Do not retry unless the user asks." };
@@ -209,7 +208,7 @@ export function createAsanaAccounts(pi: ExtensionAPI, deps: AsanaDeps): BridgeAc
         const secretPrompt = hasMatchingSecret
           ? `Asana Client Secret (press Enter to keep the saved secret, or paste a new one; saved in a private file of Pi; ${variable} in your shell profile wins if set):`
           : `Asana Client Secret (saved in a private file of Pi; leave empty if you prefer setting ${variable} in your shell profile):`;
-        const typedSecret = await ctx.ui.input(secretPrompt, "");
+        const typedSecret = await promptSecret(ctx, "Asana Client Secret", secretPrompt);
         if (typedSecret === undefined) return ctx.ui.notify("Nothing was changed.", "info");
         const trimmed = typedSecret.trim();
         if (trimmed) {
@@ -295,18 +294,32 @@ export function createAsanaAccounts(pi: ExtensionAPI, deps: AsanaDeps): BridgeAc
     },
 
     async uninstall() {
+      const all = accounts();
+      const notes: string[] = [];
+      if (all.length) {
+        const next = all.reduce((config, a) => withoutAccount(config, "asana", a.account), deps.config());
+        try {
+          await deps.save(next);
+        } catch (error) {
+          // Uncommitted: keep the accounts and their saved secrets intact for another try.
+          if (deps.config() !== next) {
+            return { notes: [`The Asana accounts could not be removed (${(error as Error).message}).`], complete: false };
+          }
+          notes.push(`Pi could not refresh its servers (${(error as Error).message}).`);
+        }
+        for (const a of all) unregister(a.account);
+      }
+      // Runs after commit, and also with no account left so a retry cleans up remaining secrets.
       try {
         await secrets.removeAll();
       } catch (error) {
-        return { notes: [`The saved Asana secrets could not be deleted (${(error as Error).message}): choose Uninstall again.`], complete: false };
+        return { notes: [...notes, `The saved Asana secrets could not be deleted (${(error as Error).message}): choose Uninstall again.`], complete: false };
       }
-      const all = accounts();
-      if (!all.length) return { notes: [], complete: true };
-      await deps.save(all.reduce((config, a) => withoutAccount(config, "asana", a.account), deps.config()));
-      for (const a of all) unregister(a.account);
+      if (!all.length) return { notes, complete: true };
       const variables = all.map((a) => secretVariable(a.account)).filter((v) => deps.env[v]);
       return {
         notes: [
+          ...notes,
           `The Asana sign-ins stay in Pi until you revoke them at ${REVOKE_PAGE}.${variables.length ? ` Remove ${variables.join(", ")} from your shell profile.` : ""}`,
         ],
         complete: true,

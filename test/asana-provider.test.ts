@@ -14,6 +14,7 @@ const TASK_1 = {
   due_on: "2026-12-20",
   created_at: "2026-12-01T09:00:00Z",
   modified_at: "2026-12-05T12:00:00Z",
+  created_by: { gid: "1002", name: "Grace Hopper" },
   assignee: { gid: "1001", name: "Ada Lovelace" },
   projects: [{ gid: "3001", name: "Core" }, { gid: "3002", name: "Q4" }],
   permalink_url: "https://app.asana.com/0/3001/2001",
@@ -31,14 +32,26 @@ const TASK_2 = {
 };
 const STORIES_1 = [
   { gid: "4001", type: "system", resource_subtype: "assigned", created_at: "2026-12-01T09:05:00Z", created_by: { gid: "1002", name: "Grace Hopper" }, text: "Grace assigned to Ada" },
+  { gid: "4004", type: "comment", resource_subtype: "sticker_added", created_at: "2026-12-03T10:00:00Z", created_by: { gid: "1002", name: "Grace Hopper" }, text: "thumbs_up" },
   { gid: "4002", type: "comment", resource_subtype: "comment_added", created_at: "2026-12-02T10:00:00Z", created_by: { gid: "1002", name: "Grace Hopper" }, text: "Looks ready" },
   { gid: "4003", type: "comment", resource_subtype: "comment_added", created_at: "2026-12-04T15:00:00Z", created_by: { gid: "1001", name: "Ada Lovelace" }, text: "Shipped staging", is_pinned: true },
 ];
 const NOTIFICATIONS = {
   data: [
-    { gid: "5001", is_read: true, created_at: "2026-12-05T08:00:00Z", created_by: { gid: "1002", name: "Grace Hopper" }, story_resource_subtype: "comment_added", work_objects: [{ gid: "2002", name: "Review billing" }] },
-    { gid: "5002", is_read: false, created_at: "2026-12-06T09:00:00Z", created_by: { gid: "1002", name: "Grace Hopper" }, story_resource_subtype: "at_mention", work_objects: [{ gid: "2001", name: "Ship release 0.3" }] },
-    { gid: "5003", is_read: false, created_at: "2026-12-05T09:00:00Z", created_by: { gid: "1002", name: "Grace Hopper" }, story_resource_subtype: "comment_added", work_objects: [{ gid: "2001", name: "Ship release 0.3" }] },
+    { gid: "5001", is_read: true, created_at: "2026-12-05T08:00:00Z", created_by: { gid: "1002", name: "Grace Hopper" }, story_resource_subtype: "comment_added", work_objects: [{ gid: "2002", name: "Review billing", resource_type: "task" }] },
+    {
+      gid: "5002",
+      is_read: false,
+      created_at: "2026-12-06T09:00:00Z",
+      created_by: { gid: "1002", name: "Grace Hopper" },
+      story_resource_subtype: "at_mention",
+      work_objects: [
+        { gid: "3001", name: "Core", resource_type: "project" },
+        { gid: "2001", name: "Ship release 0.3", resource_type: "task" },
+        { gid: "2002", name: "Review billing", resource_type: "task" },
+      ],
+    },
+    { gid: "5003", is_read: false, created_at: "2026-12-05T09:00:00Z", created_by: { gid: "1002", name: "Grace Hopper" }, story_resource_subtype: "comment_added", work_objects: [{ gid: "2001", name: "Ship release 0.3", resource_type: "task" }] },
   ],
   next_page: { offset: "NEXT_NOTIF" },
 };
@@ -101,8 +114,8 @@ test("only read tools and add_comment are supported; every other Asana write, pr
   ]) {
     assert.equal(asana.toolClasses[blocked], undefined, blocked);
   }
-  assert.equal(asana.toolClasses.get_task.conversationArg, "task_id");
-  assert.equal(asana.toolClasses.get_task_stories.conversationArg, "task_id");
+  assert.equal(asana.toolClasses.get_task.conversationArg, undefined, "raw get_task blocked when readFrom is set (subtasks)");
+  assert.equal(asana.toolClasses.get_task_stories.conversationArg, undefined, "raw get_task_stories blocked when readFrom is set (task_ids)");
   assert.equal(asana.toolClasses.add_comment.conversationArg, "task_id");
   assert.equal(asana.server("default"), "asana");
   assert.equal(asana.server("acme"), "asana-acme");
@@ -121,40 +134,51 @@ test("listConversations reads assigned tasks, unread Inbox notifications or obje
   assert.equal(my.nextCursor, "NEXT_TASKS");
   assert.deepEqual(knownTask("asana-list", "2001"), { name: "Ship release 0.3", projects: ["Core", "Q4"] });
 
-  const unread = await asana.listConversations!(call, { unreadOnly: true, limit: 10, cursor: "PREV" });
-  assert.deepEqual(calls[1], ["get_notifications", { limit: 10, offset: "PREV" }]);
-  assert.deepEqual(unread.items.map((c) => [c.id, c.unreadCount]), [["2001", 1]], "read and duplicate notifications skipped");
-  assert.equal(unread.nextCursor, "NEXT_NOTIF");
+  const unread1 = await asana.listConversations!(call, { unreadOnly: true, limit: 1 });
+  assert.deepEqual(calls[1], ["get_notifications", { limit: 1 }]);
+  assert.deepEqual(unread1.items.map((c) => [c.id, c.unreadCount]), [["2001", undefined]], "projects dropped, limit honored, no fake unreadCount");
+  assert.equal(unread1.nextCursor, "1:", "overflow stays in cursor before advancing offset");
+  const unread2 = await asana.listConversations!(call, { unreadOnly: true, limit: 1, cursor: unread1.nextCursor });
+  assert.deepEqual(unread2.items.map((c) => c.id), ["2002"], "second task from same notification page is not lost");
+  assert.equal(unread2.nextCursor, "0:NEXT_NOTIF");
 
   const named = await asana.listConversations!(call, { query: "billing", limit: 10 });
-  assert.equal(calls[2][0], "search_objects");
-  assert.equal(calls[2][1].resource_type, "task");
+  assert.equal(calls[3][0], "search_objects");
+  assert.equal(calls[3][1].resource_type, "task");
   assert.deepEqual(named.items.map((c) => c.id), ["2002"]);
   assert.equal(await code(asana.listConversations!(call, { query: "billing", cursor: "X", limit: 10 })), "invalid_request");
   forgetWorkspace("asana-list");
   assert.equal(knownTask("asana-list", "2001"), undefined);
 });
 
-test("getMessages returns task description and human comments newest first, dropping system stories", async () => {
-  const { call } = fakeCall("asana-msgs");
-  const first = await asana.getMessages!(call, { conversationId: "2001", limit: 2 });
+test("getMessages returns task description and human comments newest first, follows story pages and attributes creator not assignee", async () => {
+  const paged = fakeCall("asana-msgs", {
+    get_task_stories: (args) =>
+      args.offset === "PAGE2"
+        ? { data: [STORIES_1[2]] }
+        : { data: [STORIES_1[0], STORIES_1[1], STORIES_1[3]], next_page: { offset: "PAGE2" } },
+  });
+  const first = await asana.getMessages!(paged.call, { conversationId: "2001", limit: 2 });
+  assert.equal(paged.calls.filter(([t]) => t === "get_task_stories").length, 2, "follows story next_page.offset");
   assert.deepEqual(first.items.map((m) => [m.id, m.text, m.outgoing]), [
     ["4003", "Shipped staging", true],
     ["4002", "Looks ready", false],
   ]);
   assert.equal(first.items[0].extra?.isPinned, true);
   assert.equal(first.nextCursor, "1");
-  const second = await asana.getMessages!(call, { conversationId: "2001", limit: 2, cursor: "1" });
-  assert.deepEqual(second.items.map((m) => [m.id, m.text, m.extra?.kind]), [["2001", "Checklist for 0.3", "task_description"]]);
+  const second = await asana.getMessages!(paged.call, { conversationId: "2001", limit: 2, cursor: "1" });
+  assert.deepEqual(second.items.map((m) => [m.id, m.text, m.extra?.kind, m.from.id, m.outgoing]), [
+    ["2001", "Checklist for 0.3", "task_description", "1002", false],
+  ], "description attributed to creator, not assignee");
   assert.equal(second.nextCursor, undefined);
   assert.deepEqual(knownTask("asana-msgs", "2001"), { name: "Ship release 0.3", projects: ["Core", "Q4"] });
 
-  const filtered = await asana.getMessages!(call, { conversationId: "2001", after: "2026-12-02T00:00:00Z", before: "2026-12-03T00:00:00Z", limit: 10 });
+  const filtered = await asana.getMessages!(paged.call, { conversationId: "2001", after: "2026-12-02T00:00:00Z", before: "2026-12-03T00:00:00Z", limit: 10 });
   assert.deepEqual(filtered.items.map((m) => m.id), ["4002"]);
 
-  assert.equal(await code(asana.getMessages!(call, { conversationId: "2001", threadId: "t1", limit: 5 })), "unsupported");
-  assert.equal(await code(asana.getMessages!(call, { conversationId: "not-a-gid", limit: 5 })), "invalid_request");
-  assert.equal(await code(asana.getMessages!(call, { conversationId: "2001", cursor: "bad", limit: 5 })), "invalid_request");
+  assert.equal(await code(asana.getMessages!(paged.call, { conversationId: "2001", threadId: "t1", limit: 5 })), "unsupported");
+  assert.equal(await code(asana.getMessages!(paged.call, { conversationId: "not-a-gid", limit: 5 })), "invalid_request");
+  assert.equal(await code(asana.getMessages!(paged.call, { conversationId: "2001", cursor: "bad", limit: 5 })), "invalid_request");
   forgetWorkspace("asana-msgs");
 });
 

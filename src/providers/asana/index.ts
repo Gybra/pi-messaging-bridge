@@ -3,18 +3,18 @@
 // Asana MCP apps have no OAuth scopes: every write tool except add_comment stays blocked.
 
 import { MessagingError } from "../../errors.ts";
+import type { KnownTask } from "../../types/asana.ts";
 import type { Conversation, Message, Participant } from "../../types/messaging.ts";
 import type { Call, Provider } from "../../types/provider.ts";
 import { serverName } from "../../bridges/instance.ts";
 import { record, records, str, unsupported } from "../bridge.ts";
-
-export type KnownTask = { name: string; projects: string[] };
 
 // Keeps the authenticated user's GID and recently seen task names/projects per server, so
 // outgoing flags and the comment review screen have context without extra calls.
 const meByServer = new Map<string, string>();
 const tasksByServer = new Map<string, KnownTask>();
 const MAX_TASKS = 5000;
+const MAX_STORY_PAGES = 10;
 const ASANA_GID = /^[0-9]{1,32}$/;
 const TASK_FIELDS = "gid,name,completed,due_on,modified_at,assignee.name,projects.name,permalink_url";
 const SEARCH_TASK_FIELDS = `${TASK_FIELDS},notes`;
@@ -112,6 +112,13 @@ const pageCursor = (cursor: string | undefined): number => {
   return Number(cursor);
 };
 
+const decodeOffsetCursor = (cursor: string | undefined): { skip: number; offset?: string } => {
+  if (!cursor) return { skip: 0 };
+  const match = /^([0-9]{1,4}):(.*)$/.exec(cursor);
+  if (!match) throw new MessagingError("invalid_request", "cursor must be the nextCursor of the previous page.");
+  return { skip: Number(match[1]), offset: match[2] || undefined };
+};
+
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
 
 async function currentUserGid(call: Call): Promise<string | undefined> {
@@ -125,31 +132,50 @@ async function currentUserGid(call: Call): Promise<string | undefined> {
   }
 }
 
-async function readTaskMessages(call: Call, taskId: string): Promise<Message[]> {
-  const [taskRaw, storiesRaw, meGid] = await Promise.all([
+async function readTaskMessages(call: Call, taskId: string): Promise<{ messages: Message[]; truncated: boolean }> {
+  const [taskRaw, meGid] = await Promise.all([
     call("get_task", { task_id: taskId, include_comments: false, include_subtasks: false }),
-    call("get_task_stories", { task_id: taskId }),
     currentUserGid(call),
   ]);
+  const stories: Record<string, unknown>[] = [];
+  let offset: string | undefined;
+  let truncated = false;
+  for (let page = 0; page < MAX_STORY_PAGES; page++) {
+    const batch = await call("get_task_stories", {
+      task_id: taskId,
+      resource_subtype: "comment_added",
+      sort_ascending: false,
+      limit: 100,
+      ...(offset ? { offset } : {}),
+    });
+    stories.push(...dataList(batch));
+    const next = nextOffset(batch);
+    if (!next || next === offset) break;
+    offset = next;
+    if (page === MAX_STORY_PAGES - 1) truncated = true;
+  }
   const task = dataObject(taskRaw);
   const id = str(task.gid) ?? taskId;
   const name = str(task.name) ?? "(untitled task)";
   rememberTask(call, id, { name, projects: projectNames(task) });
   const messages: Message[] = [];
   const description = str(task.notes) ?? "";
+  // Attribute the description to the task creator when present, never to the assignee.
+  const creator = participant(task.created_by);
   messages.push({
     conversationId: id,
     id,
-    from: participant(task.assignee),
+    from: creator,
     subject: name,
     text: description || "(no description)",
     sentAt: str(task.created_at) ?? str(task.modified_at) ?? "",
-    outgoing: Boolean(meGid && str((task.assignee as Record<string, unknown> | undefined)?.gid) === meGid),
+    outgoing: Boolean(meGid && creator.id && creator.id === meGid),
     attachments: [],
     extra: { kind: "task_description", ...(taskExtra(task) ?? {}) },
   });
-  for (const story of dataList(storiesRaw)) {
-    // Only human comments; system stories (assigned, completed, section moves) are noise in a conversation.
+  for (const story of stories) {
+    // Only text comments; ignore system stories and sticker reactions.
+    if (story.resource_subtype === "sticker_added") continue;
     if (story.type !== "comment" && story.resource_subtype !== "comment_added") continue;
     const from = participant(story.created_by);
     messages.push({
@@ -164,7 +190,7 @@ async function readTaskMessages(call: Call, taskId: string): Promise<Message[]> 
       extra: story.is_pinned === true ? { isPinned: true } : undefined,
     });
   }
-  return newestFirst(messages);
+  return { messages: newestFirst(messages), truncated };
 }
 
 const isPremiumError = (error: unknown) => /premium|payment required|402|upgrade/i.test((error as Error)?.message ?? String(error));
@@ -183,8 +209,9 @@ export const asana: Provider = {
     get_project: { operation: "read" },
     get_my_tasks: { operation: "read" },
     get_tasks: { operation: "read" },
-    get_task: { operation: "read", conversationArg: "task_id" },
-    get_task_stories: { operation: "read", conversationArg: "task_id" },
+    // get_task can expand subtasks and get_task_stories accepts task_ids: require the facade when readFrom is set.
+    get_task: { operation: "read" },
+    get_task_stories: { operation: "read" },
     get_attachments: { operation: "read", conversationArg: "parent" },
     get_notifications: { operation: "read" },
     search_tasks: { operation: "read" },
@@ -205,25 +232,27 @@ export const asana: Provider = {
 
   async listConversations(call, q) {
     if (q.unreadOnly) {
-      const result = await call("get_notifications", { limit: clamp(q.limit, 1, 100), ...(q.cursor ? { offset: q.cursor } : {}) });
+      const position = decodeOffsetCursor(q.cursor);
+      const result = await call("get_notifications", { limit: clamp(q.limit, 1, 100), ...(position.offset ? { offset: position.offset } : {}) });
       const seen = new Set<string>();
-      const items: Conversation[] = [];
+      const all: Conversation[] = [];
       const needle = q.query?.toLowerCase();
       for (const n of dataList(result)) {
         if (n.is_read === true) continue;
         const objects = Array.isArray(n.work_objects) ? records(n, "work_objects") : [];
         for (const obj of objects) {
+          // Only task objects: projects, portfolios and other resources are not conversations.
+          if (obj.resource_type !== undefined && obj.resource_type !== "task") continue;
           const id = str(obj.gid);
           const name = str(obj.name) ?? "(untitled task)";
           if (!id || seen.has(id)) continue;
           if (needle && !name.toLowerCase().includes(needle)) continue;
           seen.add(id);
           rememberTask(call, id, { name, projects: [] });
-          items.push({
+          all.push({
             id,
             kind: "task",
             name,
-            unreadCount: 1,
             lastActivity: str(n.created_at),
             extra: {
               notificationGid: str(n.gid),
@@ -233,7 +262,11 @@ export const asana: Provider = {
           });
         }
       }
-      return { items, nextCursor: nextOffset(result), source: "live", notes: ["From Asana Inbox unread notifications."] };
+      const end = position.skip + q.limit;
+      const items = all.slice(position.skip, end);
+      const next = nextOffset(result);
+      const nextCursor = end < all.length ? `${end}:${position.offset ?? ""}` : next ? `0:${next}` : undefined;
+      return { items, nextCursor, source: "live", notes: ["From Asana Inbox unread notifications."] };
     }
     if (q.query) {
       if (q.cursor) throw new MessagingError("invalid_request", "Asana name search does not support pagination.");
@@ -260,9 +293,11 @@ export const asana: Provider = {
     const after = parseTime("after", q.after);
     const before = parseTime("before", q.before);
     const page = pageCursor(q.cursor);
-    const all = (await readTaskMessages(call, q.conversationId)).filter((m) => inRange(m.sentAt, after, before));
+    const { messages, truncated } = await readTaskMessages(call, q.conversationId);
+    const all = messages.filter((m) => inRange(m.sentAt, after, before));
     const items = all.slice(page * q.limit, (page + 1) * q.limit);
-    return { items, nextCursor: (page + 1) * q.limit < all.length ? String(page + 1) : undefined, source: "live" };
+    const notes = truncated ? ["This task has more comments than Pi reads in one pass: only the most recent comment pages are included."] : undefined;
+    return { items, nextCursor: (page + 1) * q.limit < all.length ? String(page + 1) : undefined, source: "live", notes };
   },
 
   async search(call, q) {
@@ -272,11 +307,11 @@ export const asana: Provider = {
       if (!ASANA_GID.test(q.conversationId)) throw new MessagingError("invalid_request", "conversationId must be an Asana task GID (digits only).");
       const page = pageCursor(q.cursor);
       const needle = q.query.toLowerCase();
-      const all = (await readTaskMessages(call, q.conversationId)).filter(
-        (m) => inRange(m.sentAt, after, before) && (`${m.subject ?? ""}\n${m.text}`).toLowerCase().includes(needle),
-      );
+      const { messages, truncated } = await readTaskMessages(call, q.conversationId);
+      const all = messages.filter((m) => inRange(m.sentAt, after, before) && (`${m.subject ?? ""}\n${m.text}`).toLowerCase().includes(needle));
       const items = all.slice(page * q.limit, (page + 1) * q.limit);
-      return { items, nextCursor: (page + 1) * q.limit < all.length ? String(page + 1) : undefined, source: "live" };
+      const notes = truncated ? ["This task has more comments than Pi reads in one pass: only the most recent comment pages were searched."] : undefined;
+      return { items, nextCursor: (page + 1) * q.limit < all.length ? String(page + 1) : undefined, source: "live", notes };
     }
     if (q.cursor) throw new MessagingError("invalid_request", "Asana task search does not support pagination.");
     try {
