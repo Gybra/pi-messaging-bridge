@@ -829,3 +829,60 @@ test("changing bridgePath restarts an active watcher and closes the previous str
     await bridgeB.close();
   }
 });
+
+test("streamEvents and readBridge transmit HTTP requests on the exact connectSocket TCP connection without opening a second socket", async () => {
+  const { connect: netConnect } = await import("node:net");
+  let tcpConnections = 0;
+  const approvedLocalPorts: number[] = [];
+  const requestRemotePorts: { path: string; remotePort: number }[] = [];
+  let streamRes: ServerResponse | undefined;
+
+  const server = createServer((req, res) => {
+    requestRemotePorts.push({ path: req.url ?? "", remotePort: req.socket.remotePort ?? 0 });
+    if (req.url === "/api/events") {
+      streamRes = res;
+      res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+      res.write('{"type":"state","state":"online","connected":true}\n');
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    if (req.url === "/api/read/list_chats") return void res.end(JSON.stringify([]));
+    res.end(JSON.stringify({ jid: "a@s.whatsapp.net", name: "Ada", last_message: { id: "m1", sender_name: "Ada", content: "Verified", is_from_me: false } }));
+  });
+  server.on("connection", () => tcpConnections++);
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as AddressInfo).port;
+
+  const emitted: Emitted[] = [];
+  const notifier = createNotifier({
+    connect: async () => ({
+      port,
+      token: TOKEN,
+      connectSocket: () =>
+        new Promise((resolve, reject) => {
+          const sock = netConnect({ host: "127.0.0.1", port }, () => {
+            approvedLocalPorts.push(sock.localPort!);
+            resolve(sock);
+          });
+          sock.once("error", reject);
+        }),
+    }),
+    emit: (m) => emitted.push(m),
+  });
+
+  try {
+    notifier.sync([{ provider: "whatsapp", account: "default" }]);
+    await waitFor(() => Boolean(streamRes) && requestRemotePorts.some((r) => r.path === "/api/read/list_chats"));
+    streamRes!.write('{"type":"message","chat_jid":"a@s.whatsapp.net","id":"m1","timestamp":"2026-12-09T12:00:00Z","is_from_me":false}\n');
+    await waitFor(() => emitted.length === 1);
+    assert.equal(tcpConnections, approvedLocalPorts.length, "no unverified extra TCP connection was ever opened");
+    assert.equal(requestRemotePorts.length, 3, "stream + list_chats + get_chat");
+    for (const r of requestRemotePorts) {
+      assert.ok(approvedLocalPorts.includes(r.remotePort), `${r.path} must run on an approved socket`);
+    }
+  } finally {
+    notifier.stop();
+    server.closeAllConnections?.();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});

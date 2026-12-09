@@ -118,14 +118,14 @@ async function readBridge(endpoint: BridgeEndpoint, tool: string, body: Record<s
   const verifiedSocket = endpoint.connectSocket ? await endpoint.connectSocket(signal) : undefined;
   const host = `127.0.0.1:${endpoint.port}`;
   const payload = Buffer.from(JSON.stringify(body));
-  const agent = new Agent({ keepAlive: false });
+  const agent = verifiedSocket ? undefined : new Agent({ keepAlive: false });
   return new Promise((resolve, reject) => {
     let settled = false;
     const done = (err?: Error, value?: unknown) => {
       if (settled) return;
       settled = true;
       verifiedSocket?.destroy();
-      agent.destroy();
+      agent?.destroy();
       if (err) reject(err);
       else resolve(value);
     };
@@ -141,7 +141,7 @@ async function readBridge(endpoint: BridgeEndpoint, tool: string, body: Record<s
           "Content-Type": "application/json",
           "Content-Length": payload.length,
         },
-        ...(verifiedSocket ? { agent: false, createConnection: () => verifiedSocket } : { agent }),
+        ...(verifiedSocket ? { agent: undefined, createConnection: () => verifiedSocket } : { agent }),
         signal,
         timeout: timeoutMs,
       },
@@ -185,7 +185,7 @@ async function streamEvents(
   if (signal.aborted) throw new StreamError("aborted");
   const verifiedSocket = endpoint.connectSocket ? await endpoint.connectSocket(signal) : undefined;
   const host = `127.0.0.1:${endpoint.port}`;
-  const agent = new Agent({ keepAlive: false });
+  const agent = verifiedSocket ? undefined : new Agent({ keepAlive: false });
   return new Promise((resolve, reject) => {
     let settled = false;
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -194,7 +194,7 @@ async function streamEvents(
       settled = true;
       if (idleTimer) clearTimeout(idleTimer);
       verifiedSocket?.destroy();
-      agent.destroy();
+      agent?.destroy();
       if (err) reject(err);
       else resolve();
     };
@@ -217,7 +217,7 @@ async function streamEvents(
           Authorization: `Bearer ${Buffer.from(endpoint.token).toString("hex")}`,
           Accept: "application/x-ndjson",
         },
-        ...(verifiedSocket ? { agent: false, createConnection: () => verifiedSocket } : { agent }),
+        ...(verifiedSocket ? { agent: undefined, createConnection: () => verifiedSocket } : { agent }),
         signal,
       },
       (res) => {
@@ -400,23 +400,27 @@ export function createNotifier(deps: NotifierDeps): Notifier {
     messageId: string,
     connSignal: AbortSignal,
   ): Promise<{ chatName: string; sender?: string; text?: string; media?: string } | undefined> {
+    if (deps.beforeRead) await deps.beforeRead();
     const readSignal = AbortSignal.any([connSignal, watcher.readController.signal]);
     if (readSignal.aborted || !allowed(watcher.target, conversationId)) return undefined;
     try {
       const summary = await fetchChatSummary(endpoint, watcher.target.provider, conversationId, readSignal);
-      if (readSignal.aborted || !allowed(watcher.target, conversationId)) return undefined;
+      if (deps.beforeRead) await deps.beforeRead();
+      if (readSignal.aborted || watcher.controller.signal.aborted || !allowed(watcher.target, conversationId)) return undefined;
       if (!summary) return { chatName: conversationId };
       // Require both conversationId and messageId to match before attaching preview details.
       if (summary.conversationId !== conversationId) return { chatName: conversationId };
       if (summary.messageId !== messageId) return { chatName: summary.chatName };
       return { chatName: summary.chatName, sender: summary.sender, text: summary.text, media: summary.media };
     } catch {
-      if (readSignal.aborted || !allowed(watcher.target, conversationId)) return undefined;
+      if (deps.beforeRead) await deps.beforeRead();
+      if (readSignal.aborted || watcher.controller.signal.aborted || !allowed(watcher.target, conversationId)) return undefined;
       return { chatName: conversationId };
     }
   }
 
   async function readRecent(endpoint: BridgeEndpoint, watcher: Watcher, connSignal: AbortSignal): Promise<PreviewData[]> {
+    if (deps.beforeRead) await deps.beforeRead();
     const target = watcher.target;
     const readSignal = AbortSignal.any([connSignal, watcher.readController.signal]);
     if (readSignal.aborted) return [];
@@ -425,14 +429,16 @@ export function createNotifier(deps: NotifierDeps): Notifier {
       const results: PreviewData[] = [];
       let checked = 0;
       for (const id of target.readFrom) {
-        if (readSignal.aborted) break;
+        if (deps.beforeRead) await deps.beforeRead();
+        if (readSignal.aborted || watcher.controller.signal.aborted) break;
         if (!allowed(watcher.target, id)) continue;
         if (++checked > MAX_CATCHUP_CHATS) break;
         try {
           const summary = await fetchChatSummary(endpoint, target.provider, id, readSignal);
-          if (summary && summary.conversationId === id && allowed(watcher.target, id)) results.push(summary);
+          if (deps.beforeRead) await deps.beforeRead();
+          if (summary && summary.conversationId === id && !watcher.controller.signal.aborted && allowed(watcher.target, id)) results.push(summary);
         } catch {
-          if (readSignal.aborted) break;
+          if (readSignal.aborted || watcher.controller.signal.aborted) break;
           // One missing or unreadable chat in readFrom must not block the remaining allowed chats.
         }
       }
@@ -440,7 +446,8 @@ export function createNotifier(deps: NotifierDeps): Notifier {
     }
     const body = target.provider === "whatsapp" ? { limit: MAX_CATCHUP_CHATS, page: 0, include_last_message: true } : { limit: MAX_CATCHUP_CHATS, include_last_message: true };
     const raw = await readBridge(endpoint, "list_chats", body, readSignal, readTimeoutMs);
-    if (readSignal.aborted || watcher.target.readFrom !== undefined) return [];
+    if (deps.beforeRead) await deps.beforeRead();
+    if (readSignal.aborted || watcher.controller.signal.aborted || watcher.target.readFrom !== undefined) return [];
     const list = target.provider === "whatsapp" ? (Array.isArray(raw) ? raw : undefined) : isRecord(raw) && Array.isArray(raw.chats) ? raw.chats : undefined;
     if (!list) return [];
     return list.filter(isRecord).map((c) => parseChatSummary(target.provider, c)).filter((x): x is PreviewData => Boolean(x));
@@ -584,6 +591,7 @@ export function createNotifier(deps: NotifierDeps): Notifier {
           await streamEvents(endpoint, watcher.target.provider, connSignal, idleTimeoutMs, (event) => {
             if (event.type === "ping") {
               if (connectedAt !== undefined && now() - connectedAt >= stableMs) backoff = initialBackoff;
+              if (deps.beforeRead) void deps.beforeRead().catch(() => undefined);
               return;
             }
             if (event.type === "state") {

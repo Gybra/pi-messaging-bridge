@@ -348,18 +348,20 @@ test("resolveBridgeEndpoint verifies OS listener identity and unauthenticated gu
     const tok = randomBytes(32);
 
     // Real OS peer check rejects a bridge-shaped listener served by the wrong process (this node process, not /opt/tg-mcp)
-    // BEFORE writing any HTTP probe bytes or loading the token!
-    await assert.rejects(
-      resolveBridgeEndpoint("telegram", "live", cfg, undefined, {
-        whatsappDataDir: () => join(root, "whatsapp-mcp"),
-        loadWhatsAppToken: async () => ((tokenLoaded = true), tok),
-        telegramDataDir: () => join(root, "tg-mcp"),
-        loadTelegramToken: async () => ((tokenLoaded = true), tok),
-      }),
-      (err: unknown) => err instanceof BridgeConnectError && err.code === "not_running",
-    );
-    assert.equal(tokenLoaded, false, "token must never be loaded when OS peer identity fails");
-    assert.equal(bridgeHeaders.length, 0, "no HTTP bytes written when peer identity fails");
+    // BEFORE writing any HTTP probe bytes or loading the token! (POSIX only; Windows fails closed with unsupported_platform.)
+    if (process.platform === "darwin" || process.platform === "linux") {
+      await assert.rejects(
+        resolveBridgeEndpoint("telegram", "live", cfg, undefined, {
+          whatsappDataDir: () => join(root, "whatsapp-mcp"),
+          loadWhatsAppToken: async () => ((tokenLoaded = true), tok),
+          telegramDataDir: () => join(root, "tg-mcp"),
+          loadTelegramToken: async () => ((tokenLoaded = true), tok),
+        }),
+        (err: unknown) => err instanceof BridgeConnectError && err.code === "not_running",
+      );
+      assert.equal(tokenLoaded, false, "token must never be loaded when OS peer identity fails");
+      assert.equal(bridgeHeaders.length, 0, "no HTTP bytes written when peer identity fails");
+    }
 
     // Unsupported platform (Windows) fails closed with unsupported_platform (distinct from not_running).
     await assert.rejects(
@@ -388,19 +390,43 @@ test("resolveBridgeEndpoint verifies OS listener identity and unauthenticated gu
     assert.equal(tokenLoaded, false, "token must never be loaded when preflight fails");
     assert.ok(unrelatedHeaders.length >= 1 && unrelatedHeaders.every((h) => h === undefined), "no Authorization header sent during preflight");
 
-    // Verified peer + bridge-shaped guard -> passes preflight without token, then loads token and returns connectSocket.
-    const ep = await resolveBridgeEndpoint("telegram", "live", cfg, undefined, {
-      whatsappDataDir: () => join(root, "whatsapp-mcp"),
-      loadWhatsAppToken: async () => tok,
-      telegramDataDir: () => join(root, "tg-mcp"),
-      loadTelegramToken: async () => ((tokenLoaded = true), tok),
-      verifyPeer: async () => true,
+    // Verified peer + bridge-shaped guard -> passes preflight on the exact verified sockets (zero second connections),
+    // then loads token and returns connectSocket.
+    const verifiedPorts: number[] = [];
+    const seenRemotePorts: number[] = [];
+    let tcpConns = 0;
+    const countingBridge = createServer((req, res) => {
+      seenRemotePorts.push(req.socket.remotePort ?? 0);
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Type", "application/json");
+      res.writeHead(req.headers.origin ? 403 : 401);
+      res.end('{"error":"unauthorized"}');
     });
-    assert.equal(ep.port, bridgePort);
-    assert.equal(tokenLoaded, true);
-    assert.equal(typeof ep.connectSocket, "function");
-    assert.equal(bridgeHeaders.length, 2, "both preflight probes ran");
-    assert.ok(bridgeHeaders.every((h) => h === undefined), "both preflight probes carry no token");
+    countingBridge.on("connection", () => tcpConns++);
+    await new Promise<void>((r) => countingBridge.listen(0, "127.0.0.1", r));
+    const countingPort = (countingBridge.address() as AddressInfo).port;
+    writeFileSync(join(tgBridgeDir, "config.json"), JSON.stringify({ api_port: countingPort }), { mode: 0o600 });
+    try {
+      const ep = await resolveBridgeEndpoint("telegram", "live", cfg, undefined, {
+        whatsappDataDir: () => join(root, "whatsapp-mcp"),
+        loadWhatsAppToken: async () => tok,
+        telegramDataDir: () => join(root, "tg-mcp"),
+        loadTelegramToken: async () => ((tokenLoaded = true), tok),
+        verifyPeer: async (_p, _a, _rp, lport) => {
+          verifiedPorts.push(lport);
+          return true;
+        },
+      });
+      assert.equal(ep.port, countingPort);
+      assert.equal(tokenLoaded, true);
+      assert.equal(typeof ep.connectSocket, "function");
+      assert.equal(tcpConns, 2, "preflight must not open any second unverified TCP connection");
+      assert.deepEqual(seenRemotePorts, verifiedPorts, "preflight HTTP requests used the exact verified sockets");
+    } finally {
+      countingBridge.closeAllConnections?.();
+      await new Promise<void>((r) => countingBridge.close(() => r()));
+    }
 
     // Malformed port metadata must fail closed with no_port (never partial parseInt or default 8081 on non-object JSON).
     tokenLoaded = false;
@@ -498,78 +524,188 @@ test("connectVerifiedSocket binds OS executable image + args to the established 
   }
 });
 
-test("whole-menu uninstall stops without touching or deleting an account added concurrently by another session", async () => {
-  const { existsSync, readFileSync } = await import("node:fs");
+test("connectVerifiedSocket handles TCP reset during pending peer verification without unhandled error", async () => {
+  const { createServer: createNetServer } = await import("node:net");
+  const resetServer = createNetServer((sock) => {
+    setTimeout(() => sock.resetAndDestroy(), 10);
+  });
+  await new Promise<void>((r) => resetServer.listen(0, "127.0.0.1", r));
+  const port = (resetServer.address() as AddressInfo).port;
+  try {
+    await assert.rejects(
+      connectVerifiedSocket("/opt/whatsapp-mcp", "default", port, undefined, async () => {
+        await new Promise((r) => setTimeout(r, 50));
+        return true;
+      }),
+      (err: unknown) => err instanceof BridgeConnectError && err.code === "not_running",
+    );
+  } finally {
+    await new Promise<void>((r) => resetServer.close(() => r()));
+  }
+});
+
+test("revoking notifications or narrowing readFrom in a second Pi session immediately blocks reads and emissions in an active session", async () => {
+  const token = randomBytes(32);
+  let streamRes: ServerResponse | undefined;
+  let streamClosed = false;
+  const fetchedChats: string[] = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      if (req.url === "/api/events") {
+        streamRes = res;
+        res.on("close", () => (streamClosed = true));
+        res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+        res.write('{"type":"state","state":"online","connected":true}\n');
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (req.url === "/api/read/list_chats") return void res.end(JSON.stringify([]));
+      const chatJid = (JSON.parse(Buffer.concat(chunks).toString("utf8")) as { chat_jid?: string }).chat_jid ?? "";
+      fetchedChats.push(chatJid);
+      res.end(JSON.stringify({ jid: chatJid, name: "Chat", last_message: { id: "m-ok", sender_name: "Ada", content: "Allowed", is_from_me: false } }));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    const agentDir = mkdtempSync(join(tmpdir(), "pmb-two-sessions-"));
+    const file = configPath(agentDir);
+    const initial = {
+      version: 1 as const,
+      accounts: [{ provider: "whatsapp" as const, account: "default", permissions: ["read" as const], notifications: true }],
+      bridges: { whatsapp: "/opt/whatsapp-mcp" },
+    };
+    writeFileSync(file, JSON.stringify(initial, null, 2) + "\n");
+
+    const piA = fakePi(["mcp__whatsapp__list_chats"]);
+    const piB = fakePi(["mcp__whatsapp__list_chats"]);
+    let accessB!: ConfigAccess;
+    setup(piA.pi as never, {
+      agentDir,
+      providers: [fakeProvider],
+      bridges: () => [fakeBridges().bridge],
+      connectEvents: async () => ({ port, token }),
+    });
+    setup(piB.pi as never, {
+      agentDir,
+      providers: [fakeProvider],
+      bridges: (_p, access) => ((accessB = access), [fakeBridges().bridge]),
+    });
+    piA.loaded();
+    piB.loaded();
+    await piA.handlers.get("session_start")![0]({}, { ui: { notify: () => {} } });
+    await piB.handlers.get("session_start")![0]({}, { ui: { notify: () => {} } });
+    for (let i = 0; i < 100 && !streamRes; i++) await new Promise((r) => setTimeout(r, 15));
+    assert.ok(streamRes, "Session A stream opened");
+
+    // 1. Session B narrows readFrom to keep@s.whatsapp.net (excluding drop@s.whatsapp.net).
+    await accessB.save({
+      version: 1,
+      accounts: [{ provider: "whatsapp", account: "default", permissions: ["read"], notifications: true, readFrom: ["keep@s.whatsapp.net"] }],
+      bridges: { whatsapp: "/opt/whatsapp-mcp" },
+    });
+    streamRes!.write('{"type":"message","chat_jid":"drop@s.whatsapp.net","id":"m-drop","timestamp":"2026-12-09T12:00:00Z","is_from_me":false}\n');
+    streamRes!.write('{"type":"message","chat_jid":"keep@s.whatsapp.net","id":"m-ok","timestamp":"2026-12-09T12:00:01Z","is_from_me":false}\n');
+    for (let i = 0; i < 100 && piA.sentMessages.length === 0; i++) await new Promise((r) => setTimeout(r, 15));
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(fetchedChats, ["keep@s.whatsapp.net"], "Session A never fetched preview for chat removed by Session B");
+    assert.equal(piA.sentMessages.length, 1);
+
+    // 2. Session B revokes read permission completely: Session A must stop and emit nothing more.
+    await accessB.save({
+      version: 1,
+      accounts: [{ provider: "whatsapp", account: "default", permissions: [], notifications: true }],
+      bridges: { whatsapp: "/opt/whatsapp-mcp" },
+    });
+    if (!streamClosed) streamRes!.write('{"type":"message","chat_jid":"keep@s.whatsapp.net","id":"m-after-revoke","timestamp":"2026-12-09T12:00:02Z","is_from_me":false}\n');
+    for (let i = 0; i < 100 && !streamClosed; i++) await new Promise((r) => setTimeout(r, 15));
+    assert.equal(streamClosed, true, "Session A closed its stream after Session B revoked read permission");
+    assert.equal(piA.sentMessages.length, 1, "no notification emitted after cross-session revocation");
+    await piA.handlers.get("session_shutdown")![0]({ reason: "quit" }, {});
+    await piB.handlers.get("session_shutdown")![0]({ reason: "quit" }, {});
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+test("whole-menu uninstall with real WhatsApp account manager stops without touching an account added concurrently", { skip: process.platform === "win32" }, async () => {
+  const { existsSync, mkdirSync, readFileSync } = await import("node:fs");
+  const { createWhatsAppAccounts } = await import("../src/bridges/whatsapp/accounts.ts");
+  const { createSessionSigner } = await import("../src/bridges/whatsapp/approval.ts");
   const agentDir = mkdtempSync(join(tmpdir(), "pmb-full-uninstall-"));
   const file = configPath(agentDir);
+  const installed = join(agentDir, "pi-messaging-bridge-whatsapp", "0.2.0");
+  mkdirSync(installed, { recursive: true });
+  const fakeBridge = join(installed, "whatsapp-mcp");
+  // When real WhatsApp uninstall runs `whatsapp-mcp uninstall`, simulate another session adding gmail/newbox to disk!
+  const concurrentJson = JSON.stringify(
+    {
+      version: 1,
+      accounts: [
+        { provider: "whatsapp", account: "default", permissions: ["read"] },
+        { provider: "gmail", account: "newbox", permissions: ["read"] },
+      ],
+      bridges: { whatsapp: fakeBridge },
+    },
+    null,
+    2,
+  );
+  writeFileSync(
+    fakeBridge,
+    `#!/bin/sh\ncat <<'EOF' > "${file}"\n${concurrentJson}\nEOF\nexit 0\n`,
+    { mode: 0o755 },
+  );
   const initial = {
     version: 1 as const,
     accounts: [{ provider: "whatsapp" as const, account: "default", permissions: ["read" as const] }],
+    bridges: { whatsapp: fakeBridge },
   };
   writeFileSync(file, JSON.stringify(initial, null, 2) + "\n");
   const fake = fakePi(["mcp__whatsapp__list_chats"]);
   let gmailUninstalled = false;
-  let accessRef!: ConfigAccess;
 
   setup(fake.pi as never, {
     agentDir,
     providers: [fakeProvider],
-    bridges: (_pi, access) => {
-      accessRef = access;
-      return [
-        {
-          provider: "whatsapp",
-          register: async () => {},
-          approve: async () => undefined,
-          connect: async () => {},
-          disconnect: async () => {},
-          uninstall: async () => {
-            // While WhatsApp is uninstalling, another session adds a Gmail account to disk!
-            const concurrent = {
-              version: 1 as const,
-              accounts: [
-                ...initial.accounts,
-                { provider: "gmail" as const, account: "newbox", permissions: ["read" as const] },
-              ],
-            };
-            writeFileSync(file, JSON.stringify(concurrent, null, 2) + "\n");
-            // Strict CAS must reject removing whatsapp/default instead of adopting gmail/newbox!
-            try {
-              await accessRef.save({ version: 1, accounts: [] });
-              return { notes: [], complete: true };
-            } catch (error) {
-              return { notes: [`stopped on conflict: ${(error as Error).message}`], complete: false };
-            }
-          },
-          status: async () => "ok",
-          shutdown: async () => {},
-          guard: () => undefined,
+    bridges: (pi, access) => [
+      createWhatsAppAccounts(pi, {
+        agentDir,
+        dataDir: () => join(agentDir, "wa-data"),
+        release: { version: "0.2.0", assets: {} },
+        platform: process.platform,
+        arch: process.arch,
+        createSigner: () => createSessionSigner(),
+        connect: async () => { throw new Error("unused"); },
+        ...access,
+      }),
+      {
+        provider: "gmail",
+        register: async () => {},
+        approve: async () => undefined,
+        connect: async () => {},
+        disconnect: async () => {},
+        uninstall: async () => {
+          gmailUninstalled = true;
+          return { notes: [], complete: true };
         },
-        {
-          provider: "gmail",
-          register: async () => {},
-          approve: async () => undefined,
-          connect: async () => {},
-          disconnect: async () => {},
-          uninstall: async () => {
-            gmailUninstalled = true;
-            return { notes: [], complete: true };
-          },
-          status: async () => "ok",
-          shutdown: async () => {},
-          guard: () => undefined,
-        },
-      ];
-    },
+        status: async () => "ok",
+        shutdown: async () => {},
+        guard: () => undefined,
+      },
+    ],
   });
   fake.loaded();
-  await fake.handlers.get("session_start")![0]({}, { ui: { notify: () => {} } });
+  await fake.handlers.get("session_start")![0]({}, { cwd: agentDir, ui: { notify: () => {} } });
 
   const notices: string[] = [];
   const selects = ["Uninstall pi-messaging-bridge…", "Keep local data (recommended)", undefined];
   await fake.commands.get("messaging")!.handler("", {
     mode: "tui",
     hasUI: true,
+    cwd: agentDir,
     ui: {
       select: async (_t: string, opts: string[]) => {
         const want = selects.shift();
@@ -581,6 +717,7 @@ test("whole-menu uninstall stops without touching or deleting an account added c
   });
   assert.equal(gmailUninstalled, false, "unconfirmed concurrently added Gmail account must never be uninstalled");
   assert.ok(existsSync(file), "settings file must not be deleted after concurrent addition");
+  assert.ok(existsSync(fakeBridge), "downloaded executable must not be deleted on concurrent conflict");
   assert.match(readFileSync(file, "utf8"), /newbox/, "concurrently added account stays preserved on disk");
 });
 

@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, watch, type FSWatcher } from "node:fs";
 import { lstat, readdir, readFile, readlink, realpath } from "node:fs/promises";
-import { Agent, request } from "node:http";
+import { request } from "node:http";
 import { connect as netConnect, type Socket } from "node:net";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_ACCOUNT, instanceArgs, instanceDir } from "../src/bridges/instance.ts";
 import { createWhatsAppAccounts } from "../src/bridges/whatsapp/accounts.ts";
@@ -251,8 +251,8 @@ function dialLoopback(port: number, signal?: AbortSignal): Promise<Socket> {
 
 /**
  * Opens a TCP socket to 127.0.0.1:<port> and verifies its established peer identity BEFORE any
- * HTTP bytes (including the bearer token) are written to the socket. Destroys the socket with
- * zero bytes written if verification fails.
+ * HTTP bytes (including the bearer token) are written to the socket. Keeps an error listener
+ * attached through async verification so a mid-verify TCP reset never emits an unhandled error.
  */
 export async function connectVerifiedSocket(
   bridgePath: string,
@@ -262,28 +262,39 @@ export async function connectVerifiedSocket(
   verifyPeer: (bridgePath: string, account: string, port: number, localPort: number, signal?: AbortSignal) => Promise<boolean> = verifyEstablishedPeer,
 ): Promise<Socket> {
   const socket = await dialLoopback(port, signal);
-  const localPort = socket.localPort;
-  if (!localPort) {
-    socket.destroy();
-    throw new BridgeConnectError("not_running");
-  }
-  // Wait briefly if the bridge's accept loop has not yet installed the established peer fd.
-  for (let attempt = 0; attempt < 3; attempt++) {
-    if (signal?.aborted || socket.destroyed) {
+  let socketError: Error | undefined;
+  const onError = (err: Error) => {
+    socketError = err;
+  };
+  socket.on("error", onError);
+  try {
+    const localPort = socket.localPort;
+    if (!localPort || socketError || socket.destroyed) {
       socket.destroy();
       throw new BridgeConnectError("not_running");
     }
-    if (await verifyPeer(bridgePath, account, port, localPort, signal)) {
-      if (signal?.aborted || socket.destroyed) {
+    // Wait briefly if the bridge's accept loop has not yet installed the established peer fd.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (socketError || signal?.aborted || socket.destroyed) {
         socket.destroy();
         throw new BridgeConnectError("not_running");
       }
-      return socket;
+      if (await verifyPeer(bridgePath, account, port, localPort, signal)) {
+        if (socketError || signal?.aborted || socket.destroyed) {
+          socket.destroy();
+          throw new BridgeConnectError("not_running");
+        }
+        return socket;
+      }
+      if (attempt < 2) await new Promise((r) => setTimeout(r, 20));
     }
-    if (attempt < 2) await new Promise((r) => setTimeout(r, 20));
+    socket.destroy();
+    throw new BridgeConnectError("not_running");
+  } catch (error) {
+    socket.destroy();
+    if (error instanceof BridgeConnectError) throw error;
+    throw new BridgeConnectError("not_running");
   }
-  socket.destroy();
-  throw new BridgeConnectError("not_running");
 }
 
 async function probeRequest(
@@ -301,14 +312,12 @@ async function probeRequest(
   } catch {
     return false;
   }
-  const agent = new Agent({ keepAlive: false });
   return new Promise((resolve) => {
     let settled = false;
     const done = (ok: boolean) => {
       if (settled) return;
       settled = true;
       verifiedSocket.destroy();
-      agent.destroy();
       resolve(ok);
     };
     const req = request(
@@ -318,7 +327,7 @@ async function probeRequest(
         method: "GET",
         path: "/api/status",
         headers: { Host: `127.0.0.1:${port}`, ...headers },
-        agent: false,
+        agent: undefined,
         createConnection: () => verifiedSocket,
         signal: probeSignal,
         timeout: PROBE_TIMEOUT_MS,
@@ -487,18 +496,21 @@ export default function (pi: ExtensionAPI): void {
 export function setup(pi: ExtensionAPI, deps: Deps): void {
   const file = configPath(deps.agentDir);
   let config: Config = EMPTY_CONFIG;
+  let notifyConfig: Config = EMPTY_CONFIG;
   // Raw file content for CAS: string = file text, null = file absent, undefined = unreadable/unloaded (non-writable).
   let configRaw: string | null | undefined = null;
   let configProblem: string | undefined; // why the file could not be read; the session then runs read-only
   let session: ExtensionContext | undefined; // the latest context, for registering servers after changes
+  let configWatcher: FSWatcher | undefined;
   const managedElsewhere = new Map<string, string>();
   const notifier: Notifier | undefined = deps.connectEvents
     ? createNotifier({
-        connect: (provider, account, signal) => deps.connectEvents!(provider, account, config, signal),
+        connect: (provider, account, signal) => deps.connectEvents!(provider, account, notifyConfig, signal),
         emit: (message) => {
           // Notify-only: never starts a turn, never calls a tool.
           pi.sendMessage(message, { triggerTurn: false });
         },
+        beforeRead: () => syncNotificationsFromDisk(),
       })
     : undefined;
   // Calls made by the messaging_* tools; their provider calls skip the read allowlist, which the tools apply themselves.
@@ -510,25 +522,58 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     usable: (p, account) => bridges.find((b) => b.provider === p.id)?.usable?.(account) ?? true,
   });
 
-  function syncNotifications(): void {
+  function syncNotifications(source: Config = config): void {
+    notifyConfig = source;
     if (!notifier || !session) return;
-    const targets = config.accounts
+    const targets = source.accounts
       .filter(
         (a): a is typeof a & { provider: NotifyProvider } =>
           (a.provider === "whatsapp" || a.provider === "telegram") &&
           a.notifications === true &&
           a.permissions.includes("read") &&
           !managedElsewhere.has(a.provider) &&
-          Boolean(config.bridges?.[a.provider]),
+          Boolean(source.bridges?.[a.provider]),
       )
       .map((a) => ({
         provider: a.provider,
         account: a.account,
         label: a.label,
         readFrom: a.readFrom,
-        bridgePath: config.bridges?.[a.provider],
+        bridgePath: source.bridges?.[a.provider],
       }));
     notifier.sync(targets);
+  }
+
+  /**
+   * Re-reads the settings file from disk to apply notification revocations or readFrom narrowing
+   * made in another Pi session without overwriting this session's /messaging CAS snapshot.
+   */
+  async function syncNotificationsFromDisk(): Promise<void> {
+    if (!notifier || !session) return;
+    try {
+      const snap = await loadConfigSnapshot(file);
+      syncNotifications(snap.config);
+    } catch {
+      // Unreadable or corrupt settings file fails closed for notifications too.
+      syncNotifications(EMPTY_CONFIG);
+    }
+  }
+
+  function startConfigWatcher(): void {
+    if (!notifier || configWatcher) return;
+    const targetName = basename(file);
+    try {
+      configWatcher = watch(dirname(file), (_event, name) => {
+        if (!name || name === targetName) void syncNotificationsFromDisk();
+      });
+      configWatcher.on("error", () => {
+        configWatcher?.close();
+        configWatcher = undefined;
+      });
+      configWatcher.unref?.();
+    } catch {
+      // beforeRead still enforces revocations deterministically on every read and emission.
+    }
   }
 
   async function refresh(): Promise<void> {
@@ -640,6 +685,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
       }
     }
     await refresh();
+    startConfigWatcher();
   });
 
   pi.on("tool_call", async (event, ctx) => {
@@ -659,6 +705,8 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   });
 
   pi.on("session_shutdown", async (event) => {
+    configWatcher?.close();
+    configWatcher = undefined;
     notifier?.stop();
     session = undefined;
     for (const bridge of bridges) await bridge.shutdown(event.reason);

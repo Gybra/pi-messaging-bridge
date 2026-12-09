@@ -40,6 +40,8 @@ export type NotificationTarget = {
 export type NotifierDeps = {
   connect(provider: NotifyProvider, account: string, signal?: AbortSignal): Promise<BridgeEndpoint>;
   emit(message: { customType: string; content: string; display: true; details: NotificationDetails }): void;
+  /** Called before bridge reads and emissions so revocations made in another session take effect immediately. */
+  beforeRead?(): Promise<void>;
   reconnectMs?: number;
   maxReconnectMs?: number;
   stableMs?: number;
