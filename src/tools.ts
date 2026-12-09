@@ -218,7 +218,7 @@ function callFor(ctx: ExtensionToolContext, target: ResolvedAccount, signal: Abo
     if (outcome.isError) throw new MessagingError("provider_error", text || `${target.provider.id} reported an error.`);
     return mcpOutput(outcome.result.structuredContent, text);
   };
-  return Object.assign(call, { server: target.server });
+  return Object.assign(call, { server: target.server, restricted: target.settings.readFrom !== undefined });
 }
 
 /** For MCP tools Pi passes the whole MCP result as structuredContent; the server's own structured output is inside it. */

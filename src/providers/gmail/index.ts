@@ -118,7 +118,10 @@ const inRange = (m: Message, after?: string, before?: string) =>
 function omittedNote(result: Record<string, unknown>): string | undefined {
   const omitted = result.omittedContent;
   if (!omitted || typeof omitted !== "object" || Array.isArray(omitted)) return undefined;
-  const counts = records(omitted as Record<string, unknown>, "omittedReasonCounts")
+  const raw = (omitted as Record<string, unknown>).omittedReasonCounts;
+  if (!Array.isArray(raw)) return undefined;
+  const counts = raw
+    .filter((entry): entry is Record<string, unknown> => typeof entry === "object" && entry !== null && !Array.isArray(entry))
     .map((entry) => ({ count: num(entry.omittedCount), reason: str(entry.reason)?.trim() || "unknown reason" }))
     .filter((entry): entry is { count: number; reason: string } => entry.count !== undefined && Number.isInteger(entry.count) && entry.count > 0);
   if (!counts.length) return undefined;
@@ -129,7 +132,7 @@ function omittedNote(result: Record<string, unknown>): string | undefined {
 
 async function searchThreads(call: Call, query: string, limit: number, pageToken: string | undefined) {
   const result = record(await call("search_threads", { query: query || undefined, pageSize: Math.min(limit, MAX_PAGE), pageToken, view: "THREAD_VIEW_MINIMAL" }));
-  return { found: records(result, "threads"), nextPageToken: str(result.nextPageToken), omitted: omittedNote(result) };
+  return { found: records(result, "threads"), nextPageToken: str(result.nextPageToken), omitted: call.restricted ? undefined : omittedNote(result) };
 }
 
 /** A search position: messages already returned from one page of threads, and that page's token. */

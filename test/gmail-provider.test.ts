@@ -250,4 +250,24 @@ test("threads omitted by Google's security/DLP filters are surfaced in notes for
     { limit: 10 },
   );
   assert.equal(ignored.notes, undefined);
+
+  // Malformed optional omittedReasonCounts never discards a usable page or its cursor.
+  const mixed = await gmail.listConversations!(
+    fakeCall("gmail", {
+      ...THREADS,
+      omittedContent: { omittedReasonCounts: [null, "bad", [], { omittedCount: 2, reason: "DATA_PROTECTION_POLICY" }] },
+    }).call,
+    { limit: 10 },
+  );
+  assert.equal(mixed.items.length, 2);
+  assert.equal(mixed.nextCursor, "NEXT");
+  assert.ok(mixed.notes?.some((n) => /omitted 2 matching threads.*2 DATA_PROTECTION_POLICY/.test(n)));
+
+  const nonArray = await gmail.search!(
+    fakeCall("gmail", { ...THREADS, omittedContent: { omittedReasonCounts: "invalid" } }).call,
+    { query: "release", limit: 1 },
+  );
+  assert.equal(nonArray.items.length, 1);
+  assert.equal(nonArray.nextCursor, "1:");
+  assert.equal(nonArray.notes?.some((n) => /omitted/.test(n)), false);
 });
