@@ -2,11 +2,11 @@
 
 Scope: **WhatsApp, Telegram, Gmail, Asana**. No other provider is analyzed or planned. Slack was replaced by Asana, which the maintainer uses.
 
-Legend: ✅ supported and reliable today · 🟡 technically possible, not supported by the chosen backend yet · ❌ not available.
+Legend: ✅ supported and reliable today · 🟡 technically possible, not supported by the chosen backend yet · ❌ not available. For the planned Gmail and Asana providers the marks describe the vendor's MCP server, not this package; the Asana column is unverified until the read-only test S6.
 
 ## Comparative matrix
 
-| | WhatsApp | Telegram | Gmail | Asana |
+| | WhatsApp | Telegram | Gmail (planned) | Asana (planned, unverified) |
 |---|---|---|---|---|
 | Backend (MVP) | whatsapp-mcp, one instance per account, managed by this package | tg-mcp, one instance per account, managed by this package | Official Gmail MCP server | Official Asana MCP server (V2) |
 | API kind | Unofficial (whatsmeow, multi-device) | Official MTProto API, third-party client (gotd) | Official | Official |

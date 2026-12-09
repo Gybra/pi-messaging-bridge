@@ -1,6 +1,6 @@
 # Threat model
 
-Named after the bridges' `docs/threat-model.md` convention. Vulnerability reporting will live in `SECURITY.md` at release time, as in pi-tg.
+Named after the bridges' `docs/threat-model.md` convention. WhatsApp and Telegram are implemented; Gmail and Asana are planned, so every control named for them below is a requirement for those providers, not protection in place today: until then this package registers no Gmail or Asana server and does not guard one the user configures. Vulnerability reporting will live in `SECURITY.md` at release time, as in pi-tg.
 
 ## Assets
 

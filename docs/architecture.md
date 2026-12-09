@@ -6,6 +6,8 @@ Give Pi agents one consistent, safe way to read, search and, with human approval
 
 **Not** a messaging client, not an inbox UI, not an autonomous agent that replies.
 
+**Status:** WhatsApp and Telegram are implemented (0.1). Gmail and Asana are planned: what this document says about them is their design, verified by the read-only tests S2 and S6 before they are built.
+
 ### Goals
 
 - Unified tools with explicit `provider` + `account` + conversation identifiers.
@@ -191,7 +193,7 @@ Identifiers are always explicit and never parsed from one string:
 // src/types/messaging.ts (sketch)
 type AccountRef = { provider: ProviderId; account: string };
 type Account = AccountRef & { label: string; kind?: "personal" | "work"; workspace?: string; status: "available" | "needs_sign_in" | "unavailable"; capabilities: Capability[]; permissions: Operation[] };
-type Conversation = AccountRef & { id: string; kind: "direct" | "group" | "channel" | "email_thread" | "self"; name: string; unreadCount?: number; lastActivity?: string; extra?: Record<string, unknown> };
+type Conversation = AccountRef & { id: string; kind: "direct" | "group" | "channel" | "email_thread" | "task" | "self"; name: string; unreadCount?: number; lastActivity?: string; extra?: Record<string, unknown> };
 type Participant = { id: string; name?: string; handle?: string; email?: string };
 type Message = AccountRef & {
   conversationId: string; id: string; threadId?: string;
@@ -384,4 +386,4 @@ AGENTS.md was copied faithfully from pi-tg; these rules conflicted with the requ
 | D9 | WhatsApp/Telegram setup, login, approval, uninstall | **Decided:** absorbed into this package (code copied from pi-whatsapp/pi-tg); pi-whatsapp and pi-tg stay maintained and unchanged |
 | D10 | Several WhatsApp/Telegram accounts | **Decided:** `--instance <alias>` in whatsapp-mcp and tg-mcp; without it the bridges behave as today |
 | D11 | Coexistence with pi-whatsapp/pi-tg | **Decided:** not on the same machine; this package detects them and steps aside for that provider only, without blocking them |
-| D8 | Direct REST adapters for Gmail or Asana | **Decided:** none before the official MCP servers have been tried read-only (S2 on a test Gmail mailbox, S6 on the maintainer's Asana workspace). Gmail and Asana attachments and background sync (notifications) are deferred; a REST adapter is written only for a gap S2/S6 shows to matter |
+| D8 | Direct REST adapters for Gmail or Asana | **Decided:** none before the official MCP servers have been tried read-only (S2 on a test Gmail mailbox, S6 on the maintainer's Asana workspace). Gmail and Asana attachments and Gmail background sync (notifications) are deferred; a REST adapter is written only for a gap S2/S6 shows to matter |
