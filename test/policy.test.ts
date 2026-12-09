@@ -32,12 +32,12 @@ test("a read allowlist limits raw calls but leaves facade calls to the facade", 
   assert.equal(policyBlock(wa("list_chats", limited), {}, true), undefined);
 });
 
-test("a quoted Gmail reply draft is blocked outside the facade when a read allowlist is set", () => {
+test("a quoted Gmail reply draft needs reading and the facade; a new draft needs neither", () => {
   const target = (s = settings({ permissions: ["read", "draft"] })) => ({ provider: gmail, account: "default", server: "gmail", settings: s, tool: "create_draft" });
   const reply = { to: ["ada@example.com"], body: "x", replyToMessageId: "1a25b4aef756dcf2" };
-  assert.equal(policyBlock(target(), reply, false), undefined, "no allowlist: the review decides");
-  const limited = settings({ permissions: ["read", "draft"], readFrom: ["t1"] });
-  assert.match(policyBlock(target(limited), reply, false)!, /use messaging_send/);
-  assert.equal(policyBlock(target(limited), reply, true), undefined, "the facade checks the thread itself");
-  assert.equal(policyBlock(target(limited), { to: ["ada@example.com"], body: "x" }, false), undefined, "a new email quotes nothing");
+  assert.match(policyBlock(target(), reply, false)!, /must go through messaging_send/, "raw calls never pick the quoted message");
+  assert.equal(policyBlock(target(), reply, true), undefined, "the facade checks the thread itself");
+  const draftOnly = settings({ permissions: ["draft"] });
+  assert.match(policyBlock(target(draftOnly), reply, true)!, /Reading is not enabled.*quotes/);
+  assert.equal(policyBlock(target(draftOnly), { to: ["ada@example.com"], body: "x" }, false), undefined, "a new email quotes nothing");
 });

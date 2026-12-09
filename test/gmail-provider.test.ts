@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { MessagingError } from "../src/errors.ts";
-import { forgetMailbox, gmail } from "../src/providers/gmail/index.ts";
+import { forgetMailbox, gmail, isElicitationRefusal } from "../src/providers/gmail/index.ts";
 import type { Call } from "../src/types/provider.ts";
 
 // Fictional mailbox: search_threads and get_message shapes as Google's Gmail MCP server returns them.
@@ -169,17 +169,33 @@ test("a reply in a thread found before is a draft answering its newest message, 
   assert.match(receipt.note!, /answered message quoted.*Nothing was sent/);
   await gmail.send!(call, { conversationId: "t1", replyTo: "m1", to: ["ada@example.com"], text: "Earlier.", mode: "draft" });
   assert.deepEqual(calls, [
+    ["get_message", { messageId: "m3", messageFormat: "METADATA_ONLY" }],
     ["create_draft", { to: ["ada@example.com"], subject: "Re: Release", body: "Thanks.", replyToMessageId: "m3" }],
+    ["get_message", { messageId: "m1", messageFormat: "METADATA_ONLY" }],
     ["create_draft", { to: ["ada@example.com"], body: "Earlier.", replyToMessageId: "m1" }],
   ]);
   assert.equal(await code(gmail.send!(call, { conversationId: "t1", replyTo: "m4", to: ["a@example.com"], text: "x", mode: "draft" })), "invalid_request", "m4 is in another thread");
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 4);
+});
+
+test("a reply whose answered message moved to another thread is refused before any draft", async () => {
+  const moved = { ...MESSAGES, m3: { ...MESSAGES.m3, threadId: "t7" } };
+  const { call, calls } = fakeCall("gmail-moved", THREADS, moved);
+  await gmail.listConversations!(call, { limit: 20 });
+  calls.length = 0;
+  assert.equal(await code(gmail.send!(call, { conversationId: "t1", to: ["ada@example.com"], text: "x", mode: "draft" })), "invalid_request");
+  assert.deepEqual(calls.map(([tool]) => tool), ["get_message"], "only metadata was read, no draft created");
+  assert.equal(await code(gmail.send!(call, { conversationId: "t1", to: ["ada@example.com"], text: "x", mode: "draft" })), "invalid_request", "the thread is forgotten and must be found again");
+  assert.equal(calls.length, 1);
 });
 
 test("a send Google holds for a confirmation Pi cannot show says to create a draft instead", async () => {
   const { MessagingError } = await import("../src/errors.ts");
   const fn = async () => {
-    throw new MessagingError("provider_error", 'MCP HTTP request failed with status 400: {"error":{"code":-32021,"message":"This action requires user confirmation, which this client does not support."}}');
+    throw new MessagingError(
+      "provider_error",
+      'MCP HTTP request failed with status 400: {"error":{"code":-32021,"data":{"requiredCapabilities":{"elicitation":{"form":{}}}},"message":"Action could not be completed. This action requires user confirmation, which this client does not support."},"id":3,"jsonrpc":"2.0"}',
+    );
   };
   const call: Call = Object.assign(fn, { server: "gmail" });
   const error = await gmail.send!(call, { to: ["ada@example.com"], text: "x", mode: "send" }).then(() => undefined, (e: MessagingError) => e);
@@ -190,4 +206,7 @@ test("a send Google holds for a confirmation Pi cannot show says to create a dra
   };
   const failed = await gmail.send!(Object.assign(other, { server: "gmail" }), { to: ["ada@example.com"], text: "x", mode: "send" }).then(() => undefined, (e: MessagingError) => e);
   assert.equal(failed?.code, "provider_error", "other failures keep the provider's own message");
+  for (const text of ["upstream timeout (request id 7f3a-32021)", "This action requires user confirmation", '{"error":{"code":-32000,"message":"-32021"}}', "status 400: {broken"]) {
+    assert.equal(isElicitationRefusal(text), false, text);
+  }
 });

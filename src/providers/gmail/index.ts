@@ -25,6 +25,21 @@ function remember(call: Call, threadId: string, known: KnownThread): void {
   if (threads.size > MAX_THREADS) threads.delete(threads.keys().next().value!);
 }
 
+/**
+ * Only Google's JSON-RPC refusal that asks for form elicitation (code -32021) counts as "nothing was sent";
+ * any other failure keeps the provider's own, possibly uncertain, message.
+ */
+export function isElicitationRefusal(text: string): boolean {
+  const start = text.indexOf("{");
+  if (start < 0) return false;
+  try {
+    const body = JSON.parse(text.slice(start)) as { error?: { code?: unknown; data?: { requiredCapabilities?: { elicitation?: unknown } } } };
+    return body.error?.code === -32021 && typeof body.error.data?.requiredCapabilities?.elicitation === "object";
+  } catch {
+    return false;
+  }
+}
+
 /** Forgets what was read from a mailbox, when its server is unregistered. */
 export function forgetMailbox(server: string): void {
   for (const k of threads.keys()) if (k.startsWith(`${server}\0`)) threads.delete(k);
@@ -203,6 +218,12 @@ export const gmail: Provider = {
       }
       // search_threads lists a thread's message IDs oldest first: by default the reply answers the newest one.
       const replyToMessageId = r.replyTo ?? known.ids[known.ids.length - 1];
+      // The quote comes from this message: it must still belong to the thread the read allowlist was checked against.
+      const meta = record(await call("get_message", { messageId: replyToMessageId, messageFormat: "METADATA_ONLY" }));
+      if (str(meta.threadId) !== r.conversationId) {
+        threads.delete(key(call, r.conversationId));
+        throw new MessagingError("invalid_request", "This Gmail thread changed since it was found: find it again with messaging_list_conversations or messaging_search.");
+      }
       const draft = record(await call("create_draft", { ...args, replyToMessageId }));
       return {
         status: "draft",
@@ -215,8 +236,8 @@ export const gmail: Provider = {
     try {
       return { status: "sent", id: str(record(await call("send_message", args)).id) };
     } catch (error) {
-      // Google asks for a form confirmation (MCP elicitation, -32021) before most sends to other people; Pi cannot show it.
-      if (error instanceof MessagingError && /-32021|requires user confirmation/.test(error.message)) {
+      // Google may ask for a form confirmation (MCP elicitation) before a send; Pi cannot show it, and Google sends nothing.
+      if (error instanceof MessagingError && isElicitationRefusal(error.message)) {
         throw new MessagingError(
           "unsupported",
           "Gmail asks for a confirmation Pi cannot show before sending this email, so nothing was sent. Create it as a draft instead (mode: draft); the user sends it from Gmail.",
