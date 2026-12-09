@@ -89,7 +89,11 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
     if (conflict) return `The Gmail account "${named(account)}" is blocked: ${conflict}.`;
     const reason = refused.get(account);
     if (reason) {
-      return `The Gmail account "${named(account)}" is blocked: Pi did not add its server "${server(account)}" (${reason}), so /mcp login or logout for that name would act on another server. Remove the extension that uses that name, or connect the mailbox under another account name.`;
+      const blocked = `The Gmail account "${named(account)}" is blocked: Pi did not add its server "${server(account)}" (${reason})`;
+      // Pi's wording when another extension holds the name (core/extensions/loader.js).
+      return /already registered by extension|conflicts with registered server/.test(reason)
+        ? `${blocked}, so /mcp login or logout for that name would act on another server. Remove the extension that uses that name, or connect the mailbox under another account name.`
+        : `${blocked}. Fix that, then choose Check the setup.`;
     }
     return undefined;
   }

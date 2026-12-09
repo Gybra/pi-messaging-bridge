@@ -195,11 +195,19 @@ test("a registration Pi refuses, or a changed Client ID, leaves nothing of the o
   const env = setupAccounts({ version: 1, accounts: [mailbox("default")] });
   const refusing = fakeCtx();
   env.pi.registerMcpServer = () => {
-    throw new Error("name taken by another extension");
+    throw new Error('MCP server "gmail" is already registered by extension "/x/other.ts"');
   };
   await env.accounts.register(refusing.ctx, ["default"]);
   assert.equal(env.accounts.usable!("default"), false);
-  assert.match(refusing.notices[0], /Pi did not add its server "gmail" \(name taken by another extension\)/);
+  assert.match(refusing.notices[0], /Pi did not add its server "gmail" \(.*already registered by extension.*\), so \/mcp login or logout for that name would act on another server\. Remove the extension/);
+  // Any other refusal shows Pi's reason, without blaming another extension.
+  const invalid = setupAccounts({ version: 1, accounts: [mailbox("default")] });
+  invalid.pi.registerMcpServer = () => {
+    throw new Error('Invalid MCP server registered by extension "/x/pmb.ts": bad url');
+  };
+  const flow = fakeCtx();
+  await invalid.accounts.register(flow.ctx, ["default"]);
+  assert.match(flow.notices[0], /\(Invalid MCP server .*bad url\)\. Fix that, then choose Check the setup\.$/);
   // Neither Connect nor the status sends the user to sign in to a server that is not this one.
   const again = fakeCtx({ input: [""] });
   await env.accounts.connect(again.ctx, "default");
