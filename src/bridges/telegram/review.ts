@@ -21,7 +21,7 @@ const AUDIENCE: Record<PeerKind, string> = {
 };
 
 type ReviewTheme = Pick<Theme, "fg" | "bold" | "inverse">;
-export type ReviewLine = { text: string; tone?: "title" | "warning" | "muted"; quoted?: boolean };
+type ReviewLine = { text: string; tone?: "title" | "warning" | "muted"; quoted?: boolean };
 type PreparedPreview = { inline?: string; path?: string; cleanup(): Promise<void> };
 
 /** Codepoints that render invisibly or change how surrounding text is displayed. */

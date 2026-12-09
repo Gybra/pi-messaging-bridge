@@ -86,7 +86,7 @@ function defaultDeps(): Deps {
         },
         ...access,
       }),
-      createGmailAccounts(pi, { ...access, env: process.env }),
+      createGmailAccounts(pi, { agentDir, ...access, env: process.env }),
     ],
   };
 }

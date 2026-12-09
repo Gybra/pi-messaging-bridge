@@ -199,7 +199,7 @@ function usable(spec: Spec, accounts: AccountStatus[]): boolean {
 
 /** Calls the account's raw MCP tools, checking the policy first so a blocked call never reaches an approval dialog. */
 function callFor(ctx: ExtensionToolContext, target: ResolvedAccount, signal: AbortSignal | undefined): Call {
-  return async (tool, rawArgs) => {
+  const call = async (tool: string, rawArgs: Record<string, unknown>) => {
     // Optional filters left undefined are not sent at all.
     const args = Object.fromEntries(Object.entries(rawArgs).filter(([, value]) => value !== undefined));
     const blocked = policyBlock({ ...target, tool }, args, true);
@@ -209,6 +209,7 @@ function callFor(ctx: ExtensionToolContext, target: ResolvedAccount, signal: Abo
     if (outcome.isError) throw new MessagingError("provider_error", text || `${target.provider.id} reported an error.`);
     return mcpOutput(outcome.result.structuredContent, text);
   };
+  return Object.assign(call, { server: target.server });
 }
 
 /** For MCP tools Pi passes the whole MCP result as structuredContent; the server's own structured output is inside it. */

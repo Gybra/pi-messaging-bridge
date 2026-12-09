@@ -4,7 +4,8 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isGoogleClientId, withAccount, withoutAccount } from "../config.ts";
 import { DEFAULT_ACCOUNT } from "../bridges/instance.ts";
-import { gmail } from "../providers/gmail/index.ts";
+import { findConfiguredServer } from "../bridges/whatsapp/paths.ts";
+import { forgetMailbox, gmail, pendingReply } from "../providers/gmail/index.ts";
 import { gmailWriteProblem, isGmailWrite, reviewGmail } from "../review.ts";
 import type { BridgeAccounts } from "../types/bridges.ts";
 import type { Config } from "../types/config.ts";
@@ -17,7 +18,8 @@ const REVOKE_PAGE = "https://myaccount.google.com/connections";
 // Tools this package does not support stay hidden; the policy blocks them anyway.
 const TOOL_EXPOSURE: Record<string, "hidden" | "codemode"> = { "*": "hidden", ...Object.fromEntries(Object.keys(gmail.toolClasses).map((tool) => [tool, "codemode" as const])) };
 
-export type GmailDeps = {
+type GmailDeps = {
+  agentDir: string;
   config(): Config;
   save(next: Config): Promise<void>;
   env: NodeJS.ProcessEnv;
@@ -33,6 +35,7 @@ const interactive = (ctx: ExtensionContext) => ctx.mode === "tui" && ctx.hasUI;
 export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAccounts {
   const registered = new Map<string, string>(); // account → the registration, as JSON
   let reviews: Promise<unknown> = Promise.resolve(); // one review at a time
+  const open = new Set<AbortController>(); // reviews shown or waiting, closed on shutdown
 
   const accounts = () => deps.config().accounts.filter((a) => a.provider === "gmail");
   const entry = (account: string) => accounts().find((a) => a.account === account);
@@ -44,12 +47,13 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
 
   function unregister(account: string): void {
     if (registered.delete(account)) pi.unregisterMcpServer(server(account));
+    forgetMailbox(server(account));
   }
 
   return {
     provider: "gmail",
 
-    async register(_ctx, names) {
+    async register(ctx, names) {
       for (const account of [...registered.keys()]) if (!names.includes(account)) unregister(account);
       for (const account of names) {
         const clientId = entry(account)?.clientId;
@@ -57,6 +61,13 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
         // Without its secret the sign-in cannot work: the account shows as not connected.
         if (!clientId || !deps.env[variable]) {
           unregister(account);
+          continue;
+        }
+        // A server of the same name in an mcp.json would replace this one, with another mailbox or tools.
+        const existing = await findConfiguredServer(deps.agentDir, ctx.cwd, server(account));
+        if (existing) {
+          unregister(account);
+          ctx.ui.notify(`${existing.source} already defines a "${server(account)}" server, which Pi would use instead. The Gmail account "${named(account)}" stays blocked until that server is renamed or removed.`, "warning");
           continue;
         }
         const config = {
@@ -74,15 +85,30 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
     },
 
     async approve(event, ctx, account, tool) {
+      // Only the server registered here is this mailbox: not one from an mcp.json, nor one without its secret.
+      if (!registered.has(account)) {
+        return { block: true, reason: `The Gmail account "${account}" is not connected through pi-messaging-bridge in this session, so its tools are blocked. The user can check it with /messaging.` };
+      }
       if (!isGmailWrite(tool)) return undefined;
       const input = event.input as Record<string, unknown>;
       const problem = gmailWriteProblem(tool, input);
       if (problem) return { block: true, reason: problem };
       const nothing = tool === "send_message" ? "Nothing was sent." : "No draft was saved.";
+      const replyTo = typeof input.replyToMessageId === "string" ? input.replyToMessageId : undefined;
+      const original = replyTo === undefined ? undefined : pendingReply(server(account), replyTo);
+      if (replyTo !== undefined && !original) {
+        return { block: true, reason: `Gmail replies are sent with messaging_send, which shows the answered message in the review. ${nothing}` };
+      }
       if (!interactive(ctx)) return { block: true, reason: `Gmail messages are reviewed in Pi's interactive terminal, which this session does not have. ${nothing}` };
-      const review = reviews.then(() => reviewGmail(ctx, tool, input, `Gmail account "${named(account)}"`));
+      const controller = new AbortController();
+      const stop = () => controller.abort();
+      ctx.signal?.addEventListener("abort", stop, { once: true });
+      open.add(controller);
+      const review = reviews.then(() => reviewGmail(ctx, tool, input, `Gmail account "${named(account)}"`, original, controller.signal));
       reviews = review.catch(() => undefined);
       const approved = await review.catch(() => false);
+      open.delete(controller);
+      ctx.signal?.removeEventListener("abort", stop);
       return approved ? undefined : { block: true, reason: `The user did not approve this email. ${nothing} Do not retry unless the user asks.` };
     },
 
@@ -101,10 +127,13 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
       if (typed === undefined) return ctx.ui.notify("Nothing was changed.", "info");
       const clientId = typed.trim() || current;
       if (!clientId || !isGoogleClientId(clientId)) {
-        return ctx.ui.notify(`"${typed.trim()}" is not a Google OAuth Client ID: it looks like 1234567890-abc123.apps.googleusercontent.com. Nothing was changed.`, "error");
+        // Never echo the input: it may be the Client Secret pasted in the wrong field.
+        return ctx.ui.notify("That is not a Google OAuth Client ID, which looks like 1234567890-abc123.apps.googleusercontent.com. Nothing was changed.", "error");
       }
-      await deps.save(withAccount(deps.config(), { ...(entry(account) ?? { provider: "gmail", account, permissions: ["read"] }), clientId }));
+      const saved = { ...(entry(account) ?? { provider: "gmail" as const, account, permissions: ["read" as const] }), clientId };
+      await deps.save(withAccount(deps.config(), saved));
       const name = server(account);
+      const allowed = saved.permissions.join(", ") || "nothing";
       if (!deps.env[variable]) {
         return ctx.ui.notify(
           `Saved. Pi cannot sign in until ${variable} holds the Client Secret: add export ${variable}='…' to your shell profile, start Pi again from a new terminal, then run /mcp login ${name}.`,
@@ -112,7 +141,10 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
         );
       }
       ctx.ui.notify(
-        `Saved. Now sign in: run /mcp login ${name} and approve in the browser. Google asks for read, compose and modify access; the model may only read until you allow more in /messaging.`,
+        [
+          `Saved. Now sign in: run /mcp login ${name} and choose the mailbox in the browser. Google asks for read, compose and modify access; the model may do only what this account allows in /messaging (now: ${allowed}).`,
+          `Pi keeps one sign-in per server name: if "${name}" was signed in to another mailbox before, run /mcp logout ${name} first.`,
+        ].join(" "),
         "info",
       );
     },
@@ -154,7 +186,9 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
       return `Gmail MCP server "${name}". If it is not connected, sign in with /mcp login ${name}.`;
     },
 
-    async shutdown() {},
+    async shutdown() {
+      for (const controller of open) controller.abort();
+    },
 
     guard(event) {
       const command = event.toolName === "bash" || event.toolName === "powershell" ? event.input.command : undefined;
