@@ -768,6 +768,45 @@ test("a reply draft is refused when the user narrows the read allowlist while it
   assert.equal(reviews, 0, "no draft review was shown");
 });
 
+test("Gmail omission details are suppressed when readFrom restricts access, while pagination cursors are preserved", async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), "pmb-gmail-"));
+  writeFileSync(configPath(agentDir), JSON.stringify({ version: 1, accounts: [mailbox("default", { permissions: ["read"], readFrom: [] })] }));
+  const tools = new Map<string, { execute: (...args: unknown[]) => Promise<{ content: { text: string }[]; isError?: boolean }> }>();
+  const handlers = new Map<string, ((event: unknown, ctx: unknown) => Promise<unknown>)[]>();
+  const pi = {
+    registerTool: (tool: { name: string; execute: never }) => void tools.set(tool.name, tool),
+    on: (event: string, handler: never) => void handlers.set(event, [...(handlers.get(event) ?? []), handler]),
+    registerCommand: () => {},
+    getCommands: () => [],
+    getAllTools: () => ["mcp__gmail__search_threads", "mcp__gmail__get_message", ...tools.keys()].map((name) => ({ name })),
+    registerMcpServer: () => {},
+    unregisterMcpServer: () => {},
+  };
+  setup(pi as never, { agentDir, providers: [gmail], bridges: (p, a) => [createGmailAccounts(p, { ...a, agentDir, downloads: agentDir, env: SECRET })] });
+  const ctx = { mode: "tui", hasUI: true, cwd: agentDir, ui: { notify: () => {} } };
+  await handlers.get("session_start")![0]({}, ctx);
+  const searchResult = {
+    threads: [],
+    nextPageToken: "NEXT",
+    omittedContent: { omittedReasonCounts: [{ omittedCount: 4, reason: "DATA_PROTECTION_POLICY" }, { omittedCount: 1, reason: "ENCRYPTED" }] },
+  };
+  const toolCtx = {
+    executeTool: async () => {
+      const content = [{ type: "text", text: "{}" }];
+      return { isError: false, result: { content, structuredContent: { content, structuredContent: searchResult } } };
+    },
+  };
+  const listed = await tools.get("messaging_list_conversations")!.execute("l1", { provider: "gmail", query: "from:asana.com" }, undefined, undefined, toolCtx);
+  assert.equal(listed.isError, undefined);
+  assert.match(listed.content[0].text, /"nextCursor":\s*"NEXT"/);
+  assert.doesNotMatch(listed.content[0].text, /DATA_PROTECTION_POLICY|ENCRYPTED|omitted/);
+
+  const searched = await tools.get("messaging_search")!.execute("s1", { provider: "gmail", query: "from:asana.com" }, undefined, undefined, toolCtx);
+  assert.equal(searched.isError, undefined);
+  assert.match(searched.content[0].text, /"nextCursor":\s*"0:NEXT"/);
+  assert.doesNotMatch(searched.content[0].text, /DATA_PROTECTION_POLICY|ENCRYPTED|omitted/);
+});
+
 test("an aborted turn or Pi's shutdown closes the review, and the next one still opens", async () => {
   const env = await registered({ version: 1, accounts: [mailbox("default")] });
   const input = { to: ["ada@example.com"], body: "Hello" };

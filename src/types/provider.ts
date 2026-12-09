@@ -35,6 +35,8 @@ export type Call = {
   (tool: string, args: Record<string, unknown>): Promise<unknown>;
   /** The account's MCP server name, for state a provider keeps per account. */
   readonly server?: string;
+  /** True when the account restricts reads to selected conversations (readFrom). */
+  readonly restricted?: boolean;
 };
 
 /**

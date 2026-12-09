@@ -218,3 +218,56 @@ test("a send Google holds for a confirmation Pi cannot show says to create a dra
     assert.equal(isElicitationRefusal(text), false, text);
   }
 });
+
+test("threads omitted by Google's security/DLP filters are surfaced in notes for list and search", async () => {
+  const omitted = {
+    threads: [],
+    omittedContent: {
+      omittedReasonCounts: [
+        { omittedCount: 4, reason: "DATA_PROTECTION_POLICY" },
+        { omittedCount: 1, reason: "ENCRYPTED" },
+        { omittedCount: 0, reason: "SPAM" },
+      ],
+    },
+  };
+  const { call } = fakeCall("gmail", omitted);
+  const listed = await gmail.listConversations!(call, { query: "from:asana.com", limit: 10 });
+  assert.deepEqual(listed.items, []);
+  assert.ok(listed.notes?.some((n) => /omitted 5 matching threads.*4 DATA_PROTECTION_POLICY, 1 ENCRYPTED/.test(n)));
+
+  const searched = await gmail.search!(call, { query: "from:asana.com", limit: 10 });
+  assert.deepEqual(searched.items, []);
+  assert.ok(searched.notes?.some((n) => /omitted 5 matching threads.*4 DATA_PROTECTION_POLICY, 1 ENCRYPTED/.test(n)));
+
+  const singular = await gmail.listConversations!(
+    fakeCall("gmail", { threads: [], omittedContent: { omittedReasonCounts: [{ omittedCount: 1, reason: "DATA_PROTECTION_POLICY" }] } }).call,
+    { limit: 10 },
+  );
+  assert.ok(singular.notes?.some((n) => /omitted 1 matching thread /.test(n)));
+
+  const ignored = await gmail.listConversations!(
+    fakeCall("gmail", { threads: [], omittedContent: { omittedReasonCounts: [{ omittedCount: 0, reason: "SPAM" }] } }).call,
+    { limit: 10 },
+  );
+  assert.equal(ignored.notes, undefined);
+
+  // Malformed optional omittedReasonCounts never discards a usable page or its cursor.
+  const mixed = await gmail.listConversations!(
+    fakeCall("gmail", {
+      ...THREADS,
+      omittedContent: { omittedReasonCounts: [null, "bad", [], { omittedCount: 2, reason: "DATA_PROTECTION_POLICY" }] },
+    }).call,
+    { limit: 10 },
+  );
+  assert.equal(mixed.items.length, 2);
+  assert.equal(mixed.nextCursor, "NEXT");
+  assert.ok(mixed.notes?.some((n) => /omitted 2 matching threads.*2 DATA_PROTECTION_POLICY/.test(n)));
+
+  const nonArray = await gmail.search!(
+    fakeCall("gmail", { ...THREADS, omittedContent: { omittedReasonCounts: "invalid" } }).call,
+    { query: "release", limit: 1 },
+  );
+  assert.equal(nonArray.items.length, 1);
+  assert.equal(nonArray.nextCursor, "1:");
+  assert.equal(nonArray.notes?.some((n) => /omitted/.test(n)), false);
+});
