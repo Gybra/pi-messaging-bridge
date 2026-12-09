@@ -203,10 +203,23 @@ async function streamEvents(
   signal: AbortSignal,
   idleTimeoutMs: number,
   onEvent: (event: BridgeEvent) => void,
+  recheck?: () => Promise<boolean>,
 ): Promise<void> {
   if (endpoint.token.length !== 32) throw new StreamError("invalid_token");
   if (signal.aborted) throw new StreamError("aborted");
   const verifiedSocket = endpoint.connectSocket ? await endpoint.connectSocket(signal) : undefined;
+  if (recheck) {
+    let ok = false;
+    try {
+      ok = await recheck();
+    } catch {
+      ok = false;
+    }
+    if (!ok || signal.aborted) {
+      verifiedSocket?.destroy();
+      throw new StreamError("aborted");
+    }
+  }
   const host = `127.0.0.1:${endpoint.port}`;
   const agent = verifiedSocket ? undefined : new Agent({ keepAlive: false });
   return new Promise((resolve, reject) => {
@@ -523,6 +536,8 @@ export function createNotifier(deps: NotifierDeps): Notifier {
 
     const run = async () => {
       while (!signal.aborted) {
+        if (deps.beforeRead) await deps.beforeRead();
+        if (signal.aborted) return;
         let endpoint: BridgeEndpoint;
         try {
           endpoint = await deps.connect(watcher.target.provider, watcher.target.account, signal);
@@ -628,6 +643,10 @@ export function createNotifier(deps: NotifierDeps): Notifier {
 
         let sawState = false;
         let connectedAt: number | undefined;
+        const recheckStream = async () => {
+          if (deps.beforeRead) await deps.beforeRead();
+          return !connSignal.aborted && !signal.aborted;
+        };
         try {
           await streamEvents(endpoint, watcher.target.provider, connSignal, idleTimeoutMs, (event) => {
             if (event.type === "ping") {
@@ -652,7 +671,7 @@ export function createNotifier(deps: NotifierDeps): Notifier {
             const dedupKey = `${target.provider}\0${target.account}\0${event.conversationId}\0${event.messageId}`;
             addBounded(liveSeen, dedupKey);
             enqueue({ kind: "message", conversationId: event.conversationId, messageId: event.messageId, timestamp: event.timestamp, dedupKey });
-          });
+          }, recheckStream);
           connController.abort();
           pending.length = 0;
           pendingKeys.clear();

@@ -300,10 +300,13 @@ export function createTelegramAccounts(pi: ExtensionAPI, deps: TelegramDeps): Br
             if (deps.config().accounts.some((a) => a.provider === "telegram" && a.account === account)) throw error;
             refreshWarning = (error as Error).message;
           }
-          if (deps.removeUnusedBridge) {
-            await deps.removeUnusedBridge("telegram", removeBridge, account);
-          } else if (!deps.config().accounts.some((a) => a.provider === "telegram")) {
-            await deps.save(withBridge(deps.config(), "telegram", undefined), { beforeCommit: removeBridge });
+          // Only delete the downloaded bridge when this disconnect was confirmed as the last account.
+          if (last) {
+            if (deps.removeUnusedBridge) {
+              await deps.removeUnusedBridge("telegram", removeBridge, account);
+            } else if (!deps.config().accounts.some((a) => a.provider === "telegram")) {
+              await deps.save(withBridge(deps.config(), "telegram", undefined), { beforeCommit: removeBridge });
+            }
           }
           ctx.ui.notify(
             [

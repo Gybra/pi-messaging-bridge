@@ -254,10 +254,13 @@ export function createWhatsAppAccounts(pi: ExtensionAPI, deps: WhatsAppDeps): Br
             if (deps.config().accounts.some((a) => a.provider === "whatsapp" && a.account === account)) throw error;
             ctx.ui.notify(`Disconnected the WhatsApp account "${account}", but Pi could not refresh its servers (${(error as Error).message}).`, "warning");
           }
-          if (deps.removeUnusedBridge) {
-            await deps.removeUnusedBridge("whatsapp", removeBridge, account);
-          } else if (!deps.config().accounts.some((a) => a.provider === "whatsapp")) {
-            await deps.save(withBridge(deps.config(), "whatsapp", undefined), { beforeCommit: removeBridge });
+          // Only delete the downloaded bridge when this disconnect was confirmed as the last account.
+          if (last) {
+            if (deps.removeUnusedBridge) {
+              await deps.removeUnusedBridge("whatsapp", removeBridge, account);
+            } else if (!deps.config().accounts.some((a) => a.provider === "whatsapp")) {
+              await deps.save(withBridge(deps.config(), "whatsapp", undefined), { beforeCommit: removeBridge });
+            }
           }
         });
       } catch (error) {

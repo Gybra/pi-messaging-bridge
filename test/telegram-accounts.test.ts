@@ -447,4 +447,51 @@ test("stale Telegram disconnect aborts before stopping the bridge or deleting a 
   assert.equal(secondTry.complete, true);
   assert.equal(retryCfg.accounts.length, 0);
   assert.ok(!existsSync(downloaded), "retry cleaned up Telegram account and executable");
+
+  // Overlapping disconnects of two distinct accounts: neither user was shown the last-account deletion warning,
+  // so the downloaded bridge and legacy settings must NOT be deleted even though 0 accounts remain afterward.
+  const twoAgentDir = mkdtempSync(join(tmpdir(), "pmb-tg-two-"));
+  const twoCfgPath = join(twoAgentDir, "pi-messaging-bridge.json");
+  const twoLegacyDir = join(twoAgentDir, "pi-tg-bridge", "0.2.0");
+  mkdirSync(twoLegacyDir, { recursive: true });
+  const twoDownloaded = join(twoLegacyDir, "tg-mcp");
+  writeFileSync(twoDownloaded, readFileSync(bridge.path), { mode: 0o755 });
+  const twoLegacySettings = join(twoAgentDir, "pi-tg.json");
+  writeFileSync(twoLegacySettings, JSON.stringify({ bridgePath: twoDownloaded }));
+  const twoInitial: Config = { version: 1, accounts: [account("default"), account("work")], bridges: { telegram: twoDownloaded } };
+  await saveConfig(twoCfgPath, twoInitial);
+  let mem1: Config = structuredClone(twoInitial);
+  let mem2: Config = structuredClone(twoInitial);
+  const makeSession = (get: () => Config, set: (c: Config) => void) =>
+    createTelegramAccounts(
+      { registerMcpServer: () => {}, unregisterMcpServer: () => {} } as never,
+      {
+        agentDir: twoAgentDir,
+        dataDir: () => join(mkdtempSync(join(tmpdir(), "pmb-tg-two-data-")), "tg-mcp"),
+        release: RELEASE,
+        platform: process.platform,
+        arch: process.arch,
+        createSigner: () => createSessionSigner(),
+        connect: async () => { throw new Error("unused"); },
+        config: get,
+        save: async (next) => { await saveConfig(twoCfgPath, next); set(next); },
+        withInstanceLock: (p, acc, fn) => withInstanceLock(twoCfgPath, p, acc, fn),
+        removeAccount: async (p, acc) => { set((await commitAccountRemoval(twoCfgPath, p, acc)).config); },
+        removeUnusedBridge: async (p, del, ex) => {
+          const r = await commitBridgeRemovalIfUnused(twoCfgPath, p, del, { excludeAccount: ex });
+          set(r.config);
+          return r.deleted;
+        },
+      },
+    );
+  const s1 = makeSession(() => mem1, (c) => (mem1 = c));
+  const s2 = makeSession(() => mem2, (c) => (mem2 = c));
+  const f1 = fakeCtx({ confirm: [true, false, false] });
+  const f2 = fakeCtx({ confirm: [true, false, false] });
+  await Promise.all([s1.disconnect(f1.ctx, "default"), s2.disconnect(f2.ctx, "work")]);
+  assert.doesNotMatch(f1.asked[0], /last Telegram account/);
+  assert.doesNotMatch(f2.asked[0], /last Telegram account/);
+  assert.deepEqual((await loadConfigSnapshot(twoCfgPath)).config.accounts, []);
+  assert.ok(existsSync(twoDownloaded), "unconfirmed downloaded executable must not be deleted on overlapping disconnects");
+  assert.ok(existsSync(twoLegacySettings), "unconfirmed legacy settings must not be deleted on overlapping disconnects");
 });

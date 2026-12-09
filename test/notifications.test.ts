@@ -1077,3 +1077,73 @@ test("restricted catch-up revalidates buffered results when a later chat read fa
     await bridge.close();
   }
 });
+
+test("revocation during offline backoff and during stream connectSocket stops retries and prevents /api/events subscription", async () => {
+  // 1. Offline watcher revoked during backoff (no fs.watch) stops retrying immediately.
+  let connectAttempts = 0;
+  let revoked = false;
+  const offline = createNotifier({
+    connect: async () => {
+      connectAttempts++;
+      if (connectAttempts === 1) revoked = true;
+      throw new BridgeConnectError("not_running");
+    },
+    emit: () => {},
+    beforeRead: async () => {
+      if (revoked) offline.sync([]);
+    },
+    reconnectMs: 20,
+  });
+  try {
+    offline.sync([{ provider: "whatsapp", account: "default" }]);
+    await waitFor(() => connectAttempts === 1);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(connectAttempts, 1, "revoked offline watcher must not keep retrying during backoff");
+  } finally {
+    offline.stop();
+  }
+
+  // 2. Revocation while streamEvents connectSocket is pending destroys socket before writing GET /api/events.
+  const { connect: netConnect } = await import("node:net");
+  let eventsHttpReceived = 0;
+  const server = createServer((req, res) => {
+    if (req.url === "/api/events") eventsHttpReceived++;
+    res.writeHead(200).end();
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as AddressInfo).port;
+
+  let socketPending = false;
+  let releaseStreamSocket!: () => void;
+  let streamRevoked = false;
+  const streamCheck = createNotifier({
+    connect: async () => ({
+      port,
+      token: TOKEN,
+      connectSocket: async () => {
+        socketPending = true;
+        await new Promise<void>((r) => (releaseStreamSocket = r));
+        return new Promise((resolve, reject) => {
+          const sock = netConnect({ host: "127.0.0.1", port }, () => resolve(sock));
+          sock.once("error", reject);
+        });
+      },
+    }),
+    emit: () => {},
+    beforeRead: async () => {
+      if (streamRevoked) streamCheck.sync([]);
+    },
+  });
+  try {
+    streamCheck.sync([{ provider: "whatsapp", account: "default" }]);
+    await waitFor(() => socketPending);
+    streamRevoked = true;
+    releaseStreamSocket();
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(eventsHttpReceived, 0, "GET /api/events must never be written after revocation during connectSocket");
+  } finally {
+    streamCheck.stop();
+    server.closeAllConnections?.();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});

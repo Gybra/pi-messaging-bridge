@@ -564,18 +564,21 @@ test("connectVerifiedSocket handles TCP reset during pending peer verification a
   }
 });
 
-test("external notification enable during paused registration is not undone by stale session snapshot", async () => {
+test("external notification enable during paused registration stays open and delivers events after startup completes", async () => {
   const token = randomBytes(32);
-  let streamOpen = false;
+  let streamRes: ServerResponse | undefined;
+  let streamClosed = false;
   const server = createServer((req, res) => {
     if (req.url === "/api/events") {
-      streamOpen = true;
+      streamRes = res;
+      res.on("close", () => (streamClosed = true));
       res.writeHead(200, { "Content-Type": "application/x-ndjson" });
       res.write('{"type":"state","state":"online","connected":true}\n');
       return;
     }
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify([]));
+    if (req.url === "/api/read/list_chats") return void res.end(JSON.stringify([]));
+    res.end(JSON.stringify({ jid: "a@s.whatsapp.net", name: "Ada", last_message: { id: "m-after-reg", sender_name: "Ada", content: "Still listening", is_from_me: false } }));
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const port = (server.address() as AddressInfo).port;
@@ -609,10 +612,15 @@ test("external notification enable during paused registration is not undone by s
       file,
       JSON.stringify({ version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read"], notifications: true }], bridges: { whatsapp: "/opt/whatsapp-mcp" } }, null, 2) + "\n",
     );
+    // Hold registration until watch opens the stream (if available), then release registration and verify delivery AFTER startup!
+    for (let i = 0; i < 40 && !streamRes; i++) await new Promise((r) => setTimeout(r, 15));
     releaseRegister();
     await starting;
-    for (let i = 0; i < 100 && !streamOpen; i++) await new Promise((r) => setTimeout(r, 15));
-    assert.equal(streamOpen, true, "external notification enable during registration stays active");
+    for (let i = 0; i < 100 && !streamRes; i++) await new Promise((r) => setTimeout(r, 15));
+    assert.ok(streamRes && !streamClosed, "stream stayed open after refresh() finished");
+    streamRes.write('{"type":"message","chat_jid":"a@s.whatsapp.net","id":"m-after-reg","timestamp":"2026-12-09T12:00:00Z","is_from_me":false}\n');
+    for (let i = 0; i < 100 && fake.sentMessages.length === 0; i++) await new Promise((r) => setTimeout(r, 15));
+    assert.equal(fake.sentMessages.length, 1, "notification delivered after registration completed");
     await fake.handlers.get("session_shutdown")![0]({ reason: "quit" }, {});
   } finally {
     server.closeAllConnections?.();
