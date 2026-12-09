@@ -206,7 +206,15 @@ test("a send Google holds for a confirmation Pi cannot show says to create a dra
   };
   const failed = await gmail.send!(Object.assign(other, { server: "gmail" }), { to: ["ada@example.com"], text: "x", mode: "send" }).then(() => undefined, (e: MessagingError) => e);
   assert.equal(failed?.code, "provider_error", "other failures keep the provider's own message");
-  for (const text of ["upstream timeout (request id 7f3a-32021)", "This action requires user confirmation", '{"error":{"code":-32000,"message":"-32021"}}', "status 400: {broken"]) {
+  for (const text of [
+    "upstream timeout (request id 7f3a-32021)",
+    "This action requires user confirmation",
+    '{"error":{"code":-32000,"message":"-32021"}}',
+    "status 400: {broken",
+    '{"error":{"code":-32021,"data":{"requiredCapabilities":{"elicitation":null}}}}',
+    '{"error":{"code":-32021,"data":{"requiredCapabilities":{"elicitation":[]}}}}',
+    '{"error":{"code":-32021,"data":{"requiredCapabilities":{"elicitation":{"url":{}}}}}}',
+  ]) {
     assert.equal(isElicitationRefusal(text), false, text);
   }
 });

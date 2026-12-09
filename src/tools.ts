@@ -35,7 +35,8 @@ type Spec = {
   /** Permissions any of which makes the tool worth exposing. */
   permissions: Operation[];
   parameters: Record<string, TSchema>;
-  run(target: ResolvedAccount, call: Call, params: Params): Promise<string>;
+  /** `current` resolves the account again with the settings in force now, which /messaging may change mid-call. */
+  run(target: ResolvedAccount, call: Call, params: Params, current: () => ResolvedAccount): Promise<string>;
 };
 
 const SPECS: Spec[] = [
@@ -104,10 +105,16 @@ const SPECS: Spec[] = [
       attachment: Type.Optional(Type.String({ description: "file name in the provider's outbox folder" })),
       mode: Type.Optional(Type.Union([Type.Literal("send"), Type.Literal("draft")], { description: "send (default) or draft" })),
     },
-    async run(target, call, p) {
-      // A Gmail reply quotes a message of the thread: the read allowlist applies to it.
-      if (target.provider.id === "gmail" && p.conversationId !== undefined) requireReadable(target, String(p.conversationId));
-      const receipt = await target.provider.send!(call, {
+    async run(target, call, p, current) {
+      // A Gmail reply quotes a message of the thread: the read allowlist applies to it, checked again before every
+      // call (the metadata check and the draft), since the user can narrow it while a call is in flight.
+      let send = call;
+      if (target.provider.id === "gmail" && p.conversationId !== undefined) {
+        const thread = String(p.conversationId);
+        requireReadable(target, thread);
+        send = Object.assign(async (tool: string, args: Record<string, unknown>) => (requireReadable(current(), thread), call(tool, args)), { server: call.server });
+      }
+      const receipt = await target.provider.send!(send, {
         conversationId: str(p.conversationId),
         to: list(p.to),
         cc: list(p.cc),
@@ -183,7 +190,7 @@ export function registerTools(pi: ExtensionAPI, registry: Registry, facadeCalls:
           if (spec.capability && typeof target.provider[spec.capability] !== "function") {
             throw new MessagingError("unsupported", `${target.provider.id} does not support ${spec.name}.`);
           }
-          const text = await spec.run(target, callFor(ctx, target, signal), p);
+          const text = await spec.run(target, callFor(ctx, target, signal), p, () => registry.resolve(p.provider, p.account));
           return { content: [{ type: "text", text }], details: undefined };
         } catch (error) {
           return { content: [{ type: "text", text: errorText(error, sending) }], details: undefined, isError: true };

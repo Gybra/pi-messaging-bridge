@@ -33,8 +33,10 @@ export function isElicitationRefusal(text: string): boolean {
   const start = text.indexOf("{");
   if (start < 0) return false;
   try {
-    const body = JSON.parse(text.slice(start)) as { error?: { code?: unknown; data?: { requiredCapabilities?: { elicitation?: unknown } } } };
-    return body.error?.code === -32021 && typeof body.error.data?.requiredCapabilities?.elicitation === "object";
+    const body = JSON.parse(text.slice(start)) as { error?: { code?: unknown; data?: { requiredCapabilities?: { elicitation?: { form?: unknown } } } } };
+    const isObject = (v: unknown) => typeof v === "object" && v !== null && !Array.isArray(v);
+    const elicitation = body.error?.data?.requiredCapabilities?.elicitation;
+    return body.error?.code === -32021 && isObject(elicitation) && isObject(elicitation!.form);
   } catch {
     return false;
   }

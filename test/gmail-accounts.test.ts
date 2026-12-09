@@ -8,6 +8,7 @@ import { setup } from "../extensions/index.ts";
 import { configPath } from "../src/config.ts";
 import { createGmailAccounts, GMAIL_MCP_URL, SECRETS_DIR, secretVariable } from "../src/gmail/accounts.ts";
 import { gmail } from "../src/providers/gmail/index.ts";
+import type { ConfigAccess } from "../src/types/bridges.ts";
 import { gmailReviewLines, gmailWriteProblem } from "../src/review.ts";
 import type { Config } from "../src/types/config.ts";
 import { runSaveHooks } from "./helpers.ts";
@@ -720,6 +721,51 @@ test("messaging_send to Gmail goes through the policy, then the review, then the
   await bare.get("session_start")![0]({}, ctx);
   const blocked = await bare.get("tool_call")![0]({ toolName: "mcp__gmail__send_message", input: { to: ["a@example.com"], body: "x" }, toolCallId: "c" }, ctx);
   assert.match(blocked!.reason, /not set up by pi-messaging-bridge/);
+});
+
+test("a reply draft is refused when the user narrows the read allowlist while its thread is being checked", async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), "pmb-gmail-"));
+  const allowed = (readFrom: string[]) => ({ version: 1, accounts: [mailbox("default", { permissions: ["read", "draft"], readFrom })] });
+  writeFileSync(configPath(agentDir), JSON.stringify(allowed(["t1"])));
+  const tools = new Map<string, { execute: (...args: unknown[]) => Promise<{ content: { text: string }[]; isError?: boolean }> }>();
+  const handlers = new Map<string, ((event: unknown, ctx: unknown) => Promise<{ block: boolean; reason: string } | undefined>)[]>();
+  const pi = {
+    registerTool: (tool: { name: string; execute: never }) => void tools.set(tool.name, tool),
+    on: (event: string, handler: never) => void handlers.set(event, [...(handlers.get(event) ?? []), handler]),
+    registerCommand: () => {},
+    getCommands: () => [],
+    getAllTools: () => ["mcp__gmail__create_draft", "mcp__gmail__get_message", "mcp__gmail__search_threads", ...tools.keys()].map((name) => ({ name })),
+    registerMcpServer: () => {},
+    unregisterMcpServer: () => {},
+  };
+  let access!: ConfigAccess;
+  setup(pi as never, { agentDir, providers: [gmail], bridges: (p, a) => ((access = a), [createGmailAccounts(p, { ...a, agentDir, downloads: agentDir, env: SECRET })]) });
+  let reviews = 0;
+  const ctx = { mode: "tui", hasUI: true, cwd: agentDir, ui: { notify: () => {}, custom: async () => (reviews++, true) } };
+  await handlers.get("session_start")![0]({}, ctx);
+  const called: string[] = [];
+  const results: Record<string, unknown> = {
+    mcp__gmail__search_threads: { threads: [{ id: "t1", messageCount: 1, messages: [{ id: "1a25b4aef756dcf2", threadId: "t1", subject: "Release" }] }] },
+    mcp__gmail__get_message: { id: "1a25b4aef756dcf2", threadId: "t1" },
+    mcp__gmail__create_draft: { id: "r1" },
+  };
+  const toolCtx = {
+    executeTool: async (toolName: string, args: Record<string, unknown>) => {
+      const blocked = await handlers.get("tool_call")![0]({ toolName, input: args, toolCallId: "t1/1", parentToolCallId: "t1" }, ctx);
+      if (blocked) return { isError: true, result: { content: [{ type: "text", text: blocked.reason }] } };
+      called.push(toolName);
+      // The user narrows the allowlist in /messaging while the metadata check is in flight.
+      if (toolName === "mcp__gmail__get_message") await access.save(allowed(["t2"]) as never);
+      const content = [{ type: "text", text: "{}" }];
+      return { isError: false, result: { content, structuredContent: { content, structuredContent: results[toolName] } } };
+    },
+  };
+  await tools.get("messaging_list_conversations")!.execute("t1", { provider: "gmail" }, undefined, undefined, toolCtx);
+  const draft = await tools.get("messaging_send")!.execute("t1", { provider: "gmail", conversationId: "t1", to: ["ada@example.com"], text: "Thanks", mode: "draft" }, undefined, undefined, toolCtx);
+  assert.equal(draft.isError, true);
+  assert.match(draft.content[0].text, /limits access to selected conversations/);
+  assert.deepEqual(called, ["mcp__gmail__search_threads", "mcp__gmail__get_message"], "no draft was created");
+  assert.equal(reviews, 0, "no draft review was shown");
 });
 
 test("an aborted turn or Pi's shutdown closes the review, and the next one still opens", async () => {
