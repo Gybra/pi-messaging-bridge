@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { ASANA_MCP_URL, createAsanaAccounts, SECRETS_DIR, secretVariable } from "../src/asana/accounts.ts";
 import { createGmailAccounts } from "../src/gmail/accounts.ts";
+import { readSmallJson } from "../src/gmail/client-file.ts";
 import { asana, forgetWorkspace } from "../src/providers/asana/index.ts";
 import { asanaReviewLines, asanaWriteProblem, SecretPrompt } from "../src/review.ts";
 import type { Config } from "../src/types/config.ts";
@@ -79,16 +80,24 @@ test("each workspace with its secret is registered with Pi OAuth, secret only as
 });
 
 test("connecting saves Client ID and Client Secret via masked prompt in a private file and env var wins when set", { skip: process.platform === "win32" }, async () => {
-  // Verify the masked TUI component never renders the typed or pasted secret in plaintext.
+  // Verify the masked TUI component never renders the typed or pasted secret in plaintext,
+  // and accepts both legacy and CSI-u encoded submit/cancel/backspace keys.
   const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s };
   let submitted: string | undefined;
   const prompt = new SecretPrompt({ title: "Asana Client Secret", prompt: "Paste secret", theme, finish: (v) => (submitted = v), requestRender: () => {} });
-  prompt.handleInput(`\x1b[200~${SECRET_VALUE}\x1b[201~`);
+  prompt.handleInput(`\x1b[200~${SECRET_VALUE}X\x1b[201~`);
+  prompt.handleInput("\x1b[127u"); // CSI-u Backspace drops trailing X
   const rendered = prompt.render(80).join("\n");
   assert.ok(!rendered.includes(SECRET_VALUE), "rendered output never contains the secret");
   assert.ok(rendered.includes("•".repeat(SECRET_VALUE.length)), "shows bullets for the secret");
-  prompt.handleInput("\r");
+  prompt.handleInput("\x1b[13u"); // CSI-u Enter submits
   assert.equal(submitted, SECRET_VALUE);
+
+  let cancelled: string | undefined = "sentinel";
+  const cancelPrompt = new SecretPrompt({ title: "Asana Client Secret", prompt: "Paste secret", theme, finish: (v) => (cancelled = v), requestRender: () => {} });
+  cancelPrompt.handleInput("abc");
+  cancelPrompt.handleInput("\x1b[27u"); // CSI-u Escape cancels
+  assert.equal(cancelled, undefined);
 
   const env = setupAccounts({ version: 1, accounts: [] }, {});
   const flow = fakeCtx({ input: [` ${CLIENT_ID} `], secret: [` ${SECRET_VALUE} `] });
@@ -223,9 +232,12 @@ test("uninstall preserves secrets on uncommitted save failure, cleans up on comm
 
   const linkedFile = setupAccounts({ version: 1, accounts: [workspace("default")] }, {});
   mkdirSync(join(linkedFile.agentDir, SECRETS_DIR));
-  symlinkSync(targetFile, join(linkedFile.agentDir, SECRETS_DIR, "default.json"));
+  const linkPath = join(linkedFile.agentDir, SECRETS_DIR, "default.json");
+  symlinkSync(targetFile, linkPath);
   await linkedFile.accounts.register(fakeCtx().ctx, ["default"]);
   assert.equal(linkedFile.servers.size, 0, "symlinked account secret file is ignored");
+  // Also reject symlinks when atomic O_NOFOLLOW is unavailable (Windows fallback branch, flag = 0).
+  await assert.rejects(readSmallJson(linkPath, 64 * 1024, 0), /not a regular file/);
 });
 
 test("mcp.json server name conflict and redacted registration errors withhold /mcp login and secrets", async () => {

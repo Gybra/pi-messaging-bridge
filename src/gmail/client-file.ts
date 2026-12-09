@@ -25,12 +25,19 @@ export const shownPath = (path: string) =>
 const notAClientFile = (path: string) => new Error(`${shownPath(basename(path))} is not the file of a Desktop app OAuth client`);
 
 /** Reads a small regular JSON file without following links or blocking on FIFOs. */
-async function readSmallJson(path: string, maxBytes: number): Promise<unknown> {
+export async function readSmallJson(path: string, maxBytes: number, noFollowFlag = constants.O_NOFOLLOW ?? 0): Promise<unknown> {
+  // On Windows O_NOFOLLOW is 0: reject links with lstat first, then verify the opened handle is a regular file.
+  let pre: Awaited<ReturnType<typeof lstat>> | undefined;
+  if (!noFollowFlag) {
+    pre = await lstat(path);
+    if (!pre.isFile()) throw new Error("not a regular file");
+  }
   // Not through a link, and without waiting: opening a named pipe for reading would block until a writer comes.
-  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  const handle = await open(path, constants.O_RDONLY | noFollowFlag | (constants.O_NONBLOCK ?? 0));
   try {
     const info = await handle.stat();
     if (!info.isFile() || info.size > maxBytes) throw new Error("not a small regular file");
+    if (pre && pre.ino !== 0 && info.ino !== 0 && (info.ino !== pre.ino || info.dev !== pre.dev)) throw new Error("file changed while opening");
     const buffer = Buffer.alloc(maxBytes + 1);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
     if (bytesRead > maxBytes) throw new Error("file too large");

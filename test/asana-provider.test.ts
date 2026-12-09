@@ -47,6 +47,7 @@ const NOTIFICATIONS = {
       story_resource_subtype: "at_mention",
       work_objects: [
         { gid: "3001", name: "Core", resource_type: "project" },
+        { gid: "3999", name: "Unknown object without type" },
         { gid: "2001", name: "Ship release 0.3", resource_type: "task" },
         { gid: "2002", name: "Review billing", resource_type: "task" },
       ],
@@ -185,18 +186,20 @@ test("getMessages returns task description and human comments newest first, foll
 test("search uses search_tasks, falls back to search_objects on non-Premium workspaces, and searches inside one task", async () => {
   const { call, calls } = fakeCall("asana-search");
   const found = await asana.search!(call, { query: "release", after: "2026-12-01T00:00:00Z", limit: 5 });
-  assert.equal(calls[0][0], "search_tasks");
-  assert.equal(calls[0][1].text, "release");
-  assert.equal(calls[0][1].modified_at_after, "2026-12-01T00:00:00Z");
-  assert.deepEqual(found.items.map((m) => m.id), ["2001"]);
+  const searchCall = calls.find(([t]) => t === "search_tasks");
+  assert.ok(searchCall, "search_tasks called");
+  assert.equal(searchCall[1].text, "release");
+  assert.equal(searchCall[1].modified_at_after, "2026-12-01T00:00:00Z");
+  assert.deepEqual(found.items.map((m) => [m.id, m.from.id, m.outgoing]), [["2001", "1002", false]], "search attributes creator, not assignee");
 
   const free = fakeCall("asana-free", {
     search_tasks: () => {
       throw new Error("402 Payment Required: Premium required for search_tasks");
     },
+    search_objects: () => ({ data: [{ ...TASK_2, created_by: { gid: "1001", name: "Ada Lovelace" } }] }),
   });
   const fallback = await asana.search!(free.call, { query: "billing", limit: 5 });
-  assert.deepEqual(fallback.items.map((m) => m.id), ["2002"]);
+  assert.deepEqual(fallback.items.map((m) => [m.id, m.from.id, m.outgoing]), [["2002", "1001", true]], "fallback search also attributes creator");
   assert.match(fallback.notes![0], /Asana Premium/);
 
   const inTask = await asana.search!(call, { query: "staging", conversationId: "2001", limit: 5 });
@@ -205,6 +208,43 @@ test("search uses search_tasks, falls back to search_objects on non-Premium work
   assert.equal(await code(asana.search!(call, { query: "x", cursor: "1", limit: 1 })), "invalid_request");
   forgetWorkspace("asana-search");
   forgetWorkspace("asana-free");
+});
+
+test("repeated story offsets and 1001-message histories report truncation and accept four-digit page cursors", async () => {
+  // Stalled/repeated offset breaks, deduplicates stories, and warns that history is partial.
+  const stalled = fakeCall("asana-stalled", {
+    get_task_stories: () => ({ data: [STORIES_1[2]], next_page: { offset: "STUCK" } }),
+  });
+  const partialHistory = await asana.getMessages!(stalled.call, { conversationId: "2001", limit: 10 });
+  assert.equal(partialHistory.items.filter((m) => m.id === "4002").length, 1, "duplicate story dropped");
+  assert.match(partialHistory.notes?.[0] ?? "", /most recent comment pages/);
+  const partialSearch = await asana.search!(stalled.call, { query: "ready", conversationId: "2001", limit: 10 });
+  assert.match(partialSearch.notes?.[0] ?? "", /most recent comment pages/);
+  forgetWorkspace("asana-stalled");
+
+  // 10 pages x 100 comments + 1 description = 1001 messages; cursor "1000" is accepted.
+  const huge = fakeCall("asana-huge", {
+    get_task_stories: (args) => {
+      const page = args.offset ? Number(args.offset) : 0;
+      const base = page * 100;
+      const data = Array.from({ length: 100 }, (_, i) => ({
+        gid: String(10000 + base + i),
+        type: "comment",
+        resource_subtype: "comment_added",
+        created_at: new Date(Date.UTC(2026, 11, 10, 0, 0, 0) - (base + i) * 1000).toISOString(),
+        created_by: { gid: "1002", name: "Grace Hopper" },
+        text: `Comment ${base + i}`,
+      }));
+      return { data, next_page: page < 10 ? { offset: String(page + 1) } : undefined };
+    },
+  });
+  const p999 = await asana.getMessages!(huge.call, { conversationId: "2001", limit: 1, cursor: "999" });
+  assert.equal(p999.nextCursor, "1000");
+  assert.match(p999.notes?.[0] ?? "", /most recent comment pages/);
+  const p1000 = await asana.getMessages!(huge.call, { conversationId: "2001", limit: 1, cursor: p999.nextCursor });
+  assert.equal(p1000.items[0].id, "2001", "1001st message (description) is reachable");
+  assert.equal(p1000.nextCursor, undefined);
+  forgetWorkspace("asana-huge");
 });
 
 test("listContacts finds workspace users through search_objects", async () => {

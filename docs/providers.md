@@ -20,7 +20,7 @@ Legend: ✅ supported and reliable today · 🟡 technically possible, not suppo
 | Unread | ❌ not tracked | ✅ `unread_count` per chat | ✅ `is:unread` / `UNREAD` label | ✅ Inbox notifications (`get_notifications`, `is_read`) |
 | Mark as read | ❌ | 🟡 implicit when reading latest messages (Telegram ToS) | ✅ remove `UNREAD` via `update_message_labels` | ❌ |
 | Threads | ❌ (quoted replies not exposed) | 🟡 `reply_to_message_id` read; forum topics read-only | ✅ native threads | ❌ (comments are flat) |
-| Send / reply | ✅ text, file, voice; signed approval | ✅ text, file, voice; signed approval; no reply-to | ✅ send, reply, forward, drafts | ✅ any write, including comments (no scopes). Planned package policy: comments only, each reviewed; every other write blocked |
+| Send / reply | ✅ text, file, voice; signed approval | ✅ text, file, voice; signed approval; no reply-to | ✅ send, reply, forward, drafts | ✅ any write, including comments (no scopes). Package policy: comments only, each reviewed; every other write blocked |
 | Attachments in | ✅ `download_media` to private folder | ✅ `download_media` | ❌ download not in MCP server (metadata only) | 🟡 later |
 | Attachments out | ✅ from `outbox/`, frozen bytes | ✅ from `outbox/`, frozen bytes | ✅ `attachments` field, 25 MB total | ❌ |
 | Labels / organisation | ❌ | 🟡 archived flag only | ✅ labels, filters, trash, spam | ❌ (projects, sections and tags read as task data) |
@@ -90,5 +90,5 @@ Two different products must stay separate:
 - **Search:** `search_tasks` (Asana Premium) with automatic fallback to `search_objects` (`resource_type: "task"`), plus single-task description/comment filtering when `conversationId` is given.
 - **Contacts:** `search_objects` with `resource_type: "user"` (avoids `get_users` failing above 2,000 workspace users).
 - **Send:** a plain-text comment on a task (`add_comment` with `task_id`, `text`, and optional `is_pinned`; `html_text` and extra fields are blocked), reviewed in Pi's TUI with the account, task name/ID, projects (when cached from reads) and exact text.
-- **Still to verify manually:** whether `add_comment` expects MCP elicitation (tested on a private test task) and OAuth token refresh after an hour and a Pi restart.
+- **Still to verify manually:** whether `add_comment` expects MCP elicitation (to test on a private test task) and OAuth token refresh after an hour and a Pi restart.
 - **Not supported:** attachments, `update_notifications` (`mark_read`), notifications in Pi, any other write.

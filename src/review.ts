@@ -2,7 +2,7 @@
 // call runs. Neither has a bridge that verifies approvals: this review is the only confirmation
 // (architecture C1(a)), so a call is allowed only with arguments the review shows in full.
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
+import { Key, matchesKey, truncateToWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
 import { DraftReview, escapeReviewText } from "./bridges/telegram/review.ts";
 import type { KnownTask } from "./types/asana.ts";
 
@@ -202,9 +202,9 @@ export class SecretPrompt implements Component {
   handleInput(data: string): void {
     // Strip bracketed-paste markers (\x1b[200~ ... \x1b[201~) so pasted secrets work seamlessly.
     const clean = data.replace(/\x1b\[20[01]~/g, "");
-    if (clean === "\x1b" || clean === "\x03") return this.finish(undefined);
-    if (clean === "\r" || clean === "\n") return this.finish(this.value);
-    if (clean === "\x7f" || clean === "\b") {
+    if (matchesKey(clean, Key.escape) || matchesKey(clean, Key.ctrl("c"))) return this.finish(undefined);
+    if (matchesKey(clean, Key.enter)) return this.finish(this.value);
+    if (matchesKey(clean, Key.backspace)) {
       const chars = [...this.value];
       chars.pop();
       this.value = chars.join("");

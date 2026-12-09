@@ -17,7 +17,8 @@ const MAX_TASKS = 5000;
 const MAX_STORY_PAGES = 10;
 const ASANA_GID = /^[0-9]{1,32}$/;
 const TASK_FIELDS = "gid,name,completed,due_on,modified_at,assignee.name,projects.name,permalink_url";
-const SEARCH_TASK_FIELDS = `${TASK_FIELDS},notes`;
+const SEARCH_TASK_FIELDS = `${TASK_FIELDS},notes,created_by.gid,created_by.name`;
+const OBJECT_TASK_FIELDS = `${TASK_FIELDS},created_by.gid,created_by.name`;
 
 const taskKey = (server: string, id: string) => `${server}\0${id}`;
 
@@ -108,7 +109,7 @@ const newestFirst = (messages: Message[]) => [...messages].sort((a, b) => (Date.
 
 const pageCursor = (cursor: string | undefined): number => {
   if (!cursor) return 0;
-  if (!/^[0-9]{1,3}$/.test(cursor)) throw new MessagingError("invalid_request", "cursor must be the nextCursor of the previous page.");
+  if (!/^[0-9]{1,5}$/.test(cursor)) throw new MessagingError("invalid_request", "cursor must be the nextCursor of the previous page.");
   return Number(cursor);
 };
 
@@ -138,6 +139,8 @@ async function readTaskMessages(call: Call, taskId: string): Promise<{ messages:
     currentUserGid(call),
   ]);
   const stories: Record<string, unknown>[] = [];
+  const seenOffsets = new Set<string>();
+  const seenStories = new Set<string>();
   let offset: string | undefined;
   let truncated = false;
   for (let page = 0; page < MAX_STORY_PAGES; page++) {
@@ -148,9 +151,19 @@ async function readTaskMessages(call: Call, taskId: string): Promise<{ messages:
       limit: 100,
       ...(offset ? { offset } : {}),
     });
-    stories.push(...dataList(batch));
+    for (const story of dataList(batch)) {
+      const gid = str(story.gid);
+      if (gid && seenStories.has(gid)) continue;
+      if (gid) seenStories.add(gid);
+      stories.push(story);
+    }
     const next = nextOffset(batch);
-    if (!next || next === offset) break;
+    if (!next) break;
+    if (seenOffsets.has(next) || next === offset) {
+      truncated = true;
+      break;
+    }
+    seenOffsets.add(next);
     offset = next;
     if (page === MAX_STORY_PAGES - 1) truncated = true;
   }
@@ -241,8 +254,8 @@ export const asana: Provider = {
         if (n.is_read === true) continue;
         const objects = Array.isArray(n.work_objects) ? records(n, "work_objects") : [];
         for (const obj of objects) {
-          // Only task objects: projects, portfolios and other resources are not conversations.
-          if (obj.resource_type !== undefined && obj.resource_type !== "task") continue;
+          // Only explicit task objects: projects, portfolios and unknown objects are not task conversations.
+          if (obj.resource_type !== "task") continue;
           const id = str(obj.gid);
           const name = str(obj.name) ?? "(untitled task)";
           if (!id || seen.has(id)) continue;
@@ -314,6 +327,24 @@ export const asana: Provider = {
       return { items, nextCursor: (page + 1) * q.limit < all.length ? String(page + 1) : undefined, source: "live", notes };
     }
     if (q.cursor) throw new MessagingError("invalid_request", "Asana task search does not support pagination.");
+    const meGid = await currentUserGid(call);
+    const toSearchMessage = (t: Record<string, unknown>, includeNotes: boolean): Message => {
+      const id = str(t.gid) ?? "";
+      const name = str(t.name) ?? "(untitled task)";
+      rememberTask(call, id, { name, projects: projectNames(t) });
+      const creator = participant(t.created_by);
+      return {
+        conversationId: id,
+        id,
+        from: creator,
+        subject: name,
+        text: (includeNotes ? str(t.notes) : undefined) || name,
+        sentAt: str(t.modified_at) ?? "",
+        outgoing: Boolean(meGid && creator.id && creator.id === meGid),
+        attachments: [],
+        extra: taskExtra(t),
+      };
+    };
     try {
       const result = await call("search_tasks", {
         text: q.query,
@@ -322,43 +353,13 @@ export const asana: Provider = {
         ...(q.after ? { modified_at_after: q.after } : {}),
         ...(q.before ? { modified_at_before: q.before } : {}),
       });
-      const items = dataList(result).map((t) => {
-        const id = str(t.gid) ?? "";
-        const name = str(t.name) ?? "(untitled task)";
-        rememberTask(call, id, { name, projects: projectNames(t) });
-        return {
-          conversationId: id,
-          id,
-          from: participant(t.assignee),
-          subject: name,
-          text: str(t.notes) || name,
-          sentAt: str(t.modified_at) ?? "",
-          outgoing: false,
-          attachments: [],
-          extra: taskExtra(t),
-        } satisfies Message;
-      });
+      const items = dataList(result).map((t) => toSearchMessage(t, true));
       return { items, source: "live", notes: ["Matching Asana tasks (read one with messaging_get_messages to see its comments)."] };
     } catch (error) {
       if (!isPremiumError(error)) throw error;
-      const result = await call("search_objects", { query: q.query, resource_type: "task", count: clamp(q.limit, 1, 100), opt_fields: TASK_FIELDS });
+      const result = await call("search_objects", { query: q.query, resource_type: "task", count: clamp(q.limit, 1, 100), opt_fields: OBJECT_TASK_FIELDS });
       const items = dataList(result)
-        .map((t) => {
-          const id = str(t.gid) ?? "";
-          const name = str(t.name) ?? "(untitled task)";
-          rememberTask(call, id, { name, projects: projectNames(t) });
-          return {
-            conversationId: id,
-            id,
-            from: participant(t.assignee),
-            subject: name,
-            text: name,
-            sentAt: str(t.modified_at) ?? "",
-            outgoing: false,
-            attachments: [],
-            extra: taskExtra(t),
-          } satisfies Message;
-        })
+        .map((t) => toSearchMessage(t, false))
         .filter((m) => inRange(m.sentAt, after, before));
       return {
         items,
