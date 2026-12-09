@@ -2,7 +2,7 @@
 // call runs. Neither has a bridge that verifies approvals: this review is the only confirmation
 // (architecture C1(a)), so a call is allowed only with arguments the review shows in full.
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { Key, matchesKey, truncateToWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
+import { decodePrintableKey, Key, matchesKey, truncateToWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
 import { DraftReview, escapeReviewText } from "./bridges/telegram/review.ts";
 import type { KnownTask } from "./types/asana.ts";
 
@@ -210,7 +210,8 @@ export class SecretPrompt implements Component {
       this.value = chars.join("");
       return this.requestRender();
     }
-    const text = clean.replace(/[\r\n]/g, "");
+    const decoded = decodePrintableKey(clean);
+    const text = decoded ?? clean.replace(/[\r\n]/g, "");
     if (!isPrintable(text)) return;
     const chars = [...this.value, ...text].slice(0, MAX_SECRET_INPUT);
     this.value = chars.join("");

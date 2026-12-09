@@ -99,6 +99,13 @@ test("connecting saves Client ID and Client Secret via masked prompt in a privat
   cancelPrompt.handleInput("\x1b[27u"); // CSI-u Escape cancels
   assert.equal(cancelled, undefined);
 
+  let typedMixed: string | undefined;
+  const mixedPrompt = new SecretPrompt({ title: "Asana Client Secret", prompt: "Paste secret", theme, finish: (v) => (typedMixed = v), requestRender: () => {} });
+  mixedPrompt.handleInput("\x1b[97;2u"); // CSI-u Shift+A -> "A"
+  mixedPrompt.handleInput("b");
+  mixedPrompt.handleInput("\x1b[13u");
+  assert.equal(typedMixed, "Ab", "CSI-u encoded printable characters are preserved");
+
   const env = setupAccounts({ version: 1, accounts: [] }, {});
   const flow = fakeCtx({ input: [` ${CLIENT_ID} `], secret: [` ${SECRET_VALUE} `] });
   await env.accounts.connect(flow.ctx, "default");
