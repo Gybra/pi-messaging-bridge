@@ -20,7 +20,7 @@ Legend: ✅ supported and reliable today · 🟡 technically possible, not suppo
 | Unread | ❌ not tracked | ✅ `unread_count` per chat | ✅ `is:unread` / `UNREAD` label | 🟡 inbox notifications (to verify) |
 | Mark as read | ❌ | 🟡 implicit when reading latest messages (Telegram ToS) | ✅ remove `UNREAD` via `update_message_labels` | ❌ |
 | Threads | ❌ (quoted replies not exposed) | 🟡 `reply_to_message_id` read; forum topics read-only | ✅ native threads | ❌ (comments are flat) |
-| Send / reply | ✅ text, file, voice; signed approval | ✅ text, file, voice; signed approval; no reply-to | ✅ send, reply, forward, drafts | ✅ comment on a task, reviewed; every other write blocked |
+| Send / reply | ✅ text, file, voice; signed approval | ✅ text, file, voice; signed approval; no reply-to | ✅ send, reply, forward, drafts | ✅ any write, including comments (no scopes). Planned package policy: comments only, each reviewed; every other write blocked |
 | Attachments in | ✅ `download_media` to private folder | ✅ `download_media` | ❌ download not in MCP server (metadata only) | 🟡 later |
 | Attachments out | ✅ from `outbox/`, frozen bytes | ✅ from `outbox/`, frozen bytes | ✅ `attachments` field, 25 MB total | ❌ |
 | Labels / organisation | ❌ | 🟡 archived flag only | ✅ labels, filters, trash, spam | ❌ (projects, sections and tags read as task data) |

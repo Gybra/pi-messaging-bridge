@@ -126,6 +126,9 @@ test("an argument the tool does not take is refused before any provider call", a
   assert.deepEqual(out.calls, []);
   assert.deepEqual(env.log.filter((l) => l.startsWith("approve")), []);
   assert.match(out.text, /messaging_send does not take threadId\..*Nothing was sent\.$/s);
+  const inherited = await run(env, "messaging_send", { provider: "whatsapp", conversationId: "123", text: "hi", toString: "x" });
+  assert.equal(inherited.isError, true);
+  assert.deepEqual(inherited.calls, []);
 });
 
 test("an allowed send goes through once; provider errors are passed on unchanged", async () => {

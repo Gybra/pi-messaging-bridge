@@ -175,7 +175,7 @@ export function registerTools(pi: ExtensionAPI, registry: Registry, facadeCalls:
         try {
           const p = params as Params;
           // Dropping an argument could change the destination (a send meant for a thread would reach the chat).
-          const unknown = Object.keys(p).filter((key) => !(key in spec.parameters));
+          const unknown = Object.keys(p).filter((key) => !Object.hasOwn(spec.parameters, key));
           if (unknown.length) throw new MessagingError("invalid_request", `${spec.name} does not take ${unknown.join(", ")}.`);
           const target = registry.resolve(p.provider, p.account);
           if (spec.capability && typeof target.provider[spec.capability] !== "function") {
