@@ -155,7 +155,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     managedElsewhere.clear();
     const commands = new Set(pi.getCommands().map((c) => c.name));
     const problem = await readConfig();
-    if (problem) ctx.ui.notify(`${problem}. Every messaging account is read-only until it is fixed.`, "warning");
+    if (problem) ctx.ui.notify(`${problem}. Fix or delete it: every messaging account is read-only until it is fixed.`, "warning");
     for (const [provider, other] of Object.entries(OTHER_PACKAGES)) {
       if (!commands.has(other.command)) continue;
       managedElsewhere.set(provider, other.name);

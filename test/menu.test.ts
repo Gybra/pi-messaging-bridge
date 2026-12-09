@@ -183,15 +183,16 @@ test("a settings file that cannot be deleted still shows what was kept", async (
   };
   const u = ui(["Uninstall", "Keep local data", undefined], [], [true]);
   await messagingMenu(u.ctx, e.deps);
-  assert.match(u.notices.at(-1)!, /^Data kept\.\nThe accounts and bridges were removed, but deleting the settings file failed \(EACCES\)/);
+  assert.match(u.notices.at(-1)!, /^Data kept\.\nThe accounts and bridges were removed, but the uninstall did not finish \(EACCES\)/);
 });
 
 test("an unreadable settings file stops the uninstall before anything is removed", async () => {
-  const e = env({ version: 1, accounts: [] }, new Map(), false, "/x/pi-messaging-bridge.json is not a valid pi-messaging-bridge config (bad); fix or delete it");
+  const e = env({ version: 1, accounts: [] }, new Map(), false, "/x/pi-messaging-bridge.json is not a valid pi-messaging-bridge config (bad)");
   const u = ui(["Uninstall", undefined], [], [true]);
   await messagingMenu(u.ctx, e.deps);
   assert.deepEqual(e.calls, []);
   assert.match(u.notices.at(-1)!, /not a valid .*Do not delete it now: uninstalling needs it to find your accounts\. Restore or fix it/);
+  assert.doesNotMatch(u.notices.at(-1)!, /fix or delete/i);
 });
 
 test("needs the interactive terminal", async () => {

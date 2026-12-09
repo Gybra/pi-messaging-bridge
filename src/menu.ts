@@ -211,7 +211,7 @@ async function uninstallPackage(ctx: MenuContext, deps: MenuDeps): Promise<boole
   try {
     await deps.removeConfig();
   } catch (error) {
-    ctx.ui.notify([...left, `The accounts and bridges were removed, but deleting the settings file failed (${(error as Error).message}): choose Uninstall again to finish.`].join("\n"), "error");
+    ctx.ui.notify([...left, `The accounts and bridges were removed, but the uninstall did not finish (${(error as Error).message}): choose Uninstall again.`].join("\n"), "error");
     return false;
   }
   ctx.ui.notify(
