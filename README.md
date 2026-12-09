@@ -21,7 +21,7 @@ Restart Pi, then open `/messaging` to connect an account. If you use pi-whatsapp
 | WhatsApp | The [whatsapp-mcp](https://github.com/Gybra/whatsapp-mcp) bridge, one per account (an unofficial WhatsApp client: WhatsApp may restrict or ban accounts that use it) | `/messaging` › WhatsApp |
 | Telegram | The [tg-mcp](https://github.com/Gybra/tg-mcp) bridge (your own account and API credentials), one per account | `/messaging` › Telegram |
 | Gmail | Google's official Gmail MCP server, with your own Google OAuth client | planned |
-| Asana | Asana's official MCP server, with your own Asana app: read tasks, reply with comments | planned |
+| Asana | Asana's official MCP server, with your own Asana app: read tasks, reply with comments; every other Asana change is blocked | planned |
 
 Every provider is optional. Connect only the accounts you use.
 
