@@ -115,9 +115,21 @@ function timeOperator(name: "after" | "before", value: string | undefined): stri
 const inRange = (m: Message, after?: string, before?: string) =>
   (after === undefined || Date.parse(m.sentAt) > Date.parse(after)) && (before === undefined || Date.parse(m.sentAt) < Date.parse(before));
 
+function omittedNote(result: Record<string, unknown>): string | undefined {
+  const omitted = result.omittedContent;
+  if (!omitted || typeof omitted !== "object" || Array.isArray(omitted)) return undefined;
+  const counts = records(omitted as Record<string, unknown>, "omittedReasonCounts")
+    .map((entry) => ({ count: num(entry.omittedCount), reason: str(entry.reason)?.trim() || "unknown reason" }))
+    .filter((entry): entry is { count: number; reason: string } => entry.count !== undefined && Number.isInteger(entry.count) && entry.count > 0);
+  if (!counts.length) return undefined;
+  const total = counts.reduce((sum, entry) => sum + entry.count, 0);
+  const details = counts.map((entry) => `${entry.count} ${entry.reason}`).join(", ");
+  return `Google's Gmail MCP server omitted ${total} matching thread${total === 1 ? "" : "s"} from this page due to its security/DLP filters (${details}); omitted threads cannot be retrieved through Gmail MCP.`;
+}
+
 async function searchThreads(call: Call, query: string, limit: number, pageToken: string | undefined) {
   const result = record(await call("search_threads", { query: query || undefined, pageSize: Math.min(limit, MAX_PAGE), pageToken, view: "THREAD_VIEW_MINIMAL" }));
-  return { found: records(result, "threads"), nextPageToken: str(result.nextPageToken) };
+  return { found: records(result, "threads"), nextPageToken: str(result.nextPageToken), omitted: omittedNote(result) };
 }
 
 /** A search position: messages already returned from one page of threads, and that page's token. */
@@ -151,9 +163,12 @@ export const gmail: Provider = {
 
   async listConversations(call, q) {
     const query = [q.query, q.unreadOnly ? "is:unread" : undefined].filter(Boolean).join(" ");
-    const { found, nextPageToken } = await searchThreads(call, query, q.limit, q.cursor);
-    const notes = q.query ? ["Gmail matches the query against whole emails, with its search operators."] : undefined;
-    return { items: found.map((t) => toConversation(call, t)), nextCursor: nextPageToken, source: "live", notes };
+    const { found, nextPageToken, omitted } = await searchThreads(call, query, q.limit, q.cursor);
+    const notes = [
+      q.query ? "Gmail matches the query against whole emails, with its search operators." : undefined,
+      omitted,
+    ].filter((n): n is string => Boolean(n));
+    return { items: found.map((t) => toConversation(call, t)), nextCursor: nextPageToken, source: "live", notes: notes.length ? notes : undefined };
   },
 
   async getMessages(call, q) {
@@ -184,7 +199,7 @@ export const gmail: Provider = {
   async search(call, q) {
     const position = decodeCursor(q.cursor);
     const query = [q.query, timeOperator("after", q.after), timeOperator("before", q.before)].filter(Boolean).join(" ");
-    const { found, nextPageToken } = await searchThreads(call, query, q.limit, position.token);
+    const { found, nextPageToken, omitted } = await searchThreads(call, query, q.limit, position.token);
     const conversations = found.map((t) => toConversation(call, t));
     // Most recent threads first, the newest messages of each first; only the next `limit` are read.
     const ids = conversations
@@ -196,6 +211,7 @@ export const gmail: Provider = {
     const items = newestFirst(read.filter((m) => inRange(m, q.after, q.before)));
     const nextCursor = end < ids.length ? `${end}:${position.token ?? ""}` : nextPageToken ? `0:${nextPageToken}` : undefined;
     const notes = ["Gmail search finds whole threads, most recent first; each page lists their newest messages first. Google returns up to five messages per thread."];
+    if (omitted) notes.push(omitted);
     if (q.conversationId) notes.push("Gmail cannot search inside one thread, so each page of results is filtered: follow nextCursor for more.");
     return { items, nextCursor, source: "live", notes };
   },
