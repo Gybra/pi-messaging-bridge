@@ -42,11 +42,21 @@ Run `/messaging`, choose a provider, then **Connect an account**. Pi installs th
 
 Before the first message of each Pi session, Pi asks once whether this session may approve that account's messages (it pairs a key that lives only in Pi's memory with the bridge); you still review every message.
 
-Opening an account shows its status and what the model may do. From there you edit its permissions, check the setup and repeat any missing step (link, login, autostart), or disconnect it. Disconnecting stops that account's bridge and removes its autostart; you choose whether its local data is kept or deleted (and, for Telegram, whether the session is logged out). Other accounts are not affected.
+Opening an account shows its status and what the model may do. From there you edit its permissions, check the setup and repeat any missing step (link, login, autostart), or disconnect it. Disconnecting stops that account's bridge and removes its autostart; you choose whether its local data is kept or deleted (and, for Telegram, whether the session is logged out). Other accounts are not affected. Disconnecting a provider's last account also deletes its bridge if Pi, pi-whatsapp or pi-tg downloaded it.
 
 ### If you use pi-whatsapp or pi-tg
 
 pi-messaging-bridge does the same job for WhatsApp and Telegram, with the same bridges and the same approval, so do not install both on one machine. If pi-whatsapp or pi-tg is installed, pi-messaging-bridge leaves that provider to it and keeps working for the others. To switch, remove pi-whatsapp or pi-tg (`pi remove`), restart Pi and connect the `default` account from `/messaging`: it offers the bridge they installed, with its linked account, so nothing is linked or logged in again.
+
+## Uninstall
+
+Open `/messaging` and choose **Uninstall pi-messaging-bridge…**. It shows what it will do and asks before changing anything. Then it:
+
+- disconnects every account: stops its bridge and removes its start at login. You choose once, for all accounts, whether their local data is kept (the default) or deleted, after a second confirmation; WhatsApp then asks you to type `yes` in the terminal for each account. For Telegram you also choose whether to log this computer out;
+- deletes the bridges Pi downloaded, including those pi-whatsapp or pi-tg downloaded, with their settings. A bridge you installed yourself and your `mcp.json` files are kept;
+- deletes this package's settings (accounts and permissions).
+
+If a bridge fails, it stops there and keeps the remaining accounts and the settings: fix the problem and choose Uninstall again. Afterwards, remove the extension in a terminal with `pi remove npm:pi-messaging-bridge` and restart Pi. What stays: kept local data, in the folders Pi names; the link on your phone, under WhatsApp *Settings › Linked devices*. Installing the package again downloads a verified bridge the first time you connect an account.
 
 ## Safety model
 
@@ -63,7 +73,7 @@ The tools are in Pi's codemode namespace `messaging`. The raw tools of each acco
 
 ## Commands
 
-- `/messaging` connects and disconnects accounts, shows their status and chooses, per account, what the model may do (read, send, drafts, mark as read, labels) and, optionally, the only conversations it may read. Only you can change this; no tool can.
+- `/messaging` connects and disconnects accounts, shows their status and chooses, per account, what the model may do (read, send, drafts, mark as read, labels) and, optionally, the only conversations it may read; it also uninstalls the package. Only you can change this; no tool can.
 
 ## Development
 

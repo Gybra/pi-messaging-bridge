@@ -1,14 +1,15 @@
 // Adapted from pi-whatsapp (541a222), extensions/index.ts; keep the shared steps in sync (CONTRIBUTING.md).
 // The same setup, pairing, approval, status and uninstall steps as pi-whatsapp, for several
 // accounts: each account is one whatsapp-mcp instance with its own MCP server.
-import { rm } from "node:fs/promises";
-import { isAbsolute, join, relative } from "node:path";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import { withAccount, withBridge, withoutAccount } from "../../config.ts";
 import { toolPrefix } from "../../registry.ts";
 import type { BridgeAccounts } from "../../types/bridges.ts";
 import type { ApprovalController, BridgeClient, SessionSigner, WhatsAppDeps } from "../../types/whatsapp.ts";
 import { DEFAULT_ACCOUNT, instanceArgs, instanceDir, serverName } from "../instance.ts";
+import { deleteDownloadedBridge } from "../removal.ts";
 import { createApprovalController, isOutgoingWhatsAppCall } from "./approval.ts";
 import { bridgeStatus, pairPi, runBridgeCommand, startLink } from "./bridge-cli.ts";
 import { protectedWhatsAppCall } from "./guard.ts";
@@ -16,15 +17,10 @@ import { assetFor, installBridge } from "./install.ts";
 import { runLinkScreen } from "./link-view.ts";
 import { checkBridgeExecutable, findConfiguredServer, isSameBridge, legacyBridgePath } from "./paths.ts";
 import { reviewDraft } from "./review.ts";
-import { disconnectWhatsApp } from "./uninstall.ts";
+import { disconnectWhatsApp, uninstallBridge, UNLINK } from "./uninstall.ts";
 
 const interactive = (ctx: ExtensionContext) => ctx.mode === "tui" && ctx.hasUI;
 const NOT_SENT = "Nothing was sent.";
-
-function isInside(dir: string, path: string): boolean {
-  const rel = relative(dir, path);
-  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
-}
 
 export function createWhatsAppAccounts(pi: ExtensionAPI, deps: WhatsAppDeps): BridgeAccounts {
   // One approval key per Pi process, as in pi-whatsapp: it survives /new and /resume, is paired
@@ -36,6 +32,8 @@ export function createWhatsAppAccounts(pi: ExtensionAPI, deps: WhatsAppDeps): Br
   // Accounts whose server name the user's mcp.json already uses for another bridge or instance.
   const conflicts = new Map<string, string>(); // account → where that server is defined
   const installDir = join(deps.agentDir, "pi-messaging-bridge-whatsapp");
+  // Where pi-whatsapp downloads its bridge, which the default account may reuse.
+  const replaced = { installDir: join(deps.agentDir, "pi-whatsapp-bridge"), settings: join(deps.agentDir, "pi-whatsapp.json") };
 
   const bridgePath = () => deps.config().bridges?.whatsapp;
   const dataDir = (account: string) => instanceDir(deps.dataDir(), account);
@@ -234,14 +232,36 @@ export function createWhatsAppAccounts(pi: ExtensionAPI, deps: WhatsAppDeps): Br
         if (!done) return;
         let next = withoutAccount(deps.config(), "whatsapp", account);
         if (!next.accounts.some((a) => a.provider === "whatsapp")) {
-          // The last account: forget the bridge, and delete it if this package downloaded it.
+          // The last account: forget the bridge, and delete it if this package or pi-whatsapp downloaded it.
           next = withBridge(next, "whatsapp", undefined);
-          if (path && isInside(installDir, path)) await rm(installDir, { recursive: true, force: true });
+          await deleteDownloadedBridge(path, installDir, replaced);
         }
         await deps.save(next);
       } catch (error) {
         ctx.ui.notify(`Disconnecting WhatsApp failed: ${(error as Error).message}. Try again from /messaging.`, "error");
       }
+    },
+
+    async uninstall(ctx, choices) {
+      const path = bridgePath();
+      const problem = path ? await checkBridgeExecutable(path) : "no bridge is configured";
+      const left: string[] = [];
+      const all = accounts();
+      for (const { account } of all) {
+        if (path && !problem) {
+          const outcome = await uninstallBridge(ctx, path, account, choices.purge);
+          if (!outcome.ok) return [...left, `The WhatsApp account "${account}" could not be stopped (${outcome.error}): it and the WhatsApp accounts after it were kept.`];
+        } else {
+          left.push(`If the bridge of the WhatsApp account "${account}" is still running, stop it in a terminal with: whatsapp-mcp ${[...instanceArgs(account), "uninstall"].join(" ")}`);
+        }
+        const dir = dataDir(account);
+        if ((problem || !choices.purge) && dir && existsSync(dir)) left.push(`The WhatsApp data of "${account}" is kept in ${dir}.`);
+        await forget(account);
+        await deps.save(withoutAccount(deps.config(), "whatsapp", account));
+      }
+      await deps.save(withBridge(deps.config(), "whatsapp", undefined));
+      await deleteDownloadedBridge(path, installDir, replaced);
+      return all.length ? [...left, UNLINK] : left;
     },
 
     async status(account) {

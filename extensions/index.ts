@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_ACCOUNT } from "../src/bridges/instance.ts";
 import { createWhatsAppAccounts } from "../src/bridges/whatsapp/accounts.ts";
@@ -173,10 +174,15 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   });
 
   pi.registerCommand("messaging", {
-    description: "Messaging accounts: connect or disconnect WhatsApp and Telegram accounts, check them and choose what the model may do",
+    description: "Messaging accounts: connect or disconnect WhatsApp and Telegram accounts, check them, choose what the model may do, or uninstall",
     handler: async (_args, ctx) => {
       session = ctx;
-      await messagingMenu(ctx, { registry, bridges, managedElsewhere: () => managedElsewhere, ...access });
+      const removeConfig = async () => {
+        await rm(file, { force: true });
+        config = EMPTY_CONFIG;
+        await refresh();
+      };
+      await messagingMenu(ctx, { registry, bridges, managedElsewhere: () => managedElsewhere, ...access, removeConfig });
     },
   });
 }

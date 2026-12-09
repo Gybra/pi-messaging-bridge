@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -56,8 +56,7 @@ function fakeCtx(answers: { confirm?: boolean[]; select?: string[]; input?: stri
   return { ctx: ctx as never, notices, asked };
 }
 
-function setup(config: Config, connect?: () => Promise<BridgeClient>) {
-  const agentDir = mkdtempSync(join(tmpdir(), "pmb-tg-agent-"));
+function setup(config: Config, connect?: () => Promise<BridgeClient>, agentDir = mkdtempSync(join(tmpdir(), "pmb-tg-agent-"))) {
   const dataRoot = mkdtempSync(join(tmpdir(), "pmb-tg-data-"));
   const servers = new Map<string, { args: string[] }>();
   let current = config;
@@ -164,6 +163,25 @@ test("disconnecting runs the instance's uninstall with the chosen options; the l
   assert.deepEqual(env.config(), { version: 1, accounts: [] });
   assert.ok(!env.servers.has("telegram-work"));
   assert.match(flow.notices.at(-1)!.message, /logged out of that account/);
+});
+
+test("uninstalling passes the choices to every account's bridge, then deletes the bridge pi-tg downloaded", posix, async () => {
+  const bridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-tg-bridge-")));
+  const env0 = setup({ version: 1, accounts: [] });
+  const legacyDir = join(env0.agentDir, "pi-tg-bridge", "0.1.0");
+  mkdirSync(legacyDir, { recursive: true });
+  const reused = join(legacyDir, "tg-mcp");
+  writeFileSync(reused, readFileSync(bridge.path), { mode: 0o755 });
+  writeFileSync(join(env0.agentDir, "pi-tg" + ".json"), JSON.stringify({ bridgePath: reused }));
+  const env = setup({ version: 1, accounts: [account("default"), account("work")], bridges: { telegram: reused } }, undefined, env0.agentDir);
+  await env.accounts.register(fakeCtx().ctx, ["default", "work"]);
+  const left = await env.accounts.uninstall(fakeCtx().ctx, { purge: true, logout: true });
+  assert.deepEqual(bridge.calls(), ["uninstall --logout --purge --yes", "--instance work uninstall --logout --purge --yes"]);
+  assert.deepEqual(env.config(), { version: 1, accounts: [] });
+  assert.equal(env.servers.size, 0);
+  assert.ok(!existsSync(join(env.agentDir, "pi-tg-bridge")));
+  assert.ok(!existsSync(join(env.agentDir, "pi-tg" + ".json")));
+  assert.deepEqual(left, [], "nothing is left for the user");
 });
 
 test("status names the account's bridge state, login and pairing", posix, async () => {

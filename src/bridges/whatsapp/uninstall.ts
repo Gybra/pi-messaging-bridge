@@ -23,7 +23,7 @@ type Disconnect = {
 const KEEP = "Keep local data (recommended): the WhatsApp session, message history and downloads stay on this computer";
 const PURGE = "Purge local data: delete the WhatsApp session, message history, downloads and credentials";
 const DELETE = "Delete my local WhatsApp data permanently";
-const UNLINK = "Also remove this computer in WhatsApp on your phone, under Settings › Linked devices: deleting local data does not unlink it.";
+export const UNLINK = "Also remove this computer in WhatsApp on your phone, under Settings › Linked devices: deleting local data does not unlink it.";
 
 /** Asks Keep or Purge; undefined means the user cancelled. */
 async function choosePurge(ctx: ExtensionContext, dataDir: string): Promise<boolean | undefined> {
@@ -51,7 +51,7 @@ function purgeInTerminal(ctx: ExtensionContext, bridge: string, account: string)
 }
 
 /** Stops the account's bridge and removes its autostart with the bridge's own uninstall. */
-async function uninstallBridge(ctx: ExtensionContext, bridge: string, account: string, purge: boolean): Promise<BridgeOutcome> {
+export async function uninstallBridge(ctx: ExtensionContext, bridge: string, account: string, purge: boolean): Promise<BridgeOutcome> {
   if (purge) return purgeInTerminal(ctx, bridge, account);
   try {
     await runBridgeCommand(bridge, [...instanceArgs(account), "uninstall"], { timeoutMs: 60_000 });
