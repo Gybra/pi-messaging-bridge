@@ -50,7 +50,9 @@ async function run(env: ReturnType<typeof start>, name: string, params: Record<s
       calls.push({ name: toolName, args });
       const result = results[toolName];
       if (result instanceof Error) return { isError: true, result: { content: [{ type: "text", text: result.message }] } };
-      return { isError: false, result: { content: [{ type: "text", text: "ok" }], structuredContent: result } };
+      // Pi's shape for MCP tools: the whole MCP result, with the server's structured output inside.
+      const content = [{ type: "text", text: JSON.stringify(result ?? {}) }];
+      return { isError: false, result: { content, structuredContent: { content, structuredContent: result ?? {} } } };
     },
   };
   const out = await env.tools.get(name)!.execute("t1", params, undefined, undefined, ctx);

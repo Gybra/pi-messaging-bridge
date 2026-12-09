@@ -1,6 +1,8 @@
 import { getAgentDir, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { configPath, EMPTY_CONFIG, loadConfig, OPERATIONS, saveConfig, withAccount } from "../src/config.ts";
 import { protectedToolCall } from "../src/guard.ts";
+import { telegram } from "../src/providers/telegram/index.ts";
+import { whatsapp } from "../src/providers/whatsapp/index.ts";
 import { policyBlock } from "../src/policy.ts";
 import { createRegistry } from "../src/registry.ts";
 import { registerTools } from "../src/tools.ts";
@@ -10,7 +12,7 @@ import type { Operation, Provider } from "../src/types/provider.ts";
 type Deps = { agentDir: string; providers: readonly Provider[] };
 
 export default function (pi: ExtensionAPI): void {
-  setup(pi, { agentDir: getAgentDir(), providers: [] });
+  setup(pi, { agentDir: getAgentDir(), providers: [whatsapp, telegram] });
 }
 
 export function setup(pi: ExtensionAPI, deps: Deps): void {
