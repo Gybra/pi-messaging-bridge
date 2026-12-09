@@ -1,5 +1,22 @@
 import type { Call, Provider } from "../src/types/provider.ts";
+import type { SaveHooks } from "../src/types/bridges.ts";
 import type { AccountSettings } from "../src/types/config.ts";
+
+/** Simulates saveConfig's locked beforeCommit / commit / rollback / afterCommit lifecycle for mock saves. */
+export async function runSaveHooks(hooks: SaveHooks | undefined, commit: () => Promise<void> | void): Promise<void> {
+  let beforeRan = false;
+  if (hooks?.beforeCommit) {
+    await hooks.beforeCommit();
+    beforeRan = true;
+  }
+  try {
+    await commit();
+  } catch (error) {
+    if (beforeRan && hooks?.rollback) await hooks.rollback();
+    throw error;
+  }
+  if (hooks?.afterCommit) await hooks.afterCommit();
+}
 
 /** A bridge-like provider with fictional data, mapping three raw tools. */
 export const fakeProvider: Provider = {

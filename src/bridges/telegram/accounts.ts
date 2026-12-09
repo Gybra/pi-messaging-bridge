@@ -272,19 +272,19 @@ export function createTelegramAccounts(pi: ExtensionAPI, deps: TelegramDeps): Br
         purge = await ctx.ui.confirm("Also delete this account's Telegram data on this computer?", `This deletes ${dir}: the session, your API credentials, cached messages and downloaded files.`);
         if (purge) purge = await ctx.ui.confirm("Delete the Telegram data now?", "This cannot be undone.");
       }
+      const checkSnapshot = () => deps.withSnapshot?.(async () => {}) ?? Promise.resolve();
       try {
+        await checkSnapshot();
         if (path && !problem) {
           const flags = [...(logout ? ["--logout"] : []), ...(purge ? ["--purge"] : []), "--yes"];
           await runBridgeCommand(path, [...instanceArgs(account), "uninstall", ...flags], { timeoutMs: 120_000 });
         }
         await forget(account);
         let next = withoutAccount(deps.config(), "telegram", account);
-        if (!next.accounts.some((a) => a.provider === "telegram")) {
-          // The last account: forget the bridge, and delete it if this package or pi-tg downloaded it.
-          next = withBridge(next, "telegram", undefined);
-          await deleteDownloadedBridge(path, installDir, replaced);
-        }
-        await deps.save(next);
+        const removeBridge = !next.accounts.some((a) => a.provider === "telegram");
+        if (removeBridge) next = withBridge(next, "telegram", undefined);
+        // Delete any downloaded bridge only inside the config lock after verifying no other session added an account.
+        await deps.save(next, removeBridge ? { beforeCommit: async () => { await deleteDownloadedBridge(path, installDir, replaced); } } : undefined);
         ctx.ui.notify(
           [
             `The Telegram account "${account}" was disconnected: its bridge is stopped and no longer starts at login.`,
@@ -300,6 +300,7 @@ export function createTelegramAccounts(pi: ExtensionAPI, deps: TelegramDeps): Br
     },
 
     async uninstall(_ctx, choices) {
+      const checkSnapshot = () => deps.withSnapshot?.(async () => {}) ?? Promise.resolve();
       const path = bridgePath();
       const all = accounts();
       const problem = !all.length ? undefined : path ? await checkBridgeExecutable(path) : "no bridge is configured";
@@ -309,6 +310,11 @@ export function createTelegramAccounts(pi: ExtensionAPI, deps: TelegramDeps): Br
       const left: string[] = [];
       const flags = [...(choices.logout ? ["--logout"] : []), ...(choices.purge ? ["--purge"] : []), "--yes"];
       for (const { account } of all) {
+        try {
+          await checkSnapshot();
+        } catch (error) {
+          return { complete: false, notes: [...left, `The Telegram accounts changed in another session (${(error as Error).message}): remaining accounts were kept.`] };
+        }
         try {
           await runBridgeCommand(path!, [...instanceArgs(account), "uninstall", ...flags], { timeoutMs: 120_000 });
         } catch (error) {
@@ -321,11 +327,18 @@ export function createTelegramAccounts(pi: ExtensionAPI, deps: TelegramDeps): Br
         await deps.save(withoutAccount(deps.config(), "telegram", account));
       }
       try {
-        await deleteDownloadedBridge(path, installDir, replaced); // first, so a failure keeps the path for a retry
+        if (deps.config().bridges?.telegram) {
+          await deps.save(withBridge(deps.config(), "telegram", undefined), {
+            beforeCommit: async () => {
+              await deleteDownloadedBridge(path, installDir, replaced);
+            },
+          });
+        } else {
+          await (deps.withSnapshot ? deps.withSnapshot(() => deleteDownloadedBridge(path, installDir, replaced)) : deleteDownloadedBridge(path, installDir, replaced));
+        }
       } catch (error) {
         return { complete: false, notes: [...left, `The downloaded Telegram bridge could not be deleted (${(error as Error).message}): choose Uninstall again to retry.`] };
       }
-      await deps.save(withBridge(deps.config(), "telegram", undefined));
       return { notes: left, complete: true };
     },
 

@@ -20,6 +20,9 @@ const DELETE_DATA = "Delete the local data of every account permanently";
 export async function messagingMenu(outer: ExtensionCommandContext, deps: MenuDeps): Promise<void> {
   if (outer.mode !== "tui" || !outer.hasUI) return outer.ui.notify("The messaging menu needs Pi's interactive terminal.", "error");
   const ctx = keepingNotices(outer);
+  // Reload the settings file on entry so changes from another Pi session are visible immediately.
+  const unreadable = await deps.reloadConfig();
+  if (unreadable) ctx.ui.notify(`${unreadable}. Restore access to it or repair it before changing accounts or permissions.`, "warning");
   for (;;) {
     const entries = deps.bridges.map((b) => providerEntry(b, deps));
     const choice = await ctx.ui.select(withNotice(ctx, "Messaging: choose a provider"), [...entries.map((e) => e.text), UNINSTALL]);
@@ -136,8 +139,10 @@ async function accountMenu(ctx: MenuContext, bridge: BridgeAccounts, account: Ac
     const choice = await ctx.ui.select(withNotice(ctx, header), [...Object.values(actions), BACK]);
     if (choice === undefined || choice === BACK) return;
     if (choice === actions.permissions) await editPermissions(ctx, account, deps);
-    else if (choice === actions.reconnect) await bridge.connect(ctx, account.account);
-    else if (choice === actions.disconnect) {
+    else if (choice === actions.reconnect) {
+      await bridge.connect(ctx, account.account);
+      deps.restartNotifications?.(account.provider, account.account);
+    } else if (choice === actions.disconnect) {
       await bridge.disconnect(ctx, account.account);
       if (!deps.config().accounts.some((a) => a.provider === account.provider && a.account === account.account)) return;
     }

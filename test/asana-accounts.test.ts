@@ -9,6 +9,7 @@ import { readSmallJson } from "../src/gmail/client-file.ts";
 import { asana, forgetWorkspace } from "../src/providers/asana/index.ts";
 import { asanaReviewLines, asanaWriteProblem, SecretPrompt } from "../src/review.ts";
 import type { Config } from "../src/types/config.ts";
+import { runSaveHooks } from "./helpers.ts";
 
 const CLIENT_ID = "1221313202338413";
 const OTHER_ID = "1221313202339999";
@@ -50,8 +51,10 @@ function setupAccounts(config: Config, env: NodeJS.ProcessEnv = ENV_SECRETS, age
   const accounts: ReturnType<typeof createAsanaAccounts> = createAsanaAccounts(fake.pi as never, {
     agentDir,
     config: () => current,
-    save: async (next) => {
-      current = next;
+    save: async (next, hooks) => {
+      await runSaveHooks(hooks, () => {
+        current = next;
+      });
       await accounts.register(fakeCtx({}, "tui", cwd).ctx, current.accounts.filter((a) => a.provider === "asana").map((a) => a.account));
     },
     env,
@@ -149,12 +152,14 @@ test("connect rolls back a written secret on uncommitted save failure (even with
   await env.accounts.connect(fakeCtx({ input: [CLIENT_ID], secret: [SECRET_VALUE] }).ctx, "default");
   const original = readFileSync(join(env.agentDir, SECRETS_DIR, "default.json"), "utf8");
 
-  // Same Client ID, rotated secret, save fails before commit -> previous secret is restored.
+  // Same Client ID, rotated secret, commit fails after beforeCommit -> previous secret is restored.
   const notSaved = createAsanaAccounts(env.pi as never, {
     agentDir: env.agentDir,
     config: env.config,
-    save: async () => {
-      throw new Error("disk full");
+    save: async (_next, hooks) => {
+      await runSaveHooks(hooks, () => {
+        throw new Error("disk full");
+      });
     },
     env: {},
   });
@@ -163,13 +168,31 @@ test("connect rolls back a written secret on uncommitted save failure (even with
   assert.match(rotated.notices.at(-1)!, /could not be saved \(disk full\)\. Nothing was changed\./);
   assert.equal(readFileSync(join(env.agentDir, SECRETS_DIR, "default.json"), "utf8"), original);
 
+  // Snapshot conflict before beforeCommit -> another session's winning credentials are never overwritten or rolled back.
+  const winnerSecret = JSON.stringify({ clientId: OTHER_ID, clientSecret: "winner0123456789abcdef0123456789" });
+  writeFileSync(join(env.agentDir, SECRETS_DIR, "default.json"), winnerSecret, { mode: 0o600 });
+  const conflict = createAsanaAccounts(env.pi as never, {
+    agentDir: env.agentDir,
+    config: env.config,
+    save: async () => {
+      throw new Error("changed by another session");
+    },
+    env: {},
+  });
+  const stale = fakeCtx({ input: [""], secret: ["stale0123456789abcdef01234567890"] });
+  await conflict.connect(stale.ctx, "default");
+  assert.match(stale.notices.at(-1)!, /changed by another session/);
+  assert.equal(readFileSync(join(env.agentDir, SECRETS_DIR, "default.json"), "utf8"), winnerSecret);
+
   // Saved, then refresh fails -> new pair stays and user is told to check setup.
   let persisted = env.config();
   const refreshFails = createAsanaAccounts(env.pi as never, {
     agentDir: env.agentDir,
     config: () => persisted,
-    save: async (next) => {
-      persisted = next;
+    save: async (next, hooks) => {
+      await runSaveHooks(hooks, () => {
+        persisted = next;
+      });
       throw new Error("refresh failed");
     },
     env: {},
@@ -184,7 +207,7 @@ test("disconnect keeps secret on uncommitted failure, and deletes it once remova
   const env = setupAccounts({ version: 1, accounts: [] }, {});
   await env.accounts.connect(fakeCtx({ input: [CLIENT_ID], secret: [SECRET_VALUE] }).ctx, "default");
   let persisted = env.config();
-  const make = (save: (next: Config) => Promise<void>) =>
+  const make = (save: (next: Config, hooks?: { beforeCommit?: () => Promise<void>; rollback?: () => Promise<void>; afterCommit?: () => Promise<void> }) => Promise<void>) =>
     createAsanaAccounts(env.pi as never, { agentDir: env.agentDir, config: () => persisted, save, env: {} });
 
   const notSaved = fakeCtx({ confirm: [true] });
@@ -195,8 +218,10 @@ test("disconnect keeps secret on uncommitted failure, and deletes it once remova
   assert.ok(existsSync(join(env.agentDir, SECRETS_DIR, "default.json")));
 
   const refreshFailed = fakeCtx({ confirm: [true] });
-  await make(async (next) => {
-    persisted = next;
+  await make(async (next, hooks) => {
+    await runSaveHooks(hooks, () => {
+      persisted = next;
+    });
     throw new Error("refresh failed");
   }).disconnect(refreshFailed.ctx, "default");
   assert.deepEqual(persisted.accounts, []);

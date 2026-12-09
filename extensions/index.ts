@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_ACCOUNT, instanceDir } from "../src/bridges/instance.ts";
 import { createWhatsAppAccounts } from "../src/bridges/whatsapp/accounts.ts";
@@ -14,10 +13,10 @@ import { createSessionSigner as createTelegramSigner } from "../src/bridges/tele
 import { bridgeStatus as telegramStatus } from "../src/bridges/telegram/bridge-cli.ts";
 import { createBridgeClient as createTelegramClient } from "../src/bridges/telegram/bridge-client.ts";
 import { bridgeDataDir as telegramDataDir, loadBridgeToken as loadTelegramToken } from "../src/bridges/telegram/paths.ts";
-import { configPath, EMPTY_CONFIG, loadConfigSnapshot, saveConfig, serializeConfig } from "../src/config.ts";
+import { configPath, EMPTY_CONFIG, loadConfigSnapshot, removeConfigFile, runWithConfigSnapshot, saveConfig, serializeConfig } from "../src/config.ts";
 import { protectedToolCall } from "../src/guard.ts";
 import { messagingMenu } from "../src/menu.ts";
-import { createNotifier } from "../src/notifications.ts";
+import { BridgeConnectError, createNotifier } from "../src/notifications.ts";
 import { policyBlock } from "../src/policy.ts";
 import { asana } from "../src/providers/asana/index.ts";
 import { gmail } from "../src/providers/gmail/index.ts";
@@ -25,14 +24,82 @@ import { telegram } from "../src/providers/telegram/index.ts";
 import { whatsapp } from "../src/providers/whatsapp/index.ts";
 import { createRegistry } from "../src/registry.ts";
 import { registerTools } from "../src/tools.ts";
-import type { BridgeAccounts } from "../src/types/bridges.ts";
+import type { BridgeAccounts, ConfigAccess } from "../src/types/bridges.ts";
 import type { Config } from "../src/types/config.ts";
 import type { BridgeEndpoint, Notifier, NotifyProvider } from "../src/types/notifications.ts";
 import type { Provider } from "../src/types/provider.ts";
 import type { BridgeRelease } from "../src/types/whatsapp.ts";
 
-/** Saving the config and reading it back, for the bridge accounts. */
-type ConfigAccess = { config(): Config; save(next: Config): Promise<void> };
+type BridgeRuntime = {
+  whatsappStatus(path: string, account: string): Promise<{ running: boolean; api_port?: number }>;
+  whatsappDataDir(): string;
+  loadWhatsAppToken(dir: string): Promise<Uint8Array>;
+  telegramStatus(path: string, account: string): Promise<{ running: boolean; api_port: number }>;
+  telegramDataDir(): string;
+  loadTelegramToken(dir: string): Promise<Uint8Array>;
+};
+
+const DEFAULT_BRIDGE_RUNTIME: BridgeRuntime = {
+  whatsappStatus: bridgeStatus,
+  whatsappDataDir: bridgeDataDir,
+  loadWhatsAppToken: loadBridgeToken,
+  telegramStatus,
+  telegramDataDir,
+  loadTelegramToken,
+};
+
+/** Resolves a running bridge's loopback port and token for push notifications; never connects to a stopped bridge. */
+export async function resolveBridgeEndpoint(
+  provider: NotifyProvider,
+  account: string,
+  cfg: Config,
+  runtime: BridgeRuntime = DEFAULT_BRIDGE_RUNTIME,
+): Promise<BridgeEndpoint> {
+  const path = cfg.bridges?.[provider];
+  if (!path) throw new BridgeConnectError("not_configured");
+  if (provider === "whatsapp") {
+    let status: { running: boolean; api_port?: number };
+    try {
+      status = await runtime.whatsappStatus(path, account);
+    } catch {
+      throw new BridgeConnectError("status_unavailable");
+    }
+    if (!status.running) throw new BridgeConnectError("not_running");
+    const port = status.api_port || (account === DEFAULT_ACCOUNT ? 8080 : 0);
+    if (!port) throw new BridgeConnectError("no_port");
+    let dir: string;
+    try {
+      dir = instanceDir(runtime.whatsappDataDir(), account);
+    } catch {
+      throw new BridgeConnectError("token_unavailable");
+    }
+    try {
+      return { port, token: await runtime.loadWhatsAppToken(dir) };
+    } catch {
+      throw new BridgeConnectError("token_unavailable");
+    }
+  }
+  let status: { running: boolean; api_port: number };
+  try {
+    status = await runtime.telegramStatus(path, account);
+  } catch {
+    throw new BridgeConnectError("status_unavailable");
+  }
+  if (!status.running) throw new BridgeConnectError("not_running");
+  const port = status.api_port;
+  if (!port) throw new BridgeConnectError("no_port");
+  let dir: string;
+  try {
+    dir = instanceDir(runtime.telegramDataDir(), account);
+  } catch {
+    throw new BridgeConnectError("token_unavailable");
+  }
+  try {
+    return { port, token: await runtime.loadTelegramToken(dir) };
+  } catch {
+    throw new BridgeConnectError("token_unavailable");
+  }
+}
 
 type Deps = {
   agentDir: string;
@@ -95,18 +162,7 @@ function defaultDeps(): Deps {
       createGmailAccounts(pi, { agentDir, ...access, env: process.env }),
       createAsanaAccounts(pi, { agentDir, ...access, env: process.env }),
     ],
-    async connectEvents(provider, account, cfg) {
-      const path = cfg.bridges?.[provider];
-      if (!path) throw new Error("bridge is not configured");
-      if (provider === "whatsapp") {
-        const port = (await bridgeStatus(path, account)).api_port || (account === DEFAULT_ACCOUNT ? 8080 : 0);
-        if (!port) throw new Error("bridge has not run yet");
-        return { port, token: await loadBridgeToken(instanceDir(orEmpty(() => bridgeDataDir()), account)) };
-      }
-      const port = (await telegramStatus(path, account)).api_port;
-      if (!port) throw new Error("bridge has no API port yet");
-      return { port, token: await loadTelegramToken(instanceDir(orEmpty(() => telegramDataDir()), account)) };
-    },
+    connectEvents: (provider, account, cfg) => resolveBridgeEndpoint(provider, account, cfg),
   };
 }
 
@@ -117,7 +173,8 @@ export default function (pi: ExtensionAPI): void {
 export function setup(pi: ExtensionAPI, deps: Deps): void {
   const file = configPath(deps.agentDir);
   let config: Config = EMPTY_CONFIG;
-  let configRaw: string | null = null;
+  // Raw file content for CAS: string = file text, null = file absent, undefined = unreadable/unloaded (non-writable).
+  let configRaw: string | null | undefined = null;
   let configProblem: string | undefined; // why the file could not be read; the session then runs read-only
   let session: ExtensionContext | undefined; // the latest context, for registering servers after changes
   const managedElsewhere = new Map<string, string>();
@@ -150,12 +207,19 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
           !managedElsewhere.has(a.provider) &&
           Boolean(config.bridges?.[a.provider]),
       )
-      .map((a) => ({ provider: a.provider, account: a.account, label: a.label, readFrom: a.readFrom }));
+      .map((a) => ({
+        provider: a.provider,
+        account: a.account,
+        label: a.label,
+        readFrom: a.readFrom,
+        bridgePath: config.bridges?.[a.provider],
+      }));
     notifier.sync(targets);
   }
 
   async function refresh(): Promise<void> {
     if (session) {
+      syncNotifications();
       for (const bridge of bridges) {
         const accounts = managedElsewhere.has(bridge.provider) ? [] : config.accounts.filter((a) => a.provider === bridge.provider).map((a) => a.account);
         await bridge.register(session, accounts);
@@ -165,14 +229,27 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     registerTools(pi, registry, facadeCalls, registry.accounts());
   }
 
+  function requireWritable(): string | null {
+    if (configProblem !== undefined || configRaw === undefined) {
+      throw new Error(`${file} could not be read (${configProblem ?? "unloaded"}); fix or reopen /messaging before saving`);
+    }
+    return configRaw;
+  }
+
   const access: ConfigAccess = {
     config: () => config,
-    async save(next) {
-      await saveConfig(file, next, { expectedRaw: configRaw });
+    async save(next, hooks) {
+      const expectedRaw = requireWritable();
+      await saveConfig(file, next, { expectedRaw, ...hooks });
       config = next;
       configRaw = serializeConfig(next);
       configProblem = undefined;
+      // Apply notification revocations and allowlist changes synchronously before awaiting registrations.
+      syncNotifications();
       await refresh();
+    },
+    async withSnapshot(fn) {
+      return runWithConfigSnapshot(file, requireWritable(), fn);
     },
   };
   const bridges = deps.bridges(pi, access);
@@ -188,7 +265,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   // Pi lists tools only after loading, so the accounts are known from session_start on.
   registerTools(pi, registry, facadeCalls, []);
 
-  /** Reads the settings file; an unreadable one never grants anything. Returns why it is unreadable. */
+  /** Reads the settings file; an unreadable one never grants anything and blocks writes until reloaded cleanly. */
   async function readConfig(): Promise<string | undefined> {
     try {
       const snap = await loadConfigSnapshot(file);
@@ -197,8 +274,10 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
       configProblem = undefined;
     } catch (error) {
       config = EMPTY_CONFIG;
+      configRaw = undefined;
       configProblem = (error as Error).message;
     }
+    syncNotifications();
     return configProblem;
   }
 
@@ -206,13 +285,14 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     session = ctx;
     managedElsewhere.clear();
     const commands = new Set(pi.getCommands().map((c) => c.name));
+    for (const [provider, other] of Object.entries(OTHER_PACKAGES)) {
+      if (commands.has(other.command)) managedElsewhere.set(provider, other.name);
+    }
     const problem = await readConfig();
     if (problem) ctx.ui.notify(`${problem}. Restore access to it or repair it: every messaging account is read-only until it is fixed.`, "warning");
-    for (const [provider, other] of Object.entries(OTHER_PACKAGES)) {
-      if (!commands.has(other.command)) continue;
-      managedElsewhere.set(provider, other.name);
+    for (const [provider, name] of managedElsewhere) {
       if (config.accounts.some((a) => a.provider === provider)) {
-        ctx.ui.notify(`${other.name} is installed, so this package leaves ${provider} to it. Remove ${other.name} to manage ${provider} accounts from /messaging.`, "info");
+        ctx.ui.notify(`${name} is installed, so this package leaves ${provider} to it. Remove ${name} to manage ${provider} accounts from /messaging.`, "info");
       }
     }
     await refresh();
@@ -245,10 +325,11 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     handler: async (_args, ctx) => {
       session = ctx;
       const removeConfig = async () => {
-        await rm(file, { force: true });
+        await removeConfigFile(file, { expectedRaw: requireWritable() });
         config = EMPTY_CONFIG;
         configRaw = null;
         configProblem = undefined;
+        syncNotifications();
         await refresh();
       };
       const reloadConfig = async () => {
@@ -258,7 +339,19 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
       };
       const notificationStatus = (provider: Provider["id"], account: string) =>
         notifier && (provider === "whatsapp" || provider === "telegram") ? notifier.status(provider, account) : undefined;
-      await messagingMenu(ctx, { registry, bridges, managedElsewhere: () => managedElsewhere, ...access, removeConfig, reloadConfig, notificationStatus });
+      const restartNotifications = (provider: Provider["id"], account: string) => {
+        if (notifier && (provider === "whatsapp" || provider === "telegram")) notifier.retry(provider, account);
+      };
+      await messagingMenu(ctx, {
+        registry,
+        bridges,
+        managedElsewhere: () => managedElsewhere,
+        ...access,
+        removeConfig,
+        reloadConfig,
+        notificationStatus,
+        restartNotifications,
+      });
     },
   });
 }

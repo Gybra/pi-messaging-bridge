@@ -7,6 +7,7 @@ import { createTelegramAccounts } from "../src/bridges/telegram/accounts.ts";
 import { createSessionSigner } from "../src/bridges/telegram/approval.ts";
 import { BridgeError } from "../src/bridges/telegram/bridge-client.ts";
 import type { Config } from "../src/types/config.ts";
+import { runSaveHooks } from "./helpers.ts";
 import type { BridgeClient } from "../src/types/telegram.ts";
 import { fakeBridge, STATUS } from "./telegram-fake-bridge.ts";
 
@@ -76,7 +77,11 @@ function setup(config: Config, connect?: () => Promise<BridgeClient>, agentDir =
         throw new Error("no bridge in this test");
       },
       config: () => current,
-      save: async (next) => void (current = next),
+      save: async (next, hooks) => {
+        await runSaveHooks(hooks, () => {
+          current = next;
+        });
+      },
     },
   );
   return { accounts, servers, agentDir, dataRoot, connects, config: () => current };
@@ -262,4 +267,34 @@ test("a server of the same name in the user's mcp.json that runs another instanc
   assert.equal(env.servers.size, 0);
   assert.match(notices[0].message, /already defines a "telegram-work" server.*stays blocked/);
   assert.match(env.accounts.guard({ toolName: "mcp__telegram_work__list_chats", input: {} }) ?? "", /account "work" is blocked/);
+});
+
+test("stale Telegram disconnect aborts before stopping the bridge or deleting a downloaded executable", posix, async () => {
+  const bridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-tg-bridge-")));
+  const agentDir = mkdtempSync(join(tmpdir(), "pmb-tg-agent-"));
+  const installed = join(agentDir, "pi-messaging-bridge-telegram", "0.2.0");
+  mkdirSync(installed, { recursive: true });
+  const downloaded = join(installed, "tg-mcp");
+  writeFileSync(downloaded, readFileSync(bridge.path), { mode: 0o755 });
+  const config: Config = { version: 1, accounts: [account("work")], bridges: { telegram: downloaded } };
+  const accounts = createTelegramAccounts(
+    { registerMcpServer: () => {}, unregisterMcpServer: () => {} } as never,
+    {
+      agentDir,
+      dataDir: () => join(mkdtempSync(join(tmpdir(), "pmb-tg-data-")), "tg-mcp"),
+      release: RELEASE,
+      platform: process.platform,
+      arch: process.arch,
+      createSigner: () => createSessionSigner(),
+      connect: async () => { throw new Error("unused"); },
+      config: () => config,
+      save: async () => { throw new Error("changed by another session"); },
+      withSnapshot: async () => { throw new Error("changed by another session"); },
+    },
+  );
+  const flow = fakeCtx({ confirm: [true, false, false] });
+  await accounts.disconnect(flow.ctx, "work");
+  assert.deepEqual(bridge.calls(), [], "Telegram bridge was never stopped under a stale snapshot");
+  assert.ok(existsSync(downloaded), "downloaded Telegram executable was preserved");
+  assert.match(flow.notices.at(-1)!.message, /changed by another session/);
 });

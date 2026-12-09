@@ -169,13 +169,26 @@ test("accounts another Pi session added while the user was choosing stop the uni
   const e = env({ version: 1, accounts: [] });
   let reads = 0;
   e.onReload(() => {
-    // The second read, after the choices, finds an account the first one did not.
-    if (++reads === 2) void e.deps.save({ version: 1, accounts: [{ provider: "whatsapp", account: "work", permissions: ["read"] }] });
+    // 1 = menu open, 2 = Uninstall start, 3 = after choices: the third read finds a newly added account.
+    if (++reads === 3) void e.deps.save({ version: 1, accounts: [{ provider: "whatsapp", account: "work", permissions: ["read"] }] });
   });
   const u = ui(["Uninstall", undefined], [], [true]);
   await messagingMenu(u.ctx, e.deps);
   assert.deepEqual(e.calls, []);
   assert.match(u.notices.at(-1)!, /accounts changed while you were choosing/);
+});
+
+test("opening /messaging reloads config from disk so edits see changes from another session", async () => {
+  const e = env({ version: 1, accounts: [] });
+  let reloads = 0;
+  e.onReload(() => {
+    reloads++;
+    void e.deps.save({ version: 1, accounts: [{ provider: "whatsapp", account: "work", permissions: ["read"] }] });
+  });
+  const u = ui([undefined]);
+  await messagingMenu(u.ctx, e.deps);
+  assert.equal(reloads, 1);
+  assert.equal(u.shown[0][0], "WhatsApp · 1 account");
 });
 
 test("a settings file that cannot be deleted still shows what was kept", async () => {

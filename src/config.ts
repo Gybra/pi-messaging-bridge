@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import type { AccountConfig, AccountSettings, BridgePaths, Config } from "./types/config.ts";
 import type { Operation, ProviderId } from "./types/provider.ts";
@@ -54,32 +54,122 @@ export async function loadConfig(path: string): Promise<Config> {
 /** Formats a validated config exactly as saveConfig writes it. */
 export const serializeConfig = (config: Config): string => `${JSON.stringify(config, null, 2)}\n`;
 
-/** Writes the settings atomically, readable only by the user. The file never holds secrets. */
-export async function saveConfig(path: string, config: Config, options?: { expectedRaw?: string | null }): Promise<void> {
-  const problem = configProblem(config);
-  if (problem) throw new Error(`refusing to save an invalid config: ${problem}`);
-  if (options && "expectedRaw" in options) {
-    let current: string | null;
-    try {
-      current = await readFile(path, "utf8");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") current = null;
-      else throw error;
-    }
-    if (current !== options.expectedRaw) {
-      throw new Error(`${path} was changed by another session; reload /messaging and try again`);
-    }
-  }
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+export type SaveConfigOptions = {
+  expectedRaw?: string | null;
+  /** Runs inside the config lock only after expectedRaw matches, before replacing the file. */
+  beforeCommit?: () => Promise<void>;
+  /** Runs inside the config lock if replacing the file fails after beforeCommit succeeded. */
+  rollback?: () => Promise<void>;
+  /** Runs inside the config lock immediately after the file is replaced. */
+  afterCommit?: () => Promise<void>;
+};
+
+const LOCK_TIMEOUT_MS = 5_000;
+const STALE_LOCK_MS = 30_000;
+
+async function readRawIfExists(path: string): Promise<string | null> {
   try {
-    await writeFile(tmp, serializeConfig(config), { mode: 0o600, flag: "wx" });
-    await rename(tmp, path);
+    return await readFile(path, "utf8");
   } catch (error) {
-    const { rm } = await import("node:fs/promises");
-    await rm(tmp, { force: true }).catch(() => undefined);
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
+}
+
+async function withConfigLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const lockPath = `${path}.lock`;
+  const nonce = `${process.pid}:${randomBytes(8).toString("hex")}\n`;
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  for (;;) {
+    try {
+      const handle = await open(lockPath, "wx", 0o600);
+      try {
+        await handle.writeFile(nonce, "utf8");
+      } catch (writeErr) {
+        await handle.close().catch(() => undefined);
+        await rm(lockPath, { force: true }).catch(() => undefined);
+        throw writeErr;
+      }
+      await handle.close();
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      try {
+        const info = await stat(lockPath);
+        if (Date.now() - info.mtimeMs > STALE_LOCK_MS) {
+          await rm(lockPath, { force: true }).catch(() => undefined);
+          continue;
+        }
+      } catch (statError) {
+        if ((statError as NodeJS.ErrnoException).code === "ENOENT") continue;
+      }
+      if (Date.now() >= deadline) throw new Error(`${path} is busy in another session; try again`);
+      await new Promise((r) => setTimeout(r, 10 + Math.floor(Math.random() * 15)));
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    const current = await readRawIfExists(lockPath).catch(() => null);
+    if (current === nonce) await rm(lockPath, { force: true }).catch(() => undefined);
+  }
+}
+
+function assertSnapshot(path: string, current: string | null, expectedRaw: string | null): void {
+  if (current !== expectedRaw) {
+    throw new Error(`${path} was changed by another session; reopen /messaging and try again`);
+  }
+}
+
+/** Runs work while holding the cross-process config lock only if the file still matches expectedRaw. */
+export async function runWithConfigSnapshot<T>(path: string, expectedRaw: string | null, fn: () => Promise<T>): Promise<T> {
+  return withConfigLock(path, async () => {
+    assertSnapshot(path, await readRawIfExists(path), expectedRaw);
+    return fn();
+  });
+}
+
+/** Deletes the settings file under the cross-process lock, checking expectedRaw when given. */
+export async function removeConfigFile(path: string, options?: { expectedRaw?: string | null }): Promise<void> {
+  await withConfigLock(path, async () => {
+    if (options && "expectedRaw" in options) {
+      assertSnapshot(path, await readRawIfExists(path), options.expectedRaw ?? null);
+    }
+    await rm(path, { force: true });
+  });
+}
+
+/** Writes the settings atomically under a cross-process lock, readable only by the user. The file never holds secrets. */
+export async function saveConfig(path: string, config: Config, options?: SaveConfigOptions): Promise<void> {
+  const problem = configProblem(config);
+  if (problem) throw new Error(`refusing to save an invalid config: ${problem}`);
+  await withConfigLock(path, async () => {
+    if (options && "expectedRaw" in options) {
+      assertSnapshot(path, await readRawIfExists(path), options.expectedRaw ?? null);
+    }
+    let beforeRan = false;
+    if (options?.beforeCommit) {
+      await options.beforeCommit();
+      beforeRan = true;
+    }
+    const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+    try {
+      await writeFile(tmp, serializeConfig(config), { mode: 0o600, flag: "wx" });
+      await rename(tmp, path);
+    } catch (error) {
+      await rm(tmp, { force: true }).catch(() => undefined);
+      if (beforeRan && options?.rollback) {
+        try {
+          await options.rollback();
+        } catch (undo) {
+          throw new Error(`${(error as Error).message} (rollback failed: ${(undo as Error).message})`);
+        }
+      }
+      throw error;
+    }
+    if (options?.afterCommit) await options.afterCommit();
+  });
 }
 
 export function accountSettings(config: Config, provider: ProviderId, account: string): AccountSettings {

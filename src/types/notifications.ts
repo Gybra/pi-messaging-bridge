@@ -22,6 +22,7 @@ export type NotificationTarget = {
   account: string;
   label?: string;
   readFrom?: string[];
+  bridgePath?: string;
 };
 
 export type NotifierDeps = {
@@ -29,12 +30,16 @@ export type NotifierDeps = {
   emit(message: { customType: string; content: string; display: true; details: NotificationDetails }): void;
   reconnectMs?: number;
   maxReconnectMs?: number;
+  stableMs?: number;
   idleTimeoutMs?: number;
   readTimeoutMs?: number;
+  maxPending?: number;
 };
 
 export type Notifier = {
   sync(targets: NotificationTarget[]): void;
+  /** Restarts a watcher stopped after a 404 (for example after an explicit bridge repair or update). */
+  retry(provider: NotifyProvider, account: string): void;
   status(provider: NotifyProvider, account: string): string | undefined;
   stop(): void;
 };

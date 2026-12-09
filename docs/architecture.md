@@ -286,7 +286,7 @@ The bridges' event stream (events protocol v1, documented in each bridge's `docs
 
 - First line: current connection state; then `state` on every change, `message` with the chat and message identifiers and whether it is the user's own, `ping` every 25 s.
 - No message text, names or files: the notifier reads the preview through the bridge's read route only when it shows a notification.
-- No replay: after connecting or reconnecting, the notifier does one catch-up read (latest chats) so that nothing received while it was disconnected is missed. A client that falls behind is disconnected by the bridge and does the same.
+- No replay: after connecting or reconnecting, the notifier does one best-effort catch-up read (latest message per chat across up to 20 chats, scoped to `get_chat` for `readFrom` allowlists and `list_chats` otherwise, never `list_messages` so Telegram chats stay unread). Catch-up recovers the latest incoming message per chat received while disconnected; earlier messages in the same chat or messages superseded by an outgoing reply are still available via on-demand reads. A client that falls behind is disconnected by the bridge and does the same.
 - At most 4 streams per bridge; the stream ends when the bridge stops.
 - A bridge without the route (older release) answers `404`: notifications for that provider stay off and `/messaging` says to update the bridge. There is no polling fallback.
 

@@ -6,9 +6,10 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { setup } from "../extensions/index.ts";
+import { setup, resolveBridgeEndpoint } from "../extensions/index.ts";
 import { configPath } from "../src/config.ts";
-import type { BridgeAccounts } from "../src/types/bridges.ts";
+import { BridgeConnectError } from "../src/notifications.ts";
+import type { BridgeAccounts, ConfigAccess } from "../src/types/bridges.ts";
 import { fakeProvider } from "./helpers.ts";
 
 type Tool = { name: string; exposure: string; execute: (...args: unknown[]) => Promise<{ content: { text: string }[]; isError?: boolean }> };
@@ -271,7 +272,7 @@ test("in-session notifications start on session_start, send with triggerTurn: fa
       return;
     }
     res.writeHead(200, { "Content-Type": "application/json" });
-    if (req.url === "/api/read/list_chats") return void res.end(JSON.stringify({ chats: [] }));
+    if (req.url === "/api/read/list_chats") return void res.end(JSON.stringify([]));
     res.end(JSON.stringify({ jid: "a@s.whatsapp.net", name: "Ada", last_message: { id: "m1", sender_name: "Ada", content: "Ping", is_from_me: false } }));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -301,6 +302,135 @@ test("in-session notifications start on session_start, send with triggerTurn: fa
     await fake.handlers.get("session_shutdown")![0]({ reason: "quit" }, {});
     for (let i = 0; i < 100 && !closed; i++) await new Promise((r) => setTimeout(r, 15));
     assert.equal(closed, true, "stream closed on session_shutdown");
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("resolveBridgeEndpoint requires running=true and propagates dataDir failures instead of reading cwd", async () => {
+  let tokenLoaded = false;
+  const cfg = { version: 1 as const, accounts: [], bridges: { whatsapp: "/opt/whatsapp-mcp", telegram: "/opt/tg-mcp" } };
+  await assert.rejects(
+    resolveBridgeEndpoint("whatsapp", "default", cfg, {
+      whatsappStatus: async () => ({ running: false, api_port: 8080 }),
+      whatsappDataDir: () => "/tmp/unused",
+      loadWhatsAppToken: async () => ((tokenLoaded = true), randomBytes(32)),
+      telegramStatus: async () => ({ running: false, api_port: 9000 }),
+      telegramDataDir: () => "/tmp/unused",
+      loadTelegramToken: async () => ((tokenLoaded = true), randomBytes(32)),
+    }),
+    (err: unknown) => err instanceof BridgeConnectError && err.code === "not_running",
+  );
+  assert.equal(tokenLoaded, false, "token must never be loaded when bridge is stopped");
+
+  await assert.rejects(
+    resolveBridgeEndpoint("telegram", "default", cfg, {
+      whatsappStatus: async () => ({ running: true, api_port: 8080 }),
+      whatsappDataDir: () => { throw new Error("HOME unset"); },
+      loadWhatsAppToken: async () => ((tokenLoaded = true), randomBytes(32)),
+      telegramStatus: async () => ({ running: true, api_port: 9000 }),
+      telegramDataDir: () => { throw new Error("HOME unset"); },
+      loadTelegramToken: async () => ((tokenLoaded = true), randomBytes(32)),
+    }),
+    (err: unknown) => err instanceof BridgeConnectError && err.code === "token_unavailable",
+  );
+  assert.equal(tokenLoaded, false, "dataDir error must not fall back to empty path / cwd");
+});
+
+test("revoking notifications stops watchers synchronously before registration, and unreadable reload blocks writes", async () => {
+  const token = randomBytes(32);
+  let streamClosed = false;
+  let streamOpen = false;
+  const server = createServer((req, res) => {
+    if (req.url === "/api/events") {
+      streamOpen = true;
+      res.on("close", () => (streamClosed = true));
+      res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+      res.write('{"type":"state","state":"online","connected":true}\n');
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify([]));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    const agentDir = mkdtempSync(join(tmpdir(), "pmb-ext-revoke-"));
+    const file = configPath(agentDir);
+    const initial = { version: 1 as const, accounts: [{ provider: "whatsapp" as const, account: "default", permissions: ["read" as const], notifications: true }], bridges: { whatsapp: "/opt/whatsapp-mcp" } };
+    writeFileSync(file, JSON.stringify(initial, null, 2) + "\n");
+    const fake = fakePi(["mcp__whatsapp__list_chats"]);
+    let capturedAccess!: ConfigAccess;
+    let failRegister = false;
+    let closedBeforeRegister = false;
+    const bridges = fakeBridges();
+    const origRegister = bridges.bridge.register;
+    bridges.bridge.register = async (ctx, accounts) => {
+      if (failRegister) {
+        // Wait a tick for socket close to observe that syncNotifications already aborted the watcher.
+        for (let i = 0; i < 40 && !streamClosed; i++) await new Promise((r) => setTimeout(r, 10));
+        closedBeforeRegister = streamClosed;
+        throw new Error("register boom");
+      }
+      return origRegister(ctx, accounts);
+    };
+    setup(fake.pi as never, {
+      agentDir,
+      providers: [fakeProvider],
+      bridges: (_pi, access) => {
+        capturedAccess = access;
+        return [bridges.bridge];
+      },
+      connectEvents: async () => ({ port, token }),
+    });
+    fake.loaded();
+    await fake.handlers.get("session_start")![0]({}, { ui: { notify: () => {} } });
+    for (let i = 0; i < 100 && !streamOpen; i++) await new Promise((r) => setTimeout(r, 15));
+    assert.equal(streamOpen, true);
+
+    // Revoke read permission while register throws: watcher must already be closed BEFORE register fails.
+    failRegister = true;
+    await assert.rejects(
+      capturedAccess.save({ version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: [], notifications: true }], bridges: { whatsapp: "/opt/whatsapp-mcp" } }),
+      /register boom/,
+    );
+    assert.equal(closedBeforeRegister, true, "notification watcher stopped synchronously before registration");
+
+    // Corrupt config file, reload via /messaging entry, restore file, and verify stale session still cannot overwrite it.
+    failRegister = false;
+    writeFileSync(file, "{ broken");
+    const cmd = fake.commands.get("messaging")!;
+    await cmd.handler("", { mode: "tui", hasUI: true, ui: { select: async () => undefined, notify: () => {} } });
+    // Even if the file becomes readable again on disk, save must refuse until a successful reload!
+    writeFileSync(file, JSON.stringify(initial, null, 2) + "\n");
+    await assert.rejects(capturedAccess.save({ version: 1, accounts: [] }), /could not be read/);
+
+    // Final uninstall deletion must respect CAS: if another session writes between uninstall and removeConfig, file stays.
+    let uninstallTriggered = false;
+    bridges.bridge.uninstall = async () => {
+      uninstallTriggered = true;
+      // Simulate another session adding an account on disk right before removeConfig runs!
+      const added = { version: 1 as const, accounts: [{ provider: "telegram" as const, account: "work", permissions: ["read" as const] }] };
+      writeFileSync(file, JSON.stringify(added, null, 2) + "\n");
+      return { notes: [], complete: true };
+    };
+    const notices: string[] = [];
+    const selects = ["Uninstall pi-messaging-bridge…", "Keep local data (recommended): sessions, message history and downloads stay on this computer", undefined];
+    await cmd.handler("", {
+      mode: "tui",
+      hasUI: true,
+      ui: {
+        select: async (_t: string, opts: string[]) => {
+          const want = selects.shift();
+          return want ? opts.find((o) => o.startsWith(want.slice(0, 12))) : undefined;
+        },
+        confirm: async () => true,
+        notify: (m: string) => notices.push(m),
+      },
+    });
+    assert.equal(uninstallTriggered, true);
+    assert.match(notices.join("\n"), /changed by another session/, "removeConfig rejected stale deletion");
   } finally {
     server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));

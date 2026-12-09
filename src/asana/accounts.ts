@@ -10,7 +10,7 @@ import { isAsanaClientId, withAccount, withoutAccount } from "../config.ts";
 import { isClientSecret, secretStore } from "../gmail/client-file.ts";
 import { asana, forgetWorkspace, knownTask } from "../providers/asana/index.ts";
 import { asanaWriteProblem, enqueueReview, isAsanaWrite, promptSecret, reviewAsana } from "../review.ts";
-import type { BridgeAccounts } from "../types/bridges.ts";
+import type { BridgeAccounts, SaveHooks } from "../types/bridges.ts";
 import type { Config } from "../types/config.ts";
 
 export const ASANA_MCP_URL = "https://mcp.asana.com/v2/mcp";
@@ -24,7 +24,8 @@ const TOOL_EXPOSURE: Record<string, "hidden" | "codemode"> = { "*": "hidden", ..
 type AsanaDeps = {
   agentDir: string;
   config(): Config;
-  save(next: Config): Promise<void>;
+  save(next: Config, hooks?: SaveHooks): Promise<void>;
+  withSnapshot?<T>(fn: () => Promise<T>): Promise<T>;
   env: NodeJS.ProcessEnv;
 };
 
@@ -201,10 +202,10 @@ export function createAsanaAccounts(pi: ExtensionAPI, deps: AsanaDeps): BridgeAc
         // Never echo the input: the user may have pasted the Client Secret in the Client ID field.
         return ctx.ui.notify("That does not look like an Asana Client ID (digits only, e.g. 1221313202338413). Nothing was changed.", "error");
       }
-      const previous = await secrets.read(account);
+      const existingSecret = await secrets.read(account);
       let secret: string | undefined;
       if (!deps.env[variable]) {
-        const hasMatchingSecret = previous?.clientId === clientId;
+        const hasMatchingSecret = existingSecret?.clientId === clientId;
         const secretPrompt = hasMatchingSecret
           ? `Asana Client Secret (press Enter to keep the saved secret, or paste a new one; saved in a private file of Pi; ${variable} in your shell profile wins if set):`
           : `Asana Client Secret (saved in a private file of Pi; leave empty if you prefer setting ${variable} in your shell profile):`;
@@ -220,25 +221,28 @@ export function createAsanaAccounts(pi: ExtensionAPI, deps: AsanaDeps): BridgeAc
         }
       }
       const saved = { ...(entry(account) ?? { provider: "asana" as const, account, permissions: ["read" as const] }), clientId };
+      // The settings and the saved secret change together inside the config lock: a snapshot conflict never touches secrets.
       const next = withAccount(deps.config(), saved);
-      let wrote = false;
+      let lockedPrevious: { clientId: string; clientSecret: string } | undefined;
       try {
-        if (secret) {
-          await secrets.write(account, { clientId, clientSecret: secret });
-          wrote = true;
-        }
-        await deps.save(next);
+        await deps.save(
+          next,
+          secret
+            ? {
+                beforeCommit: async () => {
+                  lockedPrevious = await secrets.read(account);
+                  await secrets.write(account, { clientId, clientSecret: secret });
+                },
+                rollback: async () => {
+                  await (lockedPrevious ? secrets.write(account, lockedPrevious) : secrets.remove(account));
+                },
+              }
+            : undefined,
+        );
       } catch (error) {
         const why = (error as Error).message;
         if (deps.config() === next) {
           return ctx.ui.notify(`The Asana account was saved, but Pi could not refresh its servers (${why}): choose Check the setup.`, "warning");
-        }
-        if (wrote) {
-          try {
-            await (previous ? secrets.write(account, previous) : secrets.remove(account));
-          } catch (undo) {
-            return ctx.ui.notify(`The Asana account could not be saved (${why}), and its saved secret could not be put back (${(undo as Error).message}): choose Check the setup.`, "error");
-          }
         }
         return ctx.ui.notify(`The Asana account could not be saved (${why}). Nothing was changed.`, "error");
       }
@@ -277,18 +281,23 @@ export function createAsanaAccounts(pi: ExtensionAPI, deps: AsanaDeps): BridgeAc
       if (!go) return;
       const next = withoutAccount(deps.config(), "asana", account);
       const problems: string[] = [];
+      let secretError: unknown;
       try {
-        await deps.save(next);
+        await deps.save(next, {
+          afterCommit: async () => {
+            try {
+              await secrets.remove(account);
+            } catch (error) {
+              secretError = error;
+            }
+          },
+        });
       } catch (error) {
         if (deps.config() !== next) return ctx.ui.notify(`The Asana account "${named(account)}" was not disconnected (${(error as Error).message}).`, "error");
         problems.push(`Pi could not refresh its servers (${(error as Error).message})`);
       }
       unregister(account);
-      try {
-        await secrets.remove(account);
-      } catch (error) {
-        problems.push(`its saved secret could not be deleted (${(error as Error).message})`);
-      }
+      if (secretError) problems.push(`its saved secret could not be deleted (${(secretError as Error).message})`);
       if (problems.length) return ctx.ui.notify(`Disconnected the Asana account "${named(account)}", but ${problems.join(", and ")}.`, "warning");
       ctx.ui.notify(`Disconnected the Asana account "${named(account)}".`, "info");
     },
@@ -296,10 +305,19 @@ export function createAsanaAccounts(pi: ExtensionAPI, deps: AsanaDeps): BridgeAc
     async uninstall() {
       const all = accounts();
       const notes: string[] = [];
+      let secretError: unknown;
       if (all.length) {
         const next = all.reduce((config, a) => withoutAccount(config, "asana", a.account), deps.config());
         try {
-          await deps.save(next);
+          await deps.save(next, {
+            afterCommit: async () => {
+              try {
+                await secrets.removeAll();
+              } catch (error) {
+                secretError = error;
+              }
+            },
+          });
         } catch (error) {
           // Uncommitted: keep the accounts and their saved secrets intact for another try.
           if (deps.config() !== next) {
@@ -308,12 +326,15 @@ export function createAsanaAccounts(pi: ExtensionAPI, deps: AsanaDeps): BridgeAc
           notes.push(`Pi could not refresh its servers (${(error as Error).message}).`);
         }
         for (const a of all) unregister(a.account);
+      } else {
+        try {
+          await (deps.withSnapshot ? deps.withSnapshot(() => secrets.removeAll()) : secrets.removeAll());
+        } catch (error) {
+          secretError = error;
+        }
       }
-      // Runs after commit, and also with no account left so a retry cleans up remaining secrets.
-      try {
-        await secrets.removeAll();
-      } catch (error) {
-        return { notes: [...notes, `The saved Asana secrets could not be deleted (${(error as Error).message}): choose Uninstall again.`], complete: false };
+      if (secretError) {
+        return { notes: [...notes, `The saved Asana secrets could not be deleted (${(secretError as Error).message}): choose Uninstall again.`], complete: false };
       }
       if (!all.length) return { notes, complete: true };
       const variables = all.map((a) => secretVariable(a.account)).filter((v) => deps.env[v]);

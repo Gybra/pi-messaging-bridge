@@ -11,7 +11,7 @@ import { isAbsolute, join } from "node:path";
 import { NAMES_CLIENT_FILE, newestClientFile, readClientFile, secretStore, shownPath } from "./client-file.ts";
 import { forgetMailbox, gmail } from "../providers/gmail/index.ts";
 import { enqueueReview, gmailWriteProblem, isGmailWrite, reviewGmail } from "../review.ts";
-import type { BridgeAccounts } from "../types/bridges.ts";
+import type { BridgeAccounts, SaveHooks } from "../types/bridges.ts";
 import type { Config } from "../types/config.ts";
 
 export const GMAIL_MCP_URL = "https://gmailmcp.googleapis.com/mcp/v1";
@@ -27,7 +27,8 @@ type GmailDeps = {
   /** Where browsers save downloads; the newest client_secret_*.json there is offered. */
   downloads?: string;
   config(): Config;
-  save(next: Config): Promise<void>;
+  save(next: Config, hooks?: SaveHooks): Promise<void>;
+  withSnapshot?<T>(fn: () => Promise<T>): Promise<T>;
   env: NodeJS.ProcessEnv;
 };
 
@@ -236,28 +237,29 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
         return ctx.ui.notify("That is neither a client file nor a Google OAuth Client ID, which looks like 1234567890-abc123.apps.googleusercontent.com. Nothing was changed.", "error");
       }
       const saved = { ...(entry(account) ?? { provider: "gmail" as const, account, permissions: ["read" as const] }), clientId };
-      // The settings and the saved secret change together: if the settings are not saved, the previous pair stays.
-      const previous = await secrets.read(account);
+      // The settings and the saved secret change together inside the config lock: a snapshot conflict never touches secrets.
       const next = withAccount(deps.config(), saved);
-      let wrote = false;
+      let previous: { clientId: string; clientSecret: string } | undefined;
       try {
-        if (secret) {
-          await secrets.write(account, { clientId, clientSecret: secret });
-          wrote = true;
-        }
-        await deps.save(next);
+        await deps.save(
+          next,
+          secret
+            ? {
+                beforeCommit: async () => {
+                  previous = await secrets.read(account);
+                  await secrets.write(account, { clientId, clientSecret: secret });
+                },
+                rollback: async () => {
+                  await (previous ? secrets.write(account, previous) : secrets.remove(account));
+                },
+              }
+            : undefined,
+        );
       } catch (error) {
         const why = (error as Error).message;
         // Saving writes the settings, adopts them, then refreshes Pi: once adopted, the new pair is committed.
         if (deps.config() === next) {
           return ctx.ui.notify(`The Gmail account was saved, but Pi could not refresh its servers (${why}): choose Check the setup.`, "warning");
-        }
-        if (wrote) {
-          try {
-            await (previous ? secrets.write(account, previous) : secrets.remove(account));
-          } catch (undo) {
-            return ctx.ui.notify(`The Gmail account could not be saved (${why}), and its saved secret could not be put back (${(undo as Error).message}): choose Check the setup.`, "error");
-          }
         }
         return ctx.ui.notify(`The Gmail account could not be saved (${why}). Nothing was changed.`, "error");
       }
@@ -298,37 +300,68 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
       if (!go) return;
       const next = withoutAccount(deps.config(), "gmail", account);
       const problems: string[] = [];
+      let secretError: unknown;
       try {
-        await deps.save(next);
+        await deps.save(next, {
+          afterCommit: async () => {
+            try {
+              await secrets.remove(account);
+            } catch (error) {
+              secretError = error;
+            }
+          },
+        });
       } catch (error) {
         // Not saved: the account stays, with its secret, for another try. Saved but not refreshed: go on.
         if (deps.config() !== next) return ctx.ui.notify(`The Gmail account "${named(account)}" was not disconnected (${(error as Error).message}).`, "error");
         problems.push(`Pi could not refresh its servers (${(error as Error).message})`);
       }
       unregister(account);
-      try {
-        await secrets.remove(account);
-      } catch (error) {
-        problems.push(`its saved secret could not be deleted (${(error as Error).message})`);
-      }
+      if (secretError) problems.push(`its saved secret could not be deleted (${(secretError as Error).message})`);
       if (problems.length) return ctx.ui.notify(`Disconnected the Gmail account "${named(account)}", but ${problems.join(", and ")}.`, "warning");
       ctx.ui.notify(`Disconnected the Gmail account "${named(account)}".`, "info");
     },
 
     async uninstall() {
-      // First, and also with no account left: a retry must still find secrets to delete.
-      try {
-        await secrets.removeAll();
-      } catch (error) {
-        return { notes: [`The saved Gmail secrets could not be deleted (${(error as Error).message}): choose Uninstall again.`], complete: false };
-      }
       const all = accounts();
-      if (!all.length) return { notes: [], complete: true };
-      await deps.save(all.reduce((config, a) => withoutAccount(config, "gmail", a.account), deps.config()));
-      for (const a of all) unregister(a.account);
+      const notes: string[] = [];
+      let secretError: unknown;
+      if (all.length) {
+        const next = all.reduce((config, a) => withoutAccount(config, "gmail", a.account), deps.config());
+        try {
+          // Commit removal and delete saved secrets under the same config lock so a concurrent add never loses its secret.
+          await deps.save(next, {
+            afterCommit: async () => {
+              try {
+                await secrets.removeAll();
+              } catch (error) {
+                secretError = error;
+              }
+            },
+          });
+        } catch (error) {
+          if (deps.config() !== next) {
+            return { notes: [`The Gmail accounts could not be removed (${(error as Error).message}).`], complete: false };
+          }
+          notes.push(`Pi could not refresh its servers (${(error as Error).message}).`);
+        }
+        for (const a of all) unregister(a.account);
+      } else {
+        // Retry path when no account remains in config: still verify snapshot under lock before deleting leftover secrets.
+        try {
+          await (deps.withSnapshot ? deps.withSnapshot(() => secrets.removeAll()) : secrets.removeAll());
+        } catch (error) {
+          secretError = error;
+        }
+      }
+      if (secretError) {
+        return { notes: [...notes, `The saved Gmail secrets could not be deleted (${(secretError as Error).message}): choose Uninstall again.`], complete: false };
+      }
+      if (!all.length) return { notes, complete: true };
       const variables = all.map((a) => secretVariable(a.account)).filter((v) => deps.env[v]);
       return {
         notes: [
+          ...notes,
           `The Gmail sign-ins stay in Pi until you revoke them at ${REVOKE_PAGE}.${variables.length ? ` Remove ${variables.join(", ")} from your shell profile.` : ""}`,
         ],
         complete: true,

@@ -222,6 +222,7 @@ export function createWhatsAppAccounts(pi: ExtensionAPI, deps: WhatsAppDeps): Br
 
     async disconnect(ctx, account) {
       if (!interactive(ctx)) return ctx.ui.notify("Disconnecting WhatsApp needs Pi's interactive terminal.", "error");
+      const checkSnapshot = () => deps.withSnapshot?.(async () => {}) ?? Promise.resolve();
       const path = bridgePath();
       try {
         const last = !accounts().some((a) => a.account !== account);
@@ -229,23 +230,22 @@ export function createWhatsAppAccounts(pi: ExtensionAPI, deps: WhatsAppDeps): Br
         const deletes = doomed ? `This is the last WhatsApp account, so the bridge downloaded in ${doomed} is deleted too${doomed === replaced.installDir ? ", with pi-whatsapp's settings that point to it" : ""}.` : undefined;
         const done = await disconnectWhatsApp(
           ctx,
-          { agentDir: deps.agentDir, account, bridgePath: path, dataDir: dataDir(account), server: serverName("whatsapp", account), deletes },
+          { agentDir: deps.agentDir, account, bridgePath: path, dataDir: dataDir(account), server: serverName("whatsapp", account), deletes, beforeUninstall: checkSnapshot },
           () => forget(account),
         );
         if (!done) return;
         let next = withoutAccount(deps.config(), "whatsapp", account);
-        if (!next.accounts.some((a) => a.provider === "whatsapp")) {
-          // The last account: forget the bridge, and delete it if this package or pi-whatsapp downloaded it.
-          next = withBridge(next, "whatsapp", undefined);
-          await deleteDownloadedBridge(path, installDir, replaced);
-        }
-        await deps.save(next);
+        const removeBridge = !next.accounts.some((a) => a.provider === "whatsapp");
+        if (removeBridge) next = withBridge(next, "whatsapp", undefined);
+        // Delete any downloaded bridge only inside the config lock after verifying no other session added an account.
+        await deps.save(next, removeBridge ? { beforeCommit: async () => { await deleteDownloadedBridge(path, installDir, replaced); } } : undefined);
       } catch (error) {
         ctx.ui.notify(`Disconnecting WhatsApp failed: ${(error as Error).message}. Try again from /messaging.`, "error");
       }
     },
 
     async uninstall(ctx, choices) {
+      const checkSnapshot = () => deps.withSnapshot?.(async () => {}) ?? Promise.resolve();
       const path = bridgePath();
       const all = accounts();
       const problem = !all.length ? undefined : path ? await checkBridgeExecutable(path) : "no bridge is configured";
@@ -254,6 +254,11 @@ export function createWhatsAppAccounts(pi: ExtensionAPI, deps: WhatsAppDeps): Br
       }
       const left: string[] = [];
       for (const { account } of all) {
+        try {
+          await checkSnapshot();
+        } catch (error) {
+          return { complete: false, notes: [...left, `The WhatsApp accounts changed in another session (${(error as Error).message}): remaining accounts were kept.`] };
+        }
         const outcome = await uninstallBridge(ctx, path!, account, choices.purge);
         if (!outcome.ok) return { complete: false, notes: [...left, `The WhatsApp account "${account}" could not be stopped (${outcome.error}): it and the WhatsApp accounts after it were kept.`] };
         // What is on disk, not what was asked: the bridge keeps the data when its purge is declined.
@@ -263,11 +268,18 @@ export function createWhatsAppAccounts(pi: ExtensionAPI, deps: WhatsAppDeps): Br
         await deps.save(withoutAccount(deps.config(), "whatsapp", account));
       }
       try {
-        await deleteDownloadedBridge(path, installDir, replaced); // first, so a failure keeps the path for a retry
+        if (deps.config().bridges?.whatsapp) {
+          await deps.save(withBridge(deps.config(), "whatsapp", undefined), {
+            beforeCommit: async () => {
+              await deleteDownloadedBridge(path, installDir, replaced);
+            },
+          });
+        } else {
+          await (deps.withSnapshot ? deps.withSnapshot(() => deleteDownloadedBridge(path, installDir, replaced)) : deleteDownloadedBridge(path, installDir, replaced));
+        }
       } catch (error) {
         return { complete: false, notes: [...left, `The downloaded WhatsApp bridge could not be deleted (${(error as Error).message}): choose Uninstall again to retry.`] };
       }
-      await deps.save(withBridge(deps.config(), "whatsapp", undefined));
       return { notes: all.length ? [...left, UNLINK] : left, complete: true };
     },
 

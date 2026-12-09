@@ -20,6 +20,8 @@ type Disconnect = {
   server: string;
   /** Why the downloaded bridge is deleted too, for the last account. */
   deletes?: string;
+  /** Runs after confirmation and before stopping or purging the bridge (for snapshot checks). */
+  beforeUninstall?: () => Promise<void>;
 };
 
 const KEEP = "Keep local data (recommended): the WhatsApp session, message history and downloads stay on this computer";
@@ -83,6 +85,7 @@ export async function disconnectWhatsApp(ctx: ExtensionContext, d: Disconnect, f
   if (!(await ctx.ui.confirm(`Disconnect the WhatsApp account "${d.account}"?`, steps.join("\n")))) return cancelled();
   const purge = bridge ? await choosePurge(ctx, d.dataDir) : false;
   if (purge === undefined) return cancelled();
+  await d.beforeUninstall?.();
 
   if (bridge) {
     const outcome = await uninstallBridge(ctx, bridge, d.account, purge);

@@ -1,6 +1,7 @@
 // Types of the whatsapp bridge code, copied from pi-whatsapp (541a222), src/types/.
 import type { BRIDGE_STATES } from "../bridges/whatsapp/bridge-client.ts";
 import type { Config } from "./config.ts";
+import type { SaveHooks } from "./bridges.ts";
 import type { ExtensionContext, ToolCallEvent, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import type { KINDS } from "../bridges/whatsapp/protocol.ts";
 export type SendKind = (typeof KINDS)[number];
@@ -98,5 +99,6 @@ export type WhatsAppDeps = {
   connect(bridgePath: string, account: string, dataDir: string): Promise<BridgeClient>;
   config(): Config;
   /** Saves the config and refreshes the accounts, servers and tools of this session. */
-  save(next: Config): Promise<void>;
+  save(next: Config, hooks?: SaveHooks): Promise<void>;
+  withSnapshot?<T>(fn: () => Promise<T>): Promise<T>;
 };

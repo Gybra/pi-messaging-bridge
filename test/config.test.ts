@@ -3,7 +3,7 @@ import { mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { accountSettings, configPath, EMPTY_CONFIG, isAccountName, loadConfig, loadConfigSnapshot, READ_ONLY, saveConfig, withAccount, withBridge, withoutAccount } from "../src/config.ts";
+import { accountSettings, configPath, EMPTY_CONFIG, isAccountName, loadConfig, loadConfigSnapshot, READ_ONLY, removeConfigFile, runWithConfigSnapshot, saveConfig, withAccount, withBridge, withoutAccount } from "../src/config.ts";
 import type { Config } from "../src/types/config.ts";
 
 const dir = () => mkdtempSync(join(tmpdir(), "pmb-config-"));
@@ -100,17 +100,59 @@ test("withAccount replaces only the matching entry", () => {
   assert.equal(valid.accounts[0].permissions.length, 2, "original untouched");
 });
 
-test("notifications option is valid for WhatsApp/Telegram and saveConfig rejects concurrent edits (CAS)", async () => {
+test("notifications option is valid for WhatsApp/Telegram and saveConfig serializes overlapping CAS writers", async () => {
   const path = configPath(dir());
   const first = await loadConfigSnapshot(path);
   assert.equal(first.raw, null);
   const cfg: Config = { version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read"], notifications: true }] };
   await saveConfig(path, cfg, { expectedRaw: first.raw });
-  const second = await loadConfigSnapshot(path);
-  assert.deepEqual(second.config, cfg);
-  // Another session changes the file on disk: saving against the stale snapshot fails without overwriting.
-  const other: Config = { version: 1, accounts: [{ provider: "telegram", account: "default", permissions: ["read"], notifications: true }] };
-  await saveConfig(path, other, { expectedRaw: second.raw });
-  await assert.rejects(saveConfig(path, cfg, { expectedRaw: second.raw }), /changed by another session/);
-  assert.deepEqual(await loadConfig(path), other, "other session's write was preserved");
+  const snapA = await loadConfigSnapshot(path);
+  const snapB = await loadConfigSnapshot(path);
+  assert.deepEqual(snapA.config, cfg);
+
+  // Two overlapping concurrent writers with the same snapshot: exactly one wins, the other sees a conflict.
+  const writerA = withAccount(snapA.config, { provider: "telegram", account: "default", permissions: ["read"], notifications: true });
+  const writerB = withAccount(snapB.config, { provider: "gmail", account: "work", permissions: ["read"] });
+  const results = await Promise.allSettled([
+    saveConfig(path, writerA, { expectedRaw: snapA.raw }),
+    saveConfig(path, writerB, { expectedRaw: snapB.raw }),
+  ]);
+  const wins = results.filter((r) => r.status === "fulfilled");
+  const conflicts = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+  assert.equal(wins.length, 1, "only one overlapping concurrent writer may commit");
+  assert.equal(conflicts.length, 1, "the losing writer must get a conflict");
+  assert.match(String(conflicts[0].reason), /changed by another session/);
+  assert.equal((await loadConfig(path)).accounts.length, 2, "winner's write is preserved");
+
+  // beforeCommit does not run when the snapshot is stale.
+  let sideEffect = false;
+  await assert.rejects(
+    saveConfig(path, cfg, {
+      expectedRaw: snapA.raw,
+      beforeCommit: async () => {
+        sideEffect = true;
+      },
+    }),
+    /changed by another session/,
+  );
+  assert.equal(sideEffect, false, "beforeCommit must not run on stale snapshot");
+
+  // removeConfigFile and runWithConfigSnapshot enforce the same snapshot lock.
+  await assert.rejects(removeConfigFile(path, { expectedRaw: snapA.raw }), /changed by another session/);
+  let snapshotRan = false;
+  await assert.rejects(
+    runWithConfigSnapshot(path, snapA.raw, async () => {
+      snapshotRan = true;
+    }),
+    /changed by another session/,
+  );
+  assert.equal(snapshotRan, false);
+
+  const latest = await loadConfigSnapshot(path);
+  await runWithConfigSnapshot(path, latest.raw, async () => {
+    snapshotRan = true;
+  });
+  assert.equal(snapshotRan, true);
+  await removeConfigFile(path, { expectedRaw: latest.raw });
+  assert.deepEqual(await loadConfig(path), EMPTY_CONFIG);
 });
