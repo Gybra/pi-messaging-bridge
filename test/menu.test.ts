@@ -275,6 +275,25 @@ test("Notify only from is a separate picker that never limits reads, offered onl
   const kept = await editAccount(none.ctx, tgStatus, { provider: "telegram", account: "default", permissions: ["read"], readFrom: [], notifyFrom: [] }, async () => RECENT);
   assert.deepEqual([kept?.readFrom, kept?.notifyFrom], [[], []]);
   assert.match(none.titles[1], /none chosen = no chats/);
+  // Emptying a selection made in this picker also allows no chat; leaving it untouched keeps all chats.
+  const emptied = ui(["Notify only from", "[ ] Ada", "[x] Ada", "Done", "Read only from", "[ ] Ada", "[x] Ada", "Done", "Save"]);
+  const closed = await editAccount(emptied.ctx, tgStatus, { provider: "telegram", account: "default", permissions: ["read"] }, async () => RECENT);
+  assert.deepEqual([closed?.readFrom, closed?.notifyFrom], [[], []]);
+  assert.match(emptied.titles[3], /none chosen = no chats/);
+  assert.ok(emptied.shown.at(-1)!.includes("Read only from: no conversations"));
+  assert.ok(emptied.shown.at(-1)!.includes("Notify only from: no chats"));
+  const untouched = ui(["Read only from", "Done", "Save"]);
+  assert.equal((await editAccount(untouched.ctx, tgStatus, { provider: "telegram", account: "default", permissions: ["read"] }, async () => RECENT))?.readFrom, undefined);
+  // Every readable chat is offered, named when the bridge could name it, also when it could not answer.
+  const scoped = ui(["Notify only from", "Cancel", "Notify only from", "Cancel", "Cancel"]);
+  let fail = false;
+  await editAccount(scoped.ctx, tgStatus, { provider: "telegram", account: "default", permissions: ["read"], readFrom: ["100", "user:7", "user:8"] }, async () => {
+    if (fail) throw new Error("down");
+    fail = true;
+    return [RECENT[0]];
+  });
+  assert.deepEqual(scoped.shown[1].filter((o) => o.startsWith("[ ]")), ["[ ] Ada · contact · 100", "[ ] user:7 · user:7", "[ ] user:8 · user:8"]);
+  assert.equal(scoped.shown[3].filter((o) => o.startsWith("[ ]")).length, 3, "offered by ID when the bridge is down");
   const gmailStatus = { provider: "gmail" as const, account: "default", server: "gmail", available: true, permissions: ["read" as const], capabilities: [] };
   const gm = ui(["Cancel"]);
   await editAccount(gm.ctx, gmailStatus, { provider: "gmail", account: "default", permissions: ["read"] }, async () => RECENT);
@@ -296,6 +315,9 @@ test("the chat picker toggles, searches, adds by ID or WhatsApp phone number, es
   const rows = ui(["Cancel"]);
   await pickChats(rows.ctx, "x", "telegram", [`${long}1`, `${long}2`], async () => []);
   assert.equal(rows.shown[0].filter((o) => o.startsWith("[x]")).length, 2);
+  // Escaping is not one-to-one: colliding labels still give one row per ID.
+  const collide = ui(["[x] a b (#2)", "Done"]);
+  assert.deepEqual(await pickChats(collide.ctx, "x", "telegram", ["a\nb", "a b"], async () => []), ["a\nb"]);
   const tg = ui(["Cancel"]);
   await pickChats(tg.ctx, "x", "telegram", undefined, async () => []);
   assert.ok(!tg.shown[0].some((o) => o.startsWith("Add a WhatsApp")), "phone numbers are WhatsApp only");

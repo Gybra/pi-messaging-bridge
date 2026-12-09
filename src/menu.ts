@@ -268,7 +268,7 @@ export async function editAccount(
   for (;;) {
     const toggles = OPERATIONS.map((op) => `${entry.permissions.includes(op) ? "[x]" : "[ ]"} ${LABELS[op]}`);
     const notifyLabel = BRIDGED(status.provider) ? `${entry.notifications ? "[x]" : "[ ]"} In-session notifications (new messages)` : undefined;
-    const readFrom = `Read only from: ${entry.readFrom ? entry.readFrom.join(", ") : "all conversations"}`;
+    const readFrom = `Read only from: ${entry.readFrom ? entry.readFrom.join(", ") || "no conversations" : "all conversations"}`;
     const notifyFrom = notifyLabel ? `Notify only from: ${entry.notifyFrom ? (entry.notifyFrom.length ? `${entry.notifyFrom.length} chat${entry.notifyFrom.length === 1 ? "" : "s"}` : "no chats") : "all readable chats"}` : undefined;
     const items = [...toggles, ...(notifyLabel ? [notifyLabel] : []), ...(notifyFrom ? [notifyFrom] : []), readFrom, "Save", "Cancel"];
     const choice = await ctx.ui.select(`Permissions for ${accountName(status)}`, items);
@@ -351,7 +351,12 @@ export async function pickChats(
       note = " (the bridge's chats could not be listed: add chats by ID)";
     }
   }
-  if (allowed) chats = chats.filter((c) => allowed.includes(c.id));
+  // Within Read only from every allowed chat is offered, named when the bridge could name it.
+  if (allowed) {
+    const named = new Map(chats.map((c) => [c.id, c]));
+    chats = allowed.map((id) => named.get(id) ?? { id, name: id });
+  }
+  let touched = false;
   let filter = "";
   const DONE = "Done";
   const ALL = "All chats (no filter)";
@@ -362,24 +367,31 @@ export async function pickChats(
   const add = (id: string) => {
     if (allowed && !allowed.includes(id)) return ctx.ui.notify("That chat is outside Read only from, so it cannot notify: nothing added.", "warning");
     chosen.add(id);
+    touched = true;
   };
   for (;;) {
     // Chosen chats always stay visible, so a search never hides one the user may want to remove.
     const visible = chats.filter((c) => chosen.has(c.id) || !filter || c.name.toLowerCase().includes(filter));
     const known = new Set(chats.map((c) => c.id));
     const rows = new Map<string, string>();
-    // The full escaped ID keeps every row distinct; only the name is shortened.
-    for (const c of visible) rows.set(`${chosen.has(c.id) ? "[x]" : "[ ]"} ${escapedLine(c.name).slice(0, 60)}${c.kind ? ` · ${KIND_LABEL[c.kind]}` : ""} · ${escapedLine(c.id)}`, c.id);
+    // Escaping is not one-to-one, so a label already taken gets an ordinal: every row maps back to one ID.
+    const row = (label: string, id: string) => {
+      let key = label;
+      for (let n = 2; rows.has(key); n++) key = `${label} (#${n})`;
+      rows.set(key, id);
+    };
+    for (const c of visible) row(`${chosen.has(c.id) ? "[x]" : "[ ]"} ${escapedLine(c.name).slice(0, 60)}${c.kind ? ` · ${KIND_LABEL[c.kind]}` : ""} · ${escapedLine(c.id)}`, c.id);
     // Chosen chats not listed stay visible by ID, so they can be removed; one outside Read only from never notifies.
-    for (const id of chosen) if (!known.has(id)) rows.set(`[x] ${escapedLine(id)}${allowed && !allowed.includes(id) ? " · outside Read only from: never notifies" : ""}`, id);
-    const empty = current === undefined ? "none chosen = all chats" : "none chosen = no chats";
+    for (const id of chosen) if (!known.has(id)) row(`[x] ${escapedLine(id)}${allowed && !allowed.includes(id) ? " · outside Read only from: never notifies" : ""}`, id);
+    const unrestricted = current === undefined && !touched;
+    const empty = unrestricted ? "none chosen = all chats" : "none chosen = no chats";
     const header = `${title}: ${chosen.size ? `${chosen.size} chosen` : empty}${filter ? ` · filter "${escapedLine(filter)}"` : ""}${note}`;
     // Actions first: Pi's selector shows ten rows at a time and opens at the top.
     const items = [DONE, SEARCH, BY_ID, ...(provider === "whatsapp" ? [BY_PHONE] : []), ALL, CANCEL, ...rows.keys()];
     const choice = await ctx.ui.select(header, items);
     if (choice === undefined || choice === CANCEL) return CANCELLED;
     // Done never widens a filter: an emptied one allows no chat; only "All chats" removes it.
-    if (choice === DONE) return chosen.size ? [...chosen] : current === undefined ? undefined : [];
+    if (choice === DONE) return chosen.size ? [...chosen] : unrestricted ? undefined : [];
     if (choice === ALL) return undefined;
     if (choice === SEARCH) {
       filter = ((await ctx.ui.input("Show chats whose name contains", filter)) ?? "").trim().toLowerCase();
@@ -399,7 +411,9 @@ export async function pickChats(
     }
     const id = rows.get(choice);
     if (id === undefined) continue;
-    if (chosen.has(id)) chosen.delete(id);
-    else add(id);
+    if (chosen.has(id)) {
+      chosen.delete(id);
+      touched = true;
+    } else add(id);
   }
 }

@@ -426,18 +426,21 @@ export async function listRecentChats(
   timeoutMs = DEFAULT_READ_TIMEOUT_MS,
 ): Promise<ChatChoice[]> {
   if (ids) {
+    // Names are optional: every ID is returned, named when the bridge answered in time (the first `limit`).
     const out: ChatChoice[] = [];
-    for (const id of ids.slice(0, limit)) {
-      const body = provider === "whatsapp" ? { chat_jid: id, include_last_message: false } : { chat_id: id, include_last_message: false };
-      try {
-        const raw = await readBridge(endpoint, "get_chat", body, signal, timeoutMs);
-        const chat = provider === "telegram" && isRecord(raw) ? raw.chat : raw;
-        const choice = isRecord(chat) ? toChoice(provider, chat) : undefined;
-        out.push(choice?.id === id ? choice : { id, name: id });
-      } catch {
-        if (signal.aborted) throw new StreamError("aborted");
-        out.push({ id, name: id });
+    for (const [i, id] of ids.entries()) {
+      let choice: ChatChoice | undefined;
+      if (i < limit && !signal.aborted) {
+        const body = provider === "whatsapp" ? { chat_jid: id, include_last_message: false } : { chat_id: id, include_last_message: false };
+        try {
+          const raw = await readBridge(endpoint, "get_chat", body, signal, timeoutMs);
+          const chat = provider === "telegram" && isRecord(raw) ? raw.chat : raw;
+          choice = isRecord(chat) ? toChoice(provider, chat) : undefined;
+        } catch {
+          // Unnamed: the chat stays offered by its ID.
+        }
       }
+      out.push(choice?.id === id ? choice : { id, name: id });
     }
     return out;
   }

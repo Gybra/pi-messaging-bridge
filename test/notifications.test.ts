@@ -1313,6 +1313,12 @@ test("listRecentChats reads one list_chats page per provider wire format, with c
       { id: "user:404", name: "user:404" },
     ]);
     assert.deepEqual(await listRecentChats(endpoint, "whatsapp", 100, signal, ["1203@g.us"]), [{ id: "1203@g.us", name: "Team", kind: "group" }]);
+    // Past the lookup limit, or once the deadline passed, chats are still returned by ID, unnamed.
+    const before = bodies.length;
+    assert.deepEqual(await listRecentChats(endpoint, "telegram", 1, signal, ["user:100", "user:9"]), [{ id: "user:100", name: "Bob", kind: "contact" }, { id: "user:9", name: "user:9" }]);
+    assert.equal(bodies.length, before + 1);
+    assert.deepEqual(await listRecentChats(endpoint, "telegram", 100, AbortSignal.abort(), ["user:100"]), [{ id: "user:100", name: "user:100" }]);
+    assert.equal(bodies.length, before + 1, "nothing is asked once aborted");
     // Names and IDs only: no message bodies are requested.
     assert.deepEqual(bodies.map((b) => [b.url, JSON.parse(b.body)]), [
       ["/api/read/list_chats", { limit: 100, page: 0, include_last_message: false }],
@@ -1320,6 +1326,7 @@ test("listRecentChats reads one list_chats page per provider wire format, with c
       ["/api/read/get_chat", { chat_id: "user:100", include_last_message: false }],
       ["/api/read/get_chat", { chat_id: "user:404", include_last_message: false }],
       ["/api/read/get_chat", { chat_jid: "1203@g.us", include_last_message: false }],
+      ["/api/read/get_chat", { chat_id: "user:100", include_last_message: false }],
     ]);
   } finally {
     await bridge.close();
