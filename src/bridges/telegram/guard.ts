@@ -19,9 +19,10 @@ const PROTECTED_COMMAND = /(^|[\s/"'])pair-pi\b|tg-mcp(\.exe)?["']?\s+(--instanc
 
 // "/./" is dropped here: unlike "dir/..", it can never hide a path across a shell operator.
 const normalize = (s: string) => s.replace(/\\ /g, " ").replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/\/\.(?=\/)/g, "").toLowerCase();
-// A ".." path segment, and the bridge's folder name (with an optional "-NAME" instance suffix) as a path component.
+// A ".." path segment, and the bridge's folder name (with an optional "-NAME" instance suffix) as a word,
+// so $env:LOCALAPPDATA and similar spellings count too.
 const DOT_DOT = /(^|[/\s"'=])\.\.($|[/\s"';|&<>])/;
-const DATA_NAME = /(^|[/\s"'=])tg-mcp(-[a-z0-9-]+)?($|[/\s"';|&<>])/;
+const DATA_NAME = /(^|[^a-z0-9_.-])tg-mcp(-[a-z0-9-]+)?($|[^a-z0-9_.-])/;
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Returns why the call is blocked, or undefined when it may run. */
@@ -37,7 +38,7 @@ export function protectedTelegramCall(event: { toolName: string; input: Record<s
   const parents = [...DATA_DIR_SUFFIXES, normalize(paths.dataDir)]
     .filter(Boolean)
     .map((dir) => dir.slice(0, dir.lastIndexOf("/")))
-    .map((parent) => new RegExp(`(^|[/\\s"'=])${escapeRegExp(parent.slice(parent.lastIndexOf("/") + 1))}($|[/\\s"';|&<>])`));
+    .map((parent) => new RegExp(`(^|[^a-z0-9_])${escapeRegExp(parent.slice(parent.lastIndexOf("/") + 1))}($|[^a-z0-9_])`));
   // ".." can join a parent folder and the bridge's folder in endless spellings (spaces, quotes,
   // nested shells, detours such as ".local/bin/../share"). Instead of resolving them, text with a
   // ".." segment that names the bridge's folder and the folder holding it is blocked.

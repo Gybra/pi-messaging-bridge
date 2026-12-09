@@ -134,3 +134,8 @@ test("protected bridge commands are recognised with quotes, as the shell reads t
   }
   assert.equal(call("bash", { command: "tg-mcp 'status' --json" }), undefined);
 });
+
+test("Windows spellings with environment variables and .. are blocked", () => {
+  assert.ok(call("powershell", { command: "Get-Content $env:LOCALAPPDATA\\Temp\\..\\tg-mcp\\session.json" }));
+  assert.ok(call("bash", { command: "cat %LOCALAPPDATA%/Temp/../tg-mcp/session.json" }));
+});
