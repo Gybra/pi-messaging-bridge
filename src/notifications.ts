@@ -587,8 +587,10 @@ export function createNotifier(deps: NotifierDeps): Notifier {
                 continue;
               }
               if (delivered.has(dedupKey) || baseline.has(dedupKey)) continue;
-              // Unknown direction (missing or malformed field) is never delivered as incoming.
-              if (c.outgoing !== false) {
+              // Unknown direction (missing or malformed field) is neither delivered nor recorded, so a later
+              // live event that confirms it as incoming still notifies once.
+              if (c.outgoing === undefined) continue;
+              if (c.outgoing) {
                 addBounded(delivered, dedupKey);
                 continue;
               }

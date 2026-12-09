@@ -1194,3 +1194,43 @@ test("message received after opt-in but before the first successful stream is de
     await bridge.close();
   }
 });
+
+test("reconnect catch-up with unknown direction does not suppress a later live incoming event for the same ID", async () => {
+  let connections = 0;
+  let streamRes: ServerResponse | undefined;
+  let listCalls = 0;
+  const later = new Date(Date.now() + 5_000).toISOString();
+  const bridge = await startFakeBridge((req, res) => {
+    if (req.url === "/api/events") {
+      connections++;
+      streamRes = res;
+      res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+      res.write('{"type":"state","state":"online","connected":true}\n');
+      if (connections === 1) setTimeout(() => res.end(), 40);
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    if (req.url === "/api/read/list_chats") {
+      listCalls++;
+      // Reconnect catch-up: last message has no is_from_me field.
+      return void res.end(JSON.stringify(connections === 1 ? [] : [{ jid: "x@s.whatsapp.net", name: "X", last_message: { id: "x-1", content: "partial", timestamp: later } }]));
+    }
+    res.end(JSON.stringify({ jid: "x@s.whatsapp.net", name: "X", last_message: { id: "x-1", sender_name: "Xan", content: "confirmed", is_from_me: false } }));
+  });
+  const emitted: Emitted[] = [];
+  const notifier = createNotifier({ connect: async () => ({ port: bridge.port, token: TOKEN }), emit: (m) => emitted.push(m), reconnectMs: 20 });
+  try {
+    notifier.sync([{ provider: "whatsapp", account: "default" }]);
+    await waitFor(() => connections === 2 && listCalls === 2);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(emitted.length, 0, "unknown-direction summary is not delivered");
+    streamRes!.write('{"type":"message","chat_jid":"x@s.whatsapp.net","id":"x-1","timestamp":"2026-12-09T12:00:00Z","is_from_me":false}\n');
+    await waitFor(() => emitted.length === 1);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(emitted.length, 1);
+    assert.match(emitted[0].content, /confirmed/);
+  } finally {
+    notifier.stop();
+    await bridge.close();
+  }
+});
