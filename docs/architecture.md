@@ -6,7 +6,7 @@ Give Pi agents one consistent, safe way to read, search and, with human approval
 
 **Not** a messaging client, not an inbox UI, not an autonomous agent that replies.
 
-**Status:** WhatsApp and Telegram are implemented (0.1), Gmail in 0.2 (verified by test S2), and Asana in 0.3 (verified by read-only spike S6).
+**Status:** WhatsApp and Telegram are implemented (0.1), Gmail in 0.2 (verified by test S2), Asana in 0.3 (verified by read-only spike S6), and opt-in in-session push notifications for WhatsApp and Telegram in 0.4.
 
 ### Goals
 
@@ -277,8 +277,8 @@ Pi constraint: `ctx.executeTool` exists only inside a running tool (`extensions.
 
 | Provider | Source | Traffic | How it connects |
 |---|---|---|---|
-| WhatsApp | Push: whatsapp-mcp `GET /api/events` (events protocol v1, NDJSON over the loopback API) | Local only | Bridge path from this package's config, token file of the account's instance read with pi-tg's ownership/permission checks, port from `status --json` (`api_port`) |
-| Telegram | Push: tg-mcp `GET /api/events` (same protocol, Telegram identifiers) | Local only | Same |
+| WhatsApp | Push: whatsapp-mcp `GET /api/events` (events protocol v1, NDJSON over the loopback API; macOS and Linux only) | Local only | Bridge path from this package's config, port from the instance's private data dir (`8080` for default, `api-port` for named instances), per-connection OS peer identity verification (UID + executable image + instance args) and unauthenticated guard preflight before any bearer token is written |
+| Telegram | Push: tg-mcp `GET /api/events` (same protocol, Telegram identifiers; macOS and Linux only) | Local only | Same (`api_port` from the instance's private `config.json`, defaulting to `8081` for default) |
 | Asana | **None.** Not planned | – | – |
 | Gmail | **Deferred.** Later: poll `users.history.list` every 5 min (minimum 2) with `format=metadata` | Google | Needs direct API access (D8) |
 
@@ -286,9 +286,9 @@ The bridges' event stream (events protocol v1, documented in each bridge's `docs
 
 - First line: current connection state; then `state` on every change, `message` with the chat and message identifiers and whether it is the user's own, `ping` every 25 s.
 - No message text, names or files: the notifier reads the preview through the bridge's read route only when it shows a notification.
-- No replay: after connecting or reconnecting, the notifier does one catch-up read (latest chats) so that nothing received while it was disconnected is missed. A client that falls behind is disconnected by the bridge and does the same.
+- No replay: after connecting or reconnecting, the notifier does one best-effort catch-up read (latest message per chat across up to 20 chats, scoped to `get_chat` for `readFrom` allowlists and `list_chats` otherwise, never `list_messages` so Telegram chats stay unread). Catch-up recovers the latest incoming message per chat received while disconnected, including messages that arrived after notifications were turned on but before the first stream was established (best effort: only when the bridge's timestamp falls in a later clock second than the notifier's start, compared against the local clock); earlier messages in the same chat or messages superseded by an outgoing reply are still available via on-demand reads. A client that falls behind is disconnected by the bridge and does the same.
 - At most 4 streams per bridge; the stream ends when the bridge stops.
-- A bridge without the route (older release) answers `404`: notifications for that provider stay off and `/messaging` says to update the bridge. There is no polling fallback.
+- A bridge without the route (older release) answers `404`: notifications for that provider stay off and `/messaging` reports that the bridge binary must be updated externally before running Check the setup. On platforms where loopback peer identity cannot be verified (such as Windows), notifications stay off with `not supported on this platform` and no automatic retries. There is no polling fallback.
 
 ### Rules
 
@@ -345,7 +345,7 @@ AGENTS.md was copied faithfully from pi-tg; these rules conflicted with the requ
 | Gmail/Asana write tools may expect MCP elicitation, which Pi does not support | A send could fail, or the server could skip a confirmation we rely on | Our review is the confirmation either way; S2/S6 check tool annotations and server capabilities before sends are built |
 | Gmail MCP scopes are all restricted and include modify/compose | Read-only only by policy, not by grant | Document; SDK fallback with `gmail.readonly` for strict read-only accounts |
 | WhatsApp unofficial client | Account restriction | Unchanged from pi-whatsapp; README warning |
-| Notifications and instances need bridge releases with events protocol v1 and `--instance` | Older installed bridges give no notifications and only the `default` account | `/messaging` offers to update the bridge (verified download, as pi-whatsapp/pi-tg do) |
+| Notifications and instances need bridge releases with events protocol v1 and `--instance` | Older installed bridges give no notifications and only the `default` account | `/messaging` reports the unsupported `/api/events` route; updating the bridge binary externally and running "Check the setup" reconnects notifications without polling |
 | Two Gmail sign-ins (MCP for tools, own for notifications) | Confusing setup | D8 open point |
 | Ports of instances | A port chosen for an instance can later be taken by another program | Instance ports are allocated by the bridge from a range away from the defaults and the ephemeral range, skipping ports in use and ports of other instances; a busy port is reported by `start` with the fix |
 | Prompt injection through message content | Model misled | Envelope, read-only default, per-account `send` permission, human review of every message; never claimed complete |

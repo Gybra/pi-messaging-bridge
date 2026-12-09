@@ -15,7 +15,7 @@ Legend: ✅ supported and reliable today · 🟡 technically possible, not suppo
 | Session persistence | Bridge SQLite (0600) | Bridge SQLite (0600) | Pi `mcp-auth.json` (0600), auto-refresh | Pi `mcp-auth.json` (0600), auto-refresh |
 | Multi-account | ✅ one bridge instance per account (`--instance`) | ✅ one bridge instance per account (`--instance`) | ✅ one MCP server per mailbox | ✅ one MCP server per workspace |
 | History | ✅ local store, from link time + WhatsApp history sync | ✅ full server history | ✅ full mailbox | ✅ task description and comments |
-| New-message notifications (not in this package yet: planned) | The bridge pushes events (events protocol v1); Pi does not show them yet | The bridge pushes events (events protocol v1); Pi does not show them yet | Planned: poll `history.list` every 5 min (own sign-in, metadata scope); not part of the Gmail MCP server | None |
+| New-message notifications | ✅ opt-in in-session push (`GET /api/events`, notify-only, no polling) | ✅ opt-in in-session push (`GET /api/events`, notify-only, no polling; previews via `get_chat` never mark chats read) | Planned: poll `history.list` every 5 min (own sign-in, metadata scope); not part of the Gmail MCP server | None |
 | Search | ✅ substring over local store | ✅ server-side, per chat or global | ✅ Gmail query syntax (`search_threads`) | ✅ `search_tasks` (Premium) or `search_objects` |
 | Unread | ❌ not tracked | ✅ `unread_count` per chat | ✅ `is:unread` / `UNREAD` label | ✅ Inbox notifications (`get_notifications`, `is_read`) |
 | Mark as read | ❌ | 🟡 implicit when reading latest messages (Telegram ToS) | ✅ remove `UNREAD` via `update_message_labels` | ❌ |

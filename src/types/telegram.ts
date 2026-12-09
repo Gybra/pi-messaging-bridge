@@ -1,6 +1,7 @@
 // Types of the telegram bridge code, copied from pi-tg (48c1af8), src/types/.
 import type { CODE_TYPES, STATES as BRIDGE_STATES } from "../bridges/telegram/bridge-cli.ts";
 import type { Config } from "./config.ts";
+import type { SaveHooks } from "./bridges.ts";
 import type { ExtensionContext, ToolCallEvent, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import type { KINDS, PEER_KINDS } from "../bridges/telegram/protocol.ts";
 import type { STATES as RUNTIME_STATES } from "../bridges/telegram/bridge-client.ts";
@@ -107,5 +108,11 @@ export type TelegramDeps = {
   connect(bridgePath: string, account: string, dataDir: string): Promise<BridgeClient>;
   config(): Config;
   /** Saves the config and refreshes the accounts, servers and tools of this session. */
-  save(next: Config): Promise<void>;
+  save(next: Config, hooks?: SaveHooks): Promise<void>;
+  reload?(): Promise<string | undefined>;
+  withSnapshot?<T>(fn: () => Promise<T>): Promise<T>;
+  withInstanceLock?<T>(provider: "telegram", account: string, fn: () => Promise<T>): Promise<T>;
+  removeAccount?(provider: "telegram", account: string): Promise<void>;
+  removeUnusedBridge?(provider: "telegram", deleteBridge: () => Promise<void>, excludeAccount?: string): Promise<boolean>;
+  hasOtherInstanceLocks?(provider: "telegram", excludeAccount?: string): Promise<boolean>;
 };

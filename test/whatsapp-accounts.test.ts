@@ -7,6 +7,7 @@ import { createWhatsAppAccounts } from "../src/bridges/whatsapp/accounts.ts";
 import { createSessionSigner } from "../src/bridges/whatsapp/approval.ts";
 import { BridgeError } from "../src/bridges/whatsapp/bridge-client.ts";
 import type { Config } from "../src/types/config.ts";
+import { runSaveHooks } from "./helpers.ts";
 import type { BridgeClient } from "../src/types/whatsapp.ts";
 import { fakeBridge, STATUS } from "./whatsapp-fake-bridge.ts";
 
@@ -99,9 +100,11 @@ function setup(config: Config, overrides: { connect?: (path: string, account: st
       throw new Error("no bridge in this test");
     },
     config: () => current,
-    save: async (next) => {
-      current = next;
-      saved.push(next);
+    save: async (next, hooks) => {
+      await runSaveHooks(hooks, () => {
+        current = next;
+        saved.push(next);
+      });
     },
   });
   return { accounts, fake, agentDir, dataRoot, saved, connects, config: () => current };
@@ -226,7 +229,7 @@ test("disconnecting the last account stops its instance, forgets the bridge and 
   const accounts = createWhatsAppAccounts(fake.pi as never, {
     agentDir: env.agentDir, dataDir: () => join(env.dataRoot, "whatsapp-mcp"), release: RELEASE, platform: process.platform, arch: process.arch,
     createSigner: () => createSessionSigner(), connect: async () => { throw new Error("unused"); },
-    config: () => config, save: async (next) => void (config = next),
+    config: () => config, save: async (next, hooks) => runSaveHooks(hooks, () => void (config = next)),
   });
   const { ctx } = fakeCtx();
   await accounts.register(ctx, ["work"]);
@@ -237,6 +240,78 @@ test("disconnecting the last account stops its instance, forgets the bridge and 
   assert.ok(!fake.servers.has("whatsapp-work"));
   assert.ok(!existsSync(join(env.agentDir, "pi-messaging-bridge-whatsapp")), "the downloaded bridge was removed");
   assert.match(flow.notices.at(-1)!.message, /Linked devices/);
+});
+
+test("stale disconnect aborts before stopping the bridge or deleting a downloaded executable another session needs", posix, async () => {
+  const env = setup({ version: 1, accounts: [] });
+  const bridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-wa-bridge-")));
+  const installed = join(env.agentDir, "pi-messaging-bridge-whatsapp", "0.2.0");
+  mkdirSync(installed, { recursive: true });
+  const downloaded = join(installed, "whatsapp-mcp");
+  writeFileSync(downloaded, readFileSync(bridge.path), { mode: 0o755 });
+  const config: Config = { version: 1, accounts: [account("work")], bridges: { whatsapp: downloaded } };
+  const accounts = createWhatsAppAccounts(fakePi().pi as never, {
+    agentDir: env.agentDir, dataDir: () => join(env.dataRoot, "whatsapp-mcp"), release: RELEASE, platform: process.platform, arch: process.arch,
+    createSigner: () => createSessionSigner(), connect: async () => { throw new Error("unused"); },
+    config: () => config,
+    save: async () => { throw new Error("changed by another session"); },
+    withSnapshot: async () => { throw new Error("changed by another session"); },
+  });
+  const flow = fakeCtx({ confirm: [true], select: ["Keep local data"] });
+  await accounts.disconnect(flow.ctx, "work");
+  assert.deepEqual(bridge.calls(), [], "bridge was never stopped under a stale snapshot");
+  assert.ok(existsSync(downloaded), "downloaded executable was preserved");
+  assert.match(flow.notices.at(-1)!.message, /changed by another session/);
+
+  // Concurrent writer arriving after teardown commits removal of work (adding another account):
+  // account removal commits, and removeUnusedBridge sees the competing account and keeps the downloaded executable.
+  let current: Config = config;
+  const midRace = createWhatsAppAccounts(fakePi().pi as never, {
+    agentDir: env.agentDir, dataDir: () => join(env.dataRoot, "whatsapp-mcp"), release: RELEASE, platform: process.platform, arch: process.arch,
+    createSigner: () => createSessionSigner(), connect: async () => { throw new Error("unused"); },
+    config: () => current,
+    save: async (next) => { current = next; },
+    removeAccount: async (_p, acc) => {
+      current = { ...current, accounts: current.accounts.filter((a) => a.account !== acc) };
+      // Simulate post-commit refresh failure after removal committed!
+      throw new Error("refresh failed");
+    },
+    removeUnusedBridge: async () => false, // another session added a WhatsApp account
+  });
+  const midFlow = fakeCtx({ confirm: [true], select: ["Keep local data"] });
+  await midRace.disconnect(midFlow.ctx, "work");
+  assert.deepEqual(bridge.calls(), ["--instance work uninstall"]);
+  assert.deepEqual(current.accounts, [], "removed account does not remain configured");
+  assert.ok(existsSync(downloaded), "downloaded executable preserved for the other session's account");
+  assert.ok(midFlow.notices.some((n) => /could not refresh its servers \(refresh failed\)/.test(n.message)));
+
+  // Failed uninstall keeps the account in config and preserves the executable, then a retry succeeds and removes both.
+  const flakyDir = mkdtempSync(join(tmpdir(), "pmb-wa-flaky-"));
+  const flagFile = join(flakyDir, "fail-once");
+  writeFileSync(flagFile, "1");
+  const flaky = join(flakyDir, "whatsapp-mcp");
+  writeFileSync(
+    flaky,
+    `#!/bin/sh\nif [ -f "${flagFile}" ]; then rm -f "${flagFile}"; echo "Error: temporary failure" >&2; exit 1; fi\nexit 0\n`,
+    { mode: 0o755 },
+  );
+  const flakyInstalled = join(env.agentDir, "pi-messaging-bridge-whatsapp", "0.2.0", "whatsapp-mcp");
+  writeFileSync(flakyInstalled, readFileSync(flaky), { mode: 0o755 });
+  let retryCfg: Config = { version: 1, accounts: [account("work")], bridges: { whatsapp: flakyInstalled } };
+  const retryable = createWhatsAppAccounts(fakePi().pi as never, {
+    agentDir: env.agentDir, dataDir: () => join(env.dataRoot, "whatsapp-mcp"), release: RELEASE, platform: process.platform, arch: process.arch,
+    createSigner: () => createSessionSigner(), connect: async () => { throw new Error("unused"); },
+    config: () => retryCfg,
+    save: async (next, hooks) => runSaveHooks(hooks, () => void (retryCfg = next)),
+  });
+  const firstTry = await retryable.uninstall(fakeCtx().ctx, { purge: false, logout: false });
+  assert.equal(firstTry.complete, false);
+  assert.equal(retryCfg.accounts.length, 1, "account kept in config after failed bridge uninstall for retry");
+  assert.ok(existsSync(flakyInstalled), "downloaded executable kept when account teardown failed");
+  const secondTry = await retryable.uninstall(fakeCtx().ctx, { purge: false, logout: false });
+  assert.equal(secondTry.complete, true);
+  assert.equal(retryCfg.accounts.length, 0);
+  assert.ok(!existsSync(flakyInstalled), "retry cleaned up account and downloaded executable");
 });
 
 test("uninstalling stops every account, then deletes the bridge pi-whatsapp downloaded and its settings", posix, async () => {
@@ -252,7 +327,7 @@ test("uninstalling stops every account, then deletes the bridge pi-whatsapp down
   const accounts = createWhatsAppAccounts(fake.pi as never, {
     agentDir: env.agentDir, dataDir: () => join(env.dataRoot, "whatsapp-mcp"), release: RELEASE, platform: process.platform, arch: process.arch,
     createSigner: () => createSessionSigner(), connect: async () => { throw new Error("unused"); },
-    config: () => config, save: async (next) => void (config = next),
+    config: () => config, save: async (next, hooks) => runSaveHooks(hooks, () => void (config = next)),
   });
   await accounts.register(fakeCtx().ctx, ["default", "work"]);
   const { notes: left, complete } = await accounts.uninstall(fakeCtx().ctx, { purge: false, logout: false });
@@ -278,7 +353,7 @@ test("uninstalling keeps pi-whatsapp's settings when they point to another bridg
   const accounts = createWhatsAppAccounts(fakePi().pi as never, {
     agentDir: env.agentDir, dataDir: () => join(env.dataRoot, "whatsapp-mcp"), release: RELEASE, platform: process.platform, arch: process.arch,
     createSigner: () => createSessionSigner(), connect: async () => { throw new Error("unused"); },
-    config: () => config, save: async (next) => void (config = next),
+    config: () => config, save: async (next, hooks) => runSaveHooks(hooks, () => void (config = next)),
   });
   await accounts.uninstall(fakeCtx().ctx, { purge: false, logout: false });
   assert.ok(!existsSync(join(env.agentDir, "pi-whatsapp-bridge")));
@@ -341,7 +416,7 @@ test("a downloaded bridge that cannot be deleted keeps its path for a retry", { 
   const accounts = createWhatsAppAccounts(fakePi().pi as never, {
     agentDir: env.agentDir, dataDir: () => join(env.dataRoot, "whatsapp-mcp"), release: RELEASE, platform: process.platform, arch: process.arch,
     createSigner: () => createSessionSigner(), connect: async () => { throw new Error("unused"); },
-    config: () => config, save: async (next) => void (config = next),
+    config: () => config, save: async (next, hooks) => runSaveHooks(hooks, () => void (config = next)),
   });
   mkdirSync(join(env.dataRoot, "whatsapp-mcp"), { recursive: true });
   chmodSync(join(own, "0.2.0"), 0o500); // the executable inside cannot be removed

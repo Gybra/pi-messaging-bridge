@@ -2,7 +2,7 @@
 
 *One safe messaging layer for Pi agents: WhatsApp, Telegram, Gmail and Asana.*
 
-> **Status: 0.3.** WhatsApp, Telegram, Gmail and Asana work, with several accounts each.
+> **Status: 0.4 in development.** WhatsApp, Telegram, Gmail and Asana work, with several accounts each, plus optional in-session push notifications for WhatsApp and Telegram (macOS and Linux; no polling).
 
 Read and search your work conversations from [Pi](https://pi.dev) through one set of tools, and send messages or emails only after you approve each one inside Pi's terminal.
 
@@ -43,7 +43,7 @@ Run `/messaging`, choose a provider, then **Connect an account**. Pi installs th
 
 Before the first message of each Pi session, Pi asks once whether this session may approve that account's messages (it pairs a key that lives only in Pi's memory with the bridge); you still review every message.
 
-Opening an account shows its status and what the model may do. From there you edit its permissions, check the setup and repeat any missing step (link, login, autostart), or disconnect it. Disconnecting stops that account's bridge and removes its autostart; you choose whether its local data is kept or deleted (and, for Telegram, whether the session is logged out). Other accounts are not affected. Disconnecting a provider's last account also deletes its bridge if Pi, pi-whatsapp or pi-tg downloaded it.
+Opening an account shows its status and what the model may do. From there you edit its permissions (and, for WhatsApp and Telegram, optionally enable **in-session notifications** pushed from the local bridge while Pi is open — no polling, notify-only, off by default, respecting `Read only from`), check the setup and repeat any missing step (link, login, autostart), or disconnect it. Disconnecting stops that account's bridge and removes its autostart; you choose whether its local data is kept or deleted (and, for Telegram, whether the session is logged out). Other accounts are not affected. Disconnecting a provider's last account also deletes its bridge if Pi, pi-whatsapp or pi-tg downloaded it.
 
 ### Gmail
 
@@ -112,7 +112,7 @@ The tools are in Pi's codemode namespace `messaging`. The raw tools of each acco
 
 ## Commands
 
-- `/messaging` connects and disconnects accounts, shows their status and chooses, per account, what the model may do (read, send, drafts, mark as read, labels) and, optionally, the only conversations it may read; it also uninstalls the package. Only you can change this; no tool can.
+- `/messaging` connects and disconnects accounts, shows their status and chooses, per account, what the model may do (read, send, drafts, mark as read, labels), opt-in in-session push notifications for WhatsApp/Telegram (macOS and Linux only; notifications fail closed without polling on unsupported platforms), and, optionally, the only conversations it may read; it also uninstalls the package. Only you can change this; no tool can.
 
 ## Development
 

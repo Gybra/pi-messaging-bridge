@@ -1,4 +1,11 @@
 import type { Capability, Operation, ProviderId } from "./provider.ts";
+import type { SaveHooks } from "./bridges.ts";
+
+/** Options for compare-and-swap config writes under the cross-process lock. */
+export type SaveConfigOptions = SaveHooks & {
+  expectedRaw?: string | null;
+  lockTimeoutMs?: number;
+};
 
 /** One account's permissions. Accounts without an entry are read-only. */
 export type AccountConfig = {
@@ -10,6 +17,8 @@ export type AccountConfig = {
   readFrom?: string[];
   /** Gmail / Asana: the account's OAuth Client ID (not a secret; the secret is in a private file or environment variable). */
   clientId?: string;
+  /** WhatsApp / Telegram: show in-session notifications when new messages arrive (opt-in, off by default). */
+  notifications?: boolean;
 };
 
 /** The bridge executable this package runs for WhatsApp and Telegram accounts (absolute paths). */

@@ -2,6 +2,31 @@ import type { ExtensionContext, ToolCallEvent, ToolCallEventResult } from "@eare
 import type { Config } from "./config.ts";
 import type { ProviderId, Registry } from "./provider.ts";
 
+/** Transactional hooks that run inside the cross-process config lock once the snapshot check passes. */
+export type SaveHooks = {
+  beforeCommit?: () => Promise<void>;
+  rollback?: () => Promise<void>;
+  afterCommit?: () => Promise<void>;
+};
+
+/** Saving the config and checking snapshots under the cross-process config lock. */
+export type ConfigAccess = {
+  config(): Config;
+  save(next: Config, hooks?: SaveHooks): Promise<void>;
+  /** Reloads the settings file from disk; returns why it cannot be read, if it cannot. */
+  reload?(): Promise<string | undefined>;
+  /** Runs work inside the cross-process config lock only when the file still matches this session's snapshot. */
+  withSnapshot?<T>(fn: () => Promise<T>): Promise<T>;
+  /** Reserves one (provider, account) instance across processes during connect, disconnect or uninstall. */
+  withInstanceLock?<T>(provider: ProviderId, account: string, fn: () => Promise<T>): Promise<T>;
+  /** Removes one account against the latest on-disk config after its instance teardown succeeded. */
+  removeAccount?(provider: ProviderId, account: string): Promise<void>;
+  /** Deletes a provider's downloaded bridge and forgets its path if no accounts or active instance locks remain. */
+  removeUnusedBridge?(provider: "whatsapp" | "telegram", deleteBridge: () => Promise<void>, excludeAccount?: string): Promise<boolean>;
+  /** Checks whether another instance lock for this provider is active on disk (fail-closed on error). */
+  hasOtherInstanceLocks?(provider: "whatsapp" | "telegram", excludeAccount?: string): Promise<boolean>;
+};
+
 /**
  * Setup, approval and removal of one provider's accounts, as the /messaging menu uses them: the
  * WhatsApp and Telegram bridges, and the Gmail mailboxes.
@@ -49,4 +74,8 @@ export type MenuDeps = {
   removeConfig(): Promise<void>;
   /** Reads the settings file again; returns why it cannot be read, if it cannot. */
   reloadConfig(): Promise<string | undefined>;
+  /** Status of an account's in-session notifications, when enabled. */
+  notificationStatus?(provider: ProviderId, account: string): string | undefined;
+  /** Retries a watcher that stopped after a 404 once the user repairs or updates its bridge. */
+  restartNotifications?(provider: ProviderId, account: string): void;
 };

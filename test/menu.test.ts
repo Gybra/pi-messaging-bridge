@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { messagingMenu } from "../src/menu.ts";
+import { editAccount, messagingMenu } from "../src/menu.ts";
 import { createRegistry } from "../src/registry.ts";
 import type { BridgeAccounts } from "../src/types/bridges.ts";
 import type { Config } from "../src/types/config.ts";
@@ -169,13 +169,26 @@ test("accounts another Pi session added while the user was choosing stop the uni
   const e = env({ version: 1, accounts: [] });
   let reads = 0;
   e.onReload(() => {
-    // The second read, after the choices, finds an account the first one did not.
-    if (++reads === 2) void e.deps.save({ version: 1, accounts: [{ provider: "whatsapp", account: "work", permissions: ["read"] }] });
+    // 1 = menu open, 2 = Uninstall start, 3 = after choices: the third read finds a newly added account.
+    if (++reads === 3) void e.deps.save({ version: 1, accounts: [{ provider: "whatsapp", account: "work", permissions: ["read"] }] });
   });
   const u = ui(["Uninstall", undefined], [], [true]);
   await messagingMenu(u.ctx, e.deps);
   assert.deepEqual(e.calls, []);
   assert.match(u.notices.at(-1)!, /accounts changed while you were choosing/);
+});
+
+test("opening /messaging reloads config from disk so edits see changes from another session", async () => {
+  const e = env({ version: 1, accounts: [] });
+  let reloads = 0;
+  e.onReload(() => {
+    reloads++;
+    void e.deps.save({ version: 1, accounts: [{ provider: "whatsapp", account: "work", permissions: ["read"] }] });
+  });
+  const u = ui([undefined]);
+  await messagingMenu(u.ctx, e.deps);
+  assert.equal(reloads, 1);
+  assert.equal(u.shown[0][0], "WhatsApp · 1 account");
 });
 
 test("a settings file that cannot be deleted still shows what was kept", async () => {
@@ -215,4 +228,20 @@ test("needs the interactive terminal", async () => {
   const notices: string[] = [];
   await messagingMenu({ mode: "print", hasUI: false, ui: { notify: (m: string) => notices.push(m) } } as never, env({ version: 1, accounts: [] }).deps);
   assert.match(notices[0], /interactive terminal/);
+});
+
+test("in-session notifications toggle appears for WhatsApp/Telegram with confirmation, not Gmail/Asana", async () => {
+  const waStatus = { provider: "whatsapp" as const, account: "default", server: "whatsapp", available: true, permissions: ["read" as const], capabilities: [] };
+  const on = ui(["[ ] In-session notifications", "Save"], [], [true]);
+  const enabled = await editAccount(on.ctx, waStatus, { provider: "whatsapp", account: "default", permissions: ["read"] });
+  assert.equal(enabled?.notifications, true);
+  assert.match(on.asked[0], /Enable in-session notifications\?/);
+  const off = ui(["[x] In-session notifications", "Save"]);
+  const disabled = await editAccount(off.ctx, waStatus, enabled);
+  assert.equal(disabled?.notifications, undefined);
+
+  const gmailStatus = { provider: "gmail" as const, account: "default", server: "gmail", available: true, permissions: ["read" as const], capabilities: [] };
+  const gm = ui(["Cancel"]);
+  await editAccount(gm.ctx, gmailStatus, { provider: "gmail", account: "default", permissions: ["read"] });
+  assert.ok(!gm.shown[0].some((o) => o.includes("In-session notifications")), "not offered for Gmail");
 });

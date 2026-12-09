@@ -7,6 +7,7 @@ import { createTelegramAccounts } from "../src/bridges/telegram/accounts.ts";
 import { createSessionSigner } from "../src/bridges/telegram/approval.ts";
 import { BridgeError } from "../src/bridges/telegram/bridge-client.ts";
 import type { Config } from "../src/types/config.ts";
+import { runSaveHooks } from "./helpers.ts";
 import type { BridgeClient } from "../src/types/telegram.ts";
 import { fakeBridge, STATUS } from "./telegram-fake-bridge.ts";
 
@@ -76,7 +77,11 @@ function setup(config: Config, connect?: () => Promise<BridgeClient>, agentDir =
         throw new Error("no bridge in this test");
       },
       config: () => current,
-      save: async (next) => void (current = next),
+      save: async (next, hooks) => {
+        await runSaveHooks(hooks, () => {
+          current = next;
+        });
+      },
     },
   );
   return { accounts, servers, agentDir, dataRoot, connects, config: () => current };
@@ -262,4 +267,235 @@ test("a server of the same name in the user's mcp.json that runs another instanc
   assert.equal(env.servers.size, 0);
   assert.match(notices[0].message, /already defines a "telegram-work" server.*stays blocked/);
   assert.match(env.accounts.guard({ toolName: "mcp__telegram_work__list_chats", input: {} }) ?? "", /account "work" is blocked/);
+});
+
+test("stale Telegram disconnect aborts before stopping the bridge or deleting a downloaded executable", posix, async () => {
+  const bridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-tg-bridge-")));
+  const agentDir = mkdtempSync(join(tmpdir(), "pmb-tg-agent-"));
+  const installed = join(agentDir, "pi-messaging-bridge-telegram", "0.2.0");
+  mkdirSync(installed, { recursive: true });
+  const downloaded = join(installed, "tg-mcp");
+  writeFileSync(downloaded, readFileSync(bridge.path), { mode: 0o755 });
+  const config: Config = { version: 1, accounts: [account("work")], bridges: { telegram: downloaded } };
+  const accounts = createTelegramAccounts(
+    { registerMcpServer: () => {}, unregisterMcpServer: () => {} } as never,
+    {
+      agentDir,
+      dataDir: () => join(mkdtempSync(join(tmpdir(), "pmb-tg-data-")), "tg-mcp"),
+      release: RELEASE,
+      platform: process.platform,
+      arch: process.arch,
+      createSigner: () => createSessionSigner(),
+      connect: async () => { throw new Error("unused"); },
+      config: () => config,
+      save: async () => { throw new Error("changed by another session"); },
+      withSnapshot: async () => { throw new Error("changed by another session"); },
+    },
+  );
+  const flow = fakeCtx({ confirm: [true, false, false] });
+  await accounts.disconnect(flow.ctx, "work");
+  assert.deepEqual(bridge.calls(), [], "Telegram bridge was never stopped under a stale snapshot");
+  assert.ok(existsSync(downloaded), "downloaded Telegram executable was preserved");
+  assert.match(flow.notices.at(-1)!.message, /changed by another session/);
+
+  // Competing same-name reconnect during disconnect is blocked by the per-instance lock!
+  const cfgPath = join(agentDir, "pi-messaging-bridge.json");
+  const { withInstanceLock, commitAccountRemoval, commitBridgeRemovalIfUnused, saveConfig } = await import("../src/config.ts");
+  let current: Config = config;
+  await saveConfig(cfgPath, current);
+  let releaseHold!: () => void;
+  let held!: () => void;
+  const lockEntered = new Promise<void>((r) => (held = r));
+  const holder = withInstanceLock(cfgPath, "telegram", "work", async () => {
+    held();
+    await new Promise<void>((r) => (releaseHold = r));
+  });
+  await lockEntered;
+  const blockedReconnect = createTelegramAccounts(
+    { registerMcpServer: () => {}, unregisterMcpServer: () => {} } as never,
+    {
+      agentDir,
+      dataDir: () => join(mkdtempSync(join(tmpdir(), "pmb-tg-data-")), "tg-mcp"),
+      release: RELEASE,
+      platform: process.platform,
+      arch: process.arch,
+      createSigner: () => createSessionSigner(),
+      connect: async () => { throw new Error("unused"); },
+      config: () => current,
+      save: async (next) => { current = next; },
+      withInstanceLock: (p, acc, fn) => withInstanceLock(cfgPath, p, acc, fn, { lockTimeoutMs: 50 }),
+    },
+  );
+  const reconnectFlow = fakeCtx({});
+  await blockedReconnect.connect(reconnectFlow.ctx, "work");
+  assert.match(reconnectFlow.notices.at(-1)!.message, /locked by another session/, "same-name reconnect blocked during teardown");
+  releaseHold();
+  await holder;
+
+  // Queued reconnect that acquires the lock BEFORE timeout reloads config from disk so it does NOT skip saving
+  // due to stale pre-teardown memory where "work" was still present!
+  const queuedBridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-tg-queued-")));
+  queuedBridge.setStatus("work", { running: true, configured: true, logged_in: true });
+  const queuedCfgPath = join(mkdtempSync(join(tmpdir(), "pmb-tg-qcfg-")), "pi-messaging-bridge.json");
+  await saveConfig(queuedCfgPath, { version: 1, accounts: [account("work"), account("other")], bridges: { telegram: queuedBridge.path } });
+  let staleInMemory: Config = { version: 1, accounts: [account("work"), account("other")], bridges: { telegram: queuedBridge.path } };
+  let releaseTeardown!: () => void;
+  let teardownStarted!: () => void;
+  const tdReady = new Promise<void>((r) => (teardownStarted = r));
+  const teardown = withInstanceLock(queuedCfgPath, "telegram", "work", async () => {
+    teardownStarted();
+    await new Promise<void>((r) => (releaseTeardown = r));
+    // Session 1 removes "work" from disk while keeping bridge for "other".
+    await commitAccountRemoval(queuedCfgPath, "telegram", "work");
+  });
+  await tdReady;
+  const { loadConfigSnapshot } = await import("../src/config.ts");
+  const waitingConnector = createTelegramAccounts(
+    { registerMcpServer: () => {}, unregisterMcpServer: () => {} } as never,
+    {
+      agentDir: mkdtempSync(join(tmpdir(), "pmb-tg-qagent-")),
+      dataDir: () => join(mkdtempSync(join(tmpdir(), "pmb-tg-qdata-")), "tg-mcp"),
+      release: RELEASE,
+      platform: process.platform,
+      arch: process.arch,
+      createSigner: () => createSessionSigner(),
+      connect: async () => { throw new Error("unused"); },
+      config: () => staleInMemory,
+      reload: async () => {
+        staleInMemory = (await loadConfigSnapshot(queuedCfgPath)).config;
+        return undefined;
+      },
+      save: async (next) => {
+        await saveConfig(queuedCfgPath, next);
+        staleInMemory = next;
+      },
+      withInstanceLock: (p, acc, fn) => withInstanceLock(queuedCfgPath, p, acc, fn, { lockTimeoutMs: 2000 }),
+    },
+  );
+  const queuedConnectPromise = waitingConnector.connect(fakeCtx({}).ctx, "work");
+  setTimeout(() => releaseTeardown(), 40);
+  await teardown;
+  await queuedConnectPromise;
+  const finalOnDisk = (await loadConfigSnapshot(queuedCfgPath)).config;
+  assert.ok(finalOnDisk.accounts.some((a) => a.provider === "telegram" && a.account === "work"), "queued reconnect reloaded fresh state and saved work back to disk");
+
+  // Post-commit refresh failure still finishes teardown cleanly and preserves executable if another account exists.
+  const midRace = createTelegramAccounts(
+    { registerMcpServer: () => {}, unregisterMcpServer: () => {} } as never,
+    {
+      agentDir,
+      dataDir: () => join(mkdtempSync(join(tmpdir(), "pmb-tg-data-")), "tg-mcp"),
+      release: RELEASE,
+      platform: process.platform,
+      arch: process.arch,
+      createSigner: () => createSessionSigner(),
+      connect: async () => { throw new Error("unused"); },
+      config: () => current,
+      save: async (next) => { current = next; },
+      withInstanceLock: (p, acc, fn) => withInstanceLock(cfgPath, p, acc, fn),
+      removeAccount: async (p, acc) => {
+        current = (await commitAccountRemoval(cfgPath, p, acc)).config;
+        throw new Error("refresh failed");
+      },
+      removeUnusedBridge: async (p, del, ex) => {
+        // Simulate another session adding personal before unused-bridge check!
+        await saveConfig(cfgPath, { version: 1, accounts: [account("personal")], bridges: { telegram: downloaded } });
+        const res = await commitBridgeRemovalIfUnused(cfgPath, p, del, { excludeAccount: ex });
+        current = res.config;
+        return res.deleted;
+      },
+    },
+  );
+  const midFlow = fakeCtx({ confirm: [true, false, false] });
+  await midRace.disconnect(midFlow.ctx, "work");
+  assert.deepEqual(bridge.calls(), ["--instance work uninstall --yes"]);
+  assert.ok(!current.accounts.some((a) => a.account === "work"), "removed Telegram account does not remain configured");
+  assert.ok(existsSync(downloaded), "downloaded Telegram executable preserved for the other session's account");
+  assert.match(midFlow.notices.at(-1)!.message, /could not refresh its servers \(refresh failed\)/);
+
+  // Failed uninstall keeps the account for retry, and retry succeeds and deletes the downloaded executable.
+  const flakyDir = mkdtempSync(join(tmpdir(), "pmb-tg-flaky-"));
+  const flagFile = join(flakyDir, "fail-once");
+  writeFileSync(flagFile, "1");
+  const flaky = join(flakyDir, "tg-mcp");
+  writeFileSync(
+    flaky,
+    `#!/bin/sh\nif [ -f "${flagFile}" ]; then rm -f "${flagFile}"; echo "Error: temporary failure" >&2; exit 1; fi\nexit 0\n`,
+    { mode: 0o755 },
+  );
+  writeFileSync(downloaded, readFileSync(flaky), { mode: 0o755 });
+  let retryCfg: Config = { version: 1, accounts: [account("work")], bridges: { telegram: downloaded } };
+  const retryable = createTelegramAccounts(
+    { registerMcpServer: () => {}, unregisterMcpServer: () => {} } as never,
+    {
+      agentDir,
+      dataDir: () => join(mkdtempSync(join(tmpdir(), "pmb-tg-data-")), "tg-mcp"),
+      release: RELEASE,
+      platform: process.platform,
+      arch: process.arch,
+      createSigner: () => createSessionSigner(),
+      connect: async () => { throw new Error("unused"); },
+      config: () => retryCfg,
+      save: async (next, hooks) => runSaveHooks(hooks, () => void (retryCfg = next)),
+    },
+  );
+  const firstTry = await retryable.uninstall(fakeCtx().ctx, { purge: false, logout: false });
+  assert.equal(firstTry.complete, false);
+  assert.equal(retryCfg.accounts.length, 1, "Telegram account kept for retry after uninstall failure");
+  assert.ok(existsSync(downloaded), "downloaded Telegram executable kept after uninstall failure");
+  const secondTry = await retryable.uninstall(fakeCtx().ctx, { purge: false, logout: false });
+  assert.equal(secondTry.complete, true);
+  assert.equal(retryCfg.accounts.length, 0);
+  assert.ok(!existsSync(downloaded), "retry cleaned up Telegram account and executable");
+
+  // Overlapping disconnects of two distinct accounts: neither user was shown the last-account deletion warning,
+  // so the downloaded bridge and legacy settings must NOT be deleted even though 0 accounts remain afterward.
+  const twoAgentDir = mkdtempSync(join(tmpdir(), "pmb-tg-two-"));
+  const twoCfgPath = join(twoAgentDir, "pi-messaging-bridge.json");
+  const twoLegacyDir = join(twoAgentDir, "pi-tg-bridge", "0.2.0");
+  mkdirSync(twoLegacyDir, { recursive: true });
+  const twoDownloaded = join(twoLegacyDir, "tg-mcp");
+  writeFileSync(twoDownloaded, readFileSync(bridge.path), { mode: 0o755 });
+  const twoLegacySettings = join(twoAgentDir, "pi-tg.json");
+  writeFileSync(twoLegacySettings, JSON.stringify({ bridgePath: twoDownloaded }));
+  const twoInitial: Config = { version: 1, accounts: [account("default"), account("work")], bridges: { telegram: twoDownloaded } };
+  await saveConfig(twoCfgPath, twoInitial);
+  let mem1: Config = structuredClone(twoInitial);
+  let mem2: Config = structuredClone(twoInitial);
+  // Barrier: session 2 commits its removal only after session 1 finished its whole disconnect and released its lock,
+  // the exact ordering in which the old code (no `last` gate) deleted the executable.
+  let s1Finished!: () => void;
+  const s1Done = new Promise<void>((r) => (s1Finished = r));
+  const makeSession = (get: () => Config, set: (c: Config) => void, beforeRemove: () => Promise<void> = async () => {}) =>
+    createTelegramAccounts(
+      { registerMcpServer: () => {}, unregisterMcpServer: () => {} } as never,
+      {
+        agentDir: twoAgentDir,
+        dataDir: () => join(mkdtempSync(join(tmpdir(), "pmb-tg-two-data-")), "tg-mcp"),
+        release: RELEASE,
+        platform: process.platform,
+        arch: process.arch,
+        createSigner: () => createSessionSigner(),
+        connect: async () => { throw new Error("unused"); },
+        config: get,
+        save: async (next) => { await saveConfig(twoCfgPath, next); set(next); },
+        withInstanceLock: (p, acc, fn) => withInstanceLock(twoCfgPath, p, acc, fn),
+        removeAccount: async (p, acc) => { await beforeRemove(); set((await commitAccountRemoval(twoCfgPath, p, acc)).config); },
+        removeUnusedBridge: async (p, del, ex) => {
+          const r = await commitBridgeRemovalIfUnused(twoCfgPath, p, del, { excludeAccount: ex });
+          set(r.config);
+          return r.deleted;
+        },
+      },
+    );
+  const s1 = makeSession(() => mem1, (c) => (mem1 = c));
+  const s2 = makeSession(() => mem2, (c) => (mem2 = c), () => s1Done);
+  const f1 = fakeCtx({ confirm: [true, false, false] });
+  const f2 = fakeCtx({ confirm: [true, false, false] });
+  await Promise.all([s1.disconnect(f1.ctx, "default").finally(() => s1Finished()), s2.disconnect(f2.ctx, "work")]);
+  assert.doesNotMatch(f1.asked[0], /last Telegram account/);
+  assert.doesNotMatch(f2.asked[0], /last Telegram account/);
+  assert.deepEqual((await loadConfigSnapshot(twoCfgPath)).config.accounts, []);
+  assert.ok(existsSync(twoDownloaded), "unconfirmed downloaded executable must not be deleted on overlapping disconnects");
+  assert.ok(existsSync(twoLegacySettings), "unconfirmed legacy settings must not be deleted on overlapping disconnects");
 });

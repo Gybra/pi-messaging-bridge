@@ -10,6 +10,7 @@ import { createGmailAccounts, GMAIL_MCP_URL, SECRETS_DIR, secretVariable } from 
 import { gmail } from "../src/providers/gmail/index.ts";
 import { gmailReviewLines, gmailWriteProblem } from "../src/review.ts";
 import type { Config } from "../src/types/config.ts";
+import { runSaveHooks } from "./helpers.ts";
 
 const CLIENT_ID = "1234567890-abcdef123.apps.googleusercontent.com";
 const SECRET = { PI_MESSAGING_GMAIL_CLIENT_SECRET: "fictional", PI_MESSAGING_GMAIL_WORK_CLIENT_SECRET: "fictional" };
@@ -53,8 +54,10 @@ function setupAccounts(config: Config, env: NodeJS.ProcessEnv = SECRET, agentDir
     agentDir,
     downloads,
     config: () => current,
-    save: async (next) => {
-      current = next;
+    save: async (next, hooks) => {
+      await runSaveHooks(hooks, () => {
+        current = next;
+      });
       await accounts.register(fakeCtx({}, "tui", cwd).ctx, current.accounts.filter((a) => a.provider === "gmail").map((a) => a.account));
     },
     env,
@@ -257,8 +260,10 @@ test("a secret is used only with its own Client ID, and a failed save keeps the 
     agentDir: failing.agentDir,
     downloads: failing.downloads,
     config: failing.config,
-    save: async () => {
-      throw new Error("disk full");
+    save: async (_next, hooks) => {
+      await runSaveHooks(hooks, () => {
+        throw new Error("disk full");
+      });
     },
     env: {},
   });
@@ -267,14 +272,34 @@ test("a secret is used only with its own Client ID, and a failed save keeps the 
   await broken.connect(flow.ctx, "default");
   assert.match(flow.notices.at(-1)!, /could not be saved \(disk full\)\. Nothing was changed\./);
   assert.equal(readFileSync(join(failing.agentDir, SECRETS_DIR, "default.json"), "utf8"), before);
+  // Snapshot conflict before beforeCommit: another session's winning credentials are never overwritten or rolled back.
+  const winnerSecret = JSON.stringify({ clientId: "999-other.apps.googleusercontent.com", clientSecret: "GOCSPX-winner0123456789" });
+  writeFileSync(join(failing.agentDir, SECRETS_DIR, "default.json"), winnerSecret, { mode: 0o600 });
+  const conflict = createGmailAccounts(failing.pi as never, {
+    agentDir: failing.agentDir,
+    downloads: failing.downloads,
+    config: failing.config,
+    save: async () => {
+      throw new Error("changed by another session");
+    },
+    env: {},
+  });
+  await conflict.connect(fakeCtx({ input: [replacement] }).ctx, "default");
+  assert.equal(readFileSync(join(failing.agentDir, SECRETS_DIR, "default.json"), "utf8"), winnerSecret);
+  // Uninstall with a snapshot conflict preserves all saved secrets (never deletes before commit).
+  const uninstallConflict = await conflict.uninstall(fakeCtx().ctx, { purge: false, logout: false });
+  assert.equal(uninstallConflict.complete, false);
+  assert.equal(readFileSync(join(failing.agentDir, SECRETS_DIR, "default.json"), "utf8"), winnerSecret);
   // Saved, then Pi's refresh failed: the new pair is committed and kept, and the notice says so.
   let persisted = failing.config();
   const refreshing = createGmailAccounts(failing.pi as never, {
     agentDir: failing.agentDir,
     downloads: failing.downloads,
     config: () => persisted,
-    save: async (next) => {
-      persisted = next;
+    save: async (next, hooks) => {
+      await runSaveHooks(hooks, () => {
+        persisted = next;
+      });
       throw new Error("refresh failed");
     },
     env: {},
@@ -291,8 +316,10 @@ test("a secret is used only with its own Client ID, and a failed save keeps the 
     agentDir: same.agentDir,
     downloads: same.downloads,
     config: same.config,
-    save: async () => {
-      throw new Error("disk full");
+    save: async (_next, hooks) => {
+      await runSaveHooks(hooks, () => {
+        throw new Error("disk full");
+      });
     },
     env: {},
   });
@@ -300,13 +327,33 @@ test("a secret is used only with its own Client ID, and a failed save keeps the 
   await notSaved.connect(rotated.ctx, "default");
   assert.match(rotated.notices.at(-1)!, /could not be saved \(disk full\)\. Nothing was changed\./);
   assert.equal(readFileSync(join(same.agentDir, SECRETS_DIR, "default.json"), "utf8"), kept);
+
+  // If rollback itself fails after commit failure, warn the user instead of claiming "Nothing was changed."
+  const rollbackBroken = createGmailAccounts(same.pi as never, {
+    agentDir: same.agentDir,
+    downloads: same.downloads,
+    config: same.config,
+    save: async (_next, hooks) => {
+      await runSaveHooks(hooks, async () => {
+        const { rmSync } = await import("node:fs");
+        rmSync(join(same.agentDir, SECRETS_DIR), { recursive: true, force: true });
+        writeFileSync(join(same.agentDir, SECRETS_DIR), "not-a-folder");
+        throw new Error("disk full");
+      });
+    },
+    env: {},
+  });
+  const brokenFlow = fakeCtx({ input: [clientFile(same.downloads, "client_secret_broken.json", "installed", "GOCSPX-brokensecret01234")] });
+  await rollbackBroken.connect(brokenFlow.ctx, "default");
+  assert.match(brokenFlow.notices.at(-1)!, /saved secret could not be put back.*Check the setup/);
+  assert.doesNotMatch(brokenFlow.notices.at(-1)!, /Nothing was changed/);
 });
 
 test("disconnecting deletes the secret once the account is saved as gone, even if Pi's refresh fails", { skip: process.platform === "win32" }, async () => {
   const env = setupAccounts({ version: 1, accounts: [] }, {});
   await env.accounts.connect(fakeCtx({ input: [clientFile(env.downloads)] }).ctx, "default");
   let persisted = env.config();
-  const make = (save: (next: Config) => Promise<void>) =>
+  const make = (save: (next: Config, hooks?: { beforeCommit?: () => Promise<void>; rollback?: () => Promise<void>; afterCommit?: () => Promise<void> }) => Promise<void>) =>
     createGmailAccounts(env.pi as never, { agentDir: env.agentDir, downloads: env.downloads, config: () => persisted, save, env: {} });
   // Not saved: nothing changes, the secret stays for another try.
   const notSaved = fakeCtx({ confirm: [true] });
@@ -317,8 +364,10 @@ test("disconnecting deletes the secret once the account is saved as gone, even i
   assert.ok(existsSync(join(env.agentDir, SECRETS_DIR, "default.json")));
   // Saved, then the refresh failed: the secret is deleted anyway.
   const refreshFailed = fakeCtx({ confirm: [true] });
-  await make(async (next) => {
-    persisted = next;
+  await make(async (next, hooks) => {
+    await runSaveHooks(hooks, () => {
+      persisted = next;
+    });
     throw new Error("refresh failed");
   }).disconnect(refreshFailed.ctx, "default");
   assert.deepEqual(persisted.accounts, []);

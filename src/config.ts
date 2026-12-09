@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
-import type { AccountConfig, AccountSettings, BridgePaths, Config } from "./types/config.ts";
+import { mkdir, open, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join } from "node:path";
+import type { AccountConfig, AccountSettings, BridgePaths, Config, SaveConfigOptions } from "./types/config.ts";
 import type { Operation, ProviderId } from "./types/provider.ts";
 
 export const PROVIDER_IDS = ["whatsapp", "telegram", "gmail", "asana"] as const;
@@ -11,7 +11,7 @@ export const OPERATIONS = ["read", "send", "draft", "mark_read", "labels"] as co
 const ACCOUNT_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const BRIDGE_PROVIDERS = ["whatsapp", "telegram"];
 const REQUIRED_KEYS = ["account", "permissions", "provider"];
-const OPTIONAL_KEYS = ["label", "readFrom", "clientId"];
+const OPTIONAL_KEYS = ["label", "readFrom", "clientId", "notifications"];
 // Configs written before the send allowlist was removed; the field is dropped on load.
 const LEGACY_KEYS = ["sendTo"];
 const MAX_LIST = 500;
@@ -24,13 +24,13 @@ export function configPath(agentDir: string): string {
   return join(agentDir, "pi-messaging-bridge.json");
 }
 
-/** Reads this extension's settings. A missing file means no account has more than read access. */
-export async function loadConfig(path: string): Promise<Config> {
+/** Reads this extension's settings together with the raw file content (or null if missing) for compare-and-swap saves. */
+export async function loadConfigSnapshot(path: string): Promise<{ config: Config; raw: string | null }> {
   let text: string;
   try {
     text = await readFile(path, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return EMPTY_CONFIG;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { config: EMPTY_CONFIG, raw: null };
     throw error;
   }
   let value: unknown;
@@ -43,17 +43,270 @@ export async function loadConfig(path: string): Promise<Config> {
   if (problem) throw new Error(`${path} is not a valid pi-messaging-bridge config (${problem})`);
   const config = value as Config;
   for (const account of config.accounts) for (const key of LEGACY_KEYS) delete (account as Record<string, unknown>)[key];
-  return config;
+  return { config, raw: text };
 }
 
-/** Writes the settings atomically, readable only by the user. The file never holds secrets. */
-export async function saveConfig(path: string, config: Config): Promise<void> {
+/** Reads this extension's settings. A missing file means no account has more than read access. */
+export async function loadConfig(path: string): Promise<Config> {
+  return (await loadConfigSnapshot(path)).config;
+}
+
+/** Formats a validated config exactly as saveConfig writes it. */
+export const serializeConfig = (config: Config): string => `${JSON.stringify(config, null, 2)}\n`;
+
+const LOCK_TIMEOUT_MS = 5_000;
+
+async function readRawIfExists(path: string): Promise<string | null> {
+  try {
+    return await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+// Fail-closed cross-process lock: never unlinks another holder's lockfile, so a paused owner or
+// concurrent contenders can never break a live lock and commit twice against one snapshot.
+async function withLockFile<T>(lockPath: string, label: string, fn: () => Promise<T>, lockTimeoutMs = LOCK_TIMEOUT_MS): Promise<T> {
+  await mkdir(dirname(lockPath), { recursive: true, mode: 0o700 });
+  const nonce = `${process.pid}:${randomBytes(8).toString("hex")}\n`;
+  const deadline = Date.now() + lockTimeoutMs;
+  for (;;) {
+    try {
+      const handle = await open(lockPath, "wx", 0o600);
+      try {
+        await handle.writeFile(nonce, "utf8");
+      } catch (writeErr) {
+        await handle.close().catch(() => undefined);
+        await rm(lockPath, { force: true }).catch(() => undefined);
+        throw writeErr;
+      }
+      await handle.close();
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (Date.now() >= deadline) {
+        throw new Error(`${label} is locked by another session (lock file: ${lockPath}); wait and try again, or remove the lock file if no other Pi session is running`);
+      }
+      await new Promise((r) => setTimeout(r, 10 + Math.floor(Math.random() * 15)));
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    const current = await readRawIfExists(lockPath).catch(() => null);
+    if (current === nonce) await rm(lockPath, { force: true }).catch(() => undefined);
+  }
+}
+
+async function withConfigLock<T>(path: string, fn: () => Promise<T>, lockTimeoutMs = LOCK_TIMEOUT_MS): Promise<T> {
+  return withLockFile(`${path}.lock`, path, fn, lockTimeoutMs);
+}
+
+const instanceLockPath = (configFile: string, provider: ProviderId, account: string) => `${configFile}.${provider}-${account}.lock`;
+
+async function tryCreateLockFile(lockPath: string, nonce: string): Promise<boolean> {
+  try {
+    const handle = await open(lockPath, "wx", 0o600);
+    try {
+      await handle.writeFile(nonce, "utf8");
+    } catch (writeErr) {
+      await handle.close().catch(() => undefined);
+      await rm(lockPath, { force: true }).catch(() => undefined);
+      throw writeErr;
+    }
+    await handle.close();
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw error;
+  }
+}
+
+/**
+ * Reserves one (provider, account) instance across processes during connect, disconnect or uninstall.
+ * Lock acquisition runs inside withConfigLock so admission of new connectors is strictly serialized
+ * with commitBridgeRemovalIfUnused's lock check and bridge deletion.
+ */
+export async function withInstanceLock<T>(
+  configFile: string,
+  provider: ProviderId,
+  account: string,
+  fn: () => Promise<T>,
+  options?: { lockTimeoutMs?: number; physicalLockPath?: string },
+): Promise<T> {
+  // Pi profiles (--agent-dir) have separate settings files but share one bridge instance per OS user:
+  // serialize on a lock beside the instance's data directory first (never inside it, since purge deletes it).
+  if (options?.physicalLockPath) {
+    const { physicalLockPath, ...rest } = options;
+    return withLockFile(physicalLockPath, `The ${provider} account "${account}"`, () => withInstanceLock(configFile, provider, account, fn, rest), options.lockTimeoutMs);
+  }
+  const lockPath = instanceLockPath(configFile, provider, account);
+  const nonce = `${process.pid}:${randomBytes(8).toString("hex")}\n`;
+  const timeoutMs = options?.lockTimeoutMs ?? LOCK_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const remaining = Math.max(1, deadline - Date.now());
+    const acquired = await withConfigLock(configFile, () => tryCreateLockFile(lockPath, nonce), remaining);
+    if (acquired) break;
+    if (Date.now() >= deadline) {
+      throw new Error(`${provider} account "${account}" is locked by another session (lock file: ${lockPath}); wait and try again, or remove the lock file if no other Pi session is running`);
+    }
+    await new Promise((r) => setTimeout(r, 10 + Math.floor(Math.random() * 15)));
+  }
+  try {
+    return await fn();
+  } finally {
+    const current = await readRawIfExists(lockPath).catch(() => null);
+    if (current === nonce) await rm(lockPath, { force: true }).catch(() => undefined);
+  }
+}
+
+/** Checks whether any other instance lock for provider exists in the config directory; fails closed on read errors. */
+export async function hasOtherInstanceLocks(configFile: string, provider: ProviderId, excludeAccount?: string): Promise<boolean> {
+  const prefix = `${basename(configFile)}.${provider}-`;
+  const exclude = excludeAccount ? basename(instanceLockPath(configFile, provider, excludeAccount)) : undefined;
+  let entries: string[];
+  try {
+    entries = await readdir(dirname(configFile));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+  return entries.some((name) => name.startsWith(prefix) && name.endsWith(".lock") && name !== exclude);
+}
+
+async function writeAtomic(path: string, next: Config): Promise<string> {
+  const serialized = serializeConfig(next);
+  const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    await writeFile(tmp, serialized, { mode: 0o600, flag: "wx" });
+    await rename(tmp, path);
+    return serialized;
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+/**
+ * Removes one account against the latest on-disk config under the config lock. Callers hold
+ * withInstanceLock for that account, so unrelated concurrent additions to other accounts are preserved.
+ */
+export async function commitAccountRemoval(
+  path: string,
+  provider: ProviderId,
+  account: string,
+  options?: { lockTimeoutMs?: number },
+): Promise<{ config: Config; raw: string | null }> {
+  return withConfigLock(
+    path,
+    async () => {
+      const snap = await loadConfigSnapshot(path);
+      const next = withoutAccount(snap.config, provider, account);
+      const problem = configProblem(next);
+      if (problem) throw new Error(`refusing to save an invalid config: ${problem}`);
+      if (snap.raw === null && next.accounts.length === 0 && !next.bridges) return { config: next, raw: null };
+      const raw = await writeAtomic(path, next);
+      return { config: next, raw };
+    },
+    options?.lockTimeoutMs,
+  );
+}
+
+/**
+ * Deletes a provider's downloaded bridge and forgets its path ONLY when no accounts of that
+ * provider remain on disk and no other instance lock for that provider is active.
+ */
+export async function commitBridgeRemovalIfUnused(
+  path: string,
+  provider: keyof BridgePaths,
+  deleteBridge: () => Promise<void>,
+  options?: { excludeAccount?: string; lockTimeoutMs?: number },
+): Promise<{ config: Config; raw: string | null; deleted: boolean }> {
+  return withConfigLock(
+    path,
+    async () => {
+      const snap = await loadConfigSnapshot(path);
+      if (snap.config.accounts.some((a) => a.provider === provider) || (await hasOtherInstanceLocks(path, provider, options?.excludeAccount))) {
+        return { config: snap.config, raw: snap.raw, deleted: false };
+      }
+      await deleteBridge();
+      const next = withBridge(snap.config, provider, undefined);
+      if (snap.raw === null && !snap.config.bridges?.[provider]) return { config: next, raw: null, deleted: true };
+      const raw = await writeAtomic(path, next);
+      return { config: next, raw, deleted: true };
+    },
+    options?.lockTimeoutMs,
+  );
+}
+
+function assertSnapshot(path: string, current: string | null, expectedRaw: string | null): void {
+  if (current !== expectedRaw) {
+    throw new Error(`${path} was changed by another session; reopen /messaging and try again`);
+  }
+}
+
+/** Runs work while holding the cross-process config lock only if the file still matches expectedRaw. */
+export async function runWithConfigSnapshot<T>(path: string, expectedRaw: string | null, fn: () => Promise<T>, options?: { lockTimeoutMs?: number }): Promise<T> {
+  return withConfigLock(
+    path,
+    async () => {
+      assertSnapshot(path, await readRawIfExists(path), expectedRaw);
+      return fn();
+    },
+    options?.lockTimeoutMs,
+  );
+}
+
+/** Deletes the settings file under the cross-process lock, checking expectedRaw when given. */
+export async function removeConfigFile(path: string, options?: { expectedRaw?: string | null; lockTimeoutMs?: number }): Promise<void> {
+  await withConfigLock(
+    path,
+    async () => {
+      if (options && "expectedRaw" in options) {
+        assertSnapshot(path, await readRawIfExists(path), options.expectedRaw ?? null);
+      }
+      await rm(path, { force: true });
+    },
+    options?.lockTimeoutMs,
+  );
+}
+
+/** Writes the settings atomically under a cross-process lock, readable only by the user. The file never holds secrets. */
+export async function saveConfig(path: string, config: Config, options?: SaveConfigOptions): Promise<void> {
   const problem = configProblem(config);
   if (problem) throw new Error(`refusing to save an invalid config: ${problem}`);
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
-  await writeFile(tmp, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600, flag: "wx" });
-  await rename(tmp, path);
+  await withConfigLock(
+    path,
+    async () => {
+      if (options && "expectedRaw" in options) {
+        assertSnapshot(path, await readRawIfExists(path), options.expectedRaw ?? null);
+      }
+      let beforeRan = false;
+      if (options?.beforeCommit) {
+        await options.beforeCommit();
+        beforeRan = true;
+      }
+      const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+      try {
+        await writeFile(tmp, serializeConfig(config), { mode: 0o600, flag: "wx" });
+        await rename(tmp, path);
+      } catch (error) {
+        await rm(tmp, { force: true }).catch(() => undefined);
+        if (beforeRan && options?.rollback) {
+          try {
+            await options.rollback();
+          } catch (undo) {
+            throw new Error(`${(error as Error).message} (rollback failed: ${(undo as Error).message})`);
+          }
+        }
+        throw error;
+      }
+      if (options?.afterCommit) await options.afterCommit();
+    },
+    options?.lockTimeoutMs,
+  );
 }
 
 export function accountSettings(config: Config, provider: ProviderId, account: string): AccountSettings {
@@ -136,6 +389,9 @@ function accountProblem(value: unknown): string | undefined {
       typeof value.clientId === "string" &&
       ((value.provider === "gmail" && isGoogleClientId(value.clientId)) || (value.provider === "asana" && isAsanaClientId(value.clientId)));
     if (!valid) return "clientId must be a Google OAuth Client ID (Gmail) or Asana Client ID (Asana)";
+  }
+  if (value.notifications !== undefined && (typeof value.notifications !== "boolean" || !BRIDGE_PROVIDERS.includes(value.provider as string))) {
+    return "notifications must be true or false, for WhatsApp and Telegram accounts only";
   }
   return undefined;
 }
