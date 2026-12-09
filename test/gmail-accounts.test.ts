@@ -191,6 +191,7 @@ test("disconnecting deletes the saved secret; uninstalling deletes every one; th
   }
   // Only where a tool reads or runs: writing a note that names the folder is fine.
   assert.equal(env.accounts.guard({ toolName: "write", input: { path: "notes.md", content: `see ${SECRETS_DIR} and client_secret_1.json` } }), undefined);
+  assert.equal(env.accounts.guard({ toolName: "read", input: { path: "C:\\docs\\client_secret_examples\\schema.json" } }), undefined, "Windows folders are not joined");
 });
 
 test("the client file is looked for after the steps, links and big files are refused, and names are escaped", { skip: process.platform === "win32" }, async () => {

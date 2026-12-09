@@ -360,8 +360,8 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
       const target = PATH_TOOLS.has(event.toolName) ? event.input.path : SHELL_TOOLS.has(event.toolName) ? event.input.command : undefined;
       if (typeof target !== "string") return undefined;
       const text = target.toLowerCase();
-      // Also as a shell spells it with backslash escapes ("client_secret_1\ \(1\).json").
-      const unescaped = text.replace(/\\/g, "");
+      // Also as a POSIX shell spells it with backslash escapes ("client_secret_1\ \(1\).json"); elsewhere a backslash separates folders.
+      const unescaped = event.toolName === "bash" ? text.replace(/\\/g, "") : text;
       if (text.includes(SECRETS_DIR) || NAMES_CLIENT_FILE.test(text) || NAMES_CLIENT_FILE.test(unescaped) || (SHELL_TOOLS.has(event.toolName) && /pi_messaging_gmail\w*client_secret/.test(text))) {
         return "Blocked: Gmail OAuth Client Secrets (Pi's saved copies, downloaded client_secret_*.json files and their environment variables) are off limits to the model.";
       }
