@@ -1,29 +1,29 @@
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
   "assets": {
     "darwin-amd64": {
       "file": "tg-mcp-darwin-amd64",
-      "sha256": "d6af155f458ba473ce90852c31e800907fe3437d8fc526dc59756c4c5a31aca9"
+      "sha256": "610563032c48bd1b5f9a732bfc02218e9a77c0ad1f9a4d0d15767664ca90b11a"
     },
     "darwin-arm64": {
       "file": "tg-mcp-darwin-arm64",
-      "sha256": "a837c88b5e4e3eb90bd99e010606e013d6cb46fdd86847cdc314564ac23c48a0"
+      "sha256": "a9dd09e5bd7ae6f7c807ee80b3e5d1ac68e502cecc344d1b81d264c780822d18"
     },
     "linux-amd64": {
       "file": "tg-mcp-linux-amd64",
-      "sha256": "9b0e805e06337be0f137a4f047040435c07c79a4b4473e4122ed94ef3d7ec8de"
+      "sha256": "2a47c76fee653efc6bdc37eb0ae9c08eb251a009aa40d2be7e2a5d909f6b66a1"
     },
     "linux-arm64": {
       "file": "tg-mcp-linux-arm64",
-      "sha256": "641f9e79c25587d46ffab3a30ee0944f2eb7452ffc1d762738cfb6a73335d8f2"
+      "sha256": "654069a2ccb516b48ce238b24f4b3c0d07d3b05e5325e9d2adb79d93e50a8ced"
     },
     "windows-amd64": {
       "file": "tg-mcp-windows-amd64.exe",
-      "sha256": "a7cf6ca9e381f3bdd59e238e2572575d023058983846c10522e050b6d2258026"
+      "sha256": "778d33c78a35618da15464add86d773a06cb8e77db46ad89c01af4030fa6d6f1"
     },
     "windows-arm64": {
       "file": "tg-mcp-windows-arm64.exe",
-      "sha256": "facf1fbc92829af5b53d5845c97dcc3ee847db0169decda34fb563492c2bde43"
+      "sha256": "c4a1072567dc4d6b0446c4c7cda8d5e1d8e5ba65d7f1a92bd6bac5cab0655e04"
     }
   }
 }
