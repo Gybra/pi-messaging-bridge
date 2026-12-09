@@ -328,3 +328,49 @@ test("the chat picker toggles, searches, adds by ID or WhatsApp phone number, es
   assert.deepEqual(await pickChats(offline.ctx, "x", "telegram", ["42"], async () => Promise.reject(new Error("down"))), [], "an emptied filter allows no chat");
   assert.match(offline.titles[0], /could not be listed/);
 });
+
+test("the chat picker keeps the cursor position when toggling in a long TUI list", async () => {
+  const chats = Array.from({ length: 20 }, (_, i) => ({ id: String(i + 1), name: `Chat ${i + 1}`, kind: "contact" as const }));
+  const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
+  const steps: ((c: { render(w: number): string[]; handleInput?(d: string): void }) => void)[] = [
+    // Step 1: scroll down to Chat 12 (5 actions + 11 chats = 16 downs) and toggle it on.
+    (c) => {
+      for (let i = 0; i < 16; i++) c.handleInput!("\x1b[B");
+      c.handleInput!("\r");
+    },
+    // Step 2: should reopen right on [x] Chat 12 (not at the top); move down 1 to Chat 13 and toggle it on.
+    (c) => {
+      const rendered = c.render(100).join("\n");
+      assert.match(rendered, /→ \[x\] Chat 12 · contact · 12/);
+      c.handleInput!("\x1b[B");
+      c.handleInput!("\r");
+    },
+    // Step 3: should reopen right on [x] Chat 13; press Esc to cancel or jump to Done (17 ups -> Done).
+    (c) => {
+      const rendered = c.render(100).join("\n");
+      assert.match(rendered, /→ \[x\] Chat 13 · contact · 13/);
+      for (let i = 0; i < 17; i++) c.handleInput!("\x1b[A");
+      c.handleInput!("\r");
+    },
+  ];
+  let step = 0;
+  const ctx = {
+    mode: "tui",
+    hasUI: true,
+    ui: {
+      select: async () => {
+        throw new Error("should use custom selector in TUI");
+      },
+      input: async () => "",
+      confirm: async () => true,
+      notify: () => {},
+      custom: async (factory: (tui: { requestRender(): void }, theme: unknown, keys: unknown, done: (v: unknown) => void) => { render(w: number): string[]; handleInput?(d: string): void }) =>
+        new Promise((resolve) => {
+          const component = factory({ requestRender() {} }, theme, {}, resolve);
+          steps[step++]!(component);
+        }),
+    },
+  } as never;
+  const picked = await pickChats(ctx, "Notify only from", "telegram", undefined, async () => chats);
+  assert.deepEqual(picked, ["12", "13"]);
+});
