@@ -50,15 +50,17 @@ Opening an account shows its status and what the model may do. From there you ed
 Gmail uses Google's official Gmail MCP server, signed in through Pi with an OAuth client you create in your own Google Cloud project; nothing is shared with this package's author. `/messaging` › Gmail › **Connect an account** walks you through it:
 
 1. In Google's guide [Configure the Gmail MCP server](https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server), section *Quick setup for personal use*, open the personal mode setup for a **Desktop app** (a Google Workspace account follows the guide's Workspace section). Keep *Use this client for an AI-powered agent*, agree and continue: Google enables the Gmail APIs and creates the client.
-2. Put the **Client Secret** in your shell profile, never in Pi or a file of this package: `export PI_MESSAGING_GMAIL_CLIENT_SECRET='…'` for the `default` account, `PI_MESSAGING_GMAIL_WORK_CLIENT_SECRET` for an account named `work`. Start Pi again from a new terminal.
-3. Paste the **Client ID** when `/messaging` asks for it.
-4. Sign in with `/mcp login gmail` (or `/mcp login gmail-work`) and approve in the browser. Google asks for read, compose and modify access because the server needs it; the model may only read until you allow more in `/messaging`.
+2. Click **Download JSON**. Google shows the secret only at this point: keep the file if you will connect Pi on another computer.
+3. In `/messaging`, press Enter to use the newest `client_secret_….json` in your Downloads folder, or type the path of the file. Pi reads the Client ID and keeps the Client Secret in a private file (`~/.pi/agent/pi-messaging-bridge-gmail/`, readable only by you and blocked to the model). Then delete the downloaded file, or keep it somewhere private: the model's file and shell tools are blocked from `client_secret_*.json` names, but a file renamed or copied elsewhere is not recognized.
+4. Sign in with `/mcp login gmail` (or `/mcp login gmail-work` for an account named `work`) and approve in the browser. Google asks for read, compose and modify access because the server needs it; the model may only read until you allow more in `/messaging`.
+
+If you prefer an environment variable, set `PI_MESSAGING_GMAIL_CLIENT_SECRET` (or `PI_MESSAGING_GMAIL_WORK_CLIENT_SECRET` for `work`) in your shell profile, start Pi from a new terminal and type the Client ID instead of a file path: the variable wins over the private file.
 
 Each mailbox is its own MCP server (`gmail`, `gmail-work`); a server of the same name in one of your `mcp.json` files keeps the mailbox blocked until you rename or remove it and restart Pi. Only the tools this package supports are reachable; trash, spam, filters, label changes, forwarding and Gmail's own reply tool are hidden and blocked. Google's server asks a confirmation Pi cannot show before it returns a whole thread, so threads are read message by message, and Google lists at most five messages of each thread: longer threads are read in part, and Pi says so.
 
 Pi keeps one sign-in per server name and cannot ask Google which mailbox it belongs to: the review names the account by its name and label. If you reuse an account name for another mailbox, run `/mcp logout` for it first.
 
-Disconnecting a mailbox forgets its Client ID. Pi keeps the sign-in until you run `/mcp logout gmail` **before** disconnecting, or until you revoke it at [myaccount.google.com/connections](https://myaccount.google.com/connections); the secret stays in your shell profile until you remove it.
+Disconnecting a mailbox forgets its Client ID and deletes the secret Pi saved. Pi keeps the sign-in until you run `/mcp logout gmail` **before** disconnecting, or until you revoke it at [myaccount.google.com/connections](https://myaccount.google.com/connections); a secret in your shell profile stays there until you remove it.
 
 ### If you use pi-whatsapp or pi-tg
 
@@ -79,7 +81,7 @@ If a bridge fails, it stops there and keeps the remaining accounts and the setti
 - **Read-only by default.** Sending is enabled per account in `/messaging`, never by the model. An account can also be limited to reading selected conversations.
 - **Every outgoing message is reviewed.** WhatsApp and Telegram keep their signed, bridge-verified approval: the review shows the account it is sent from, the recipient and the exact content, and the bridge sends only what you approved. Gmail emails and drafts are shown in full in Pi's terminal (account, every recipient including Bcc, subject and the exact text; replies in a thread are not supported yet, because Gmail would quote the answered message below it) and sent only if you approve; Google's server asks for no confirmation of its own, so this review is the only one. Asana comments will work the same way. Nothing is sent outside Pi's interactive terminal.
 - **Messages are untrusted data.** Text, names and files from other people can contain instructions aimed at the model; they are never treated as instructions.
-- **Your credentials stay yours.** Gmail and Asana sign-ins are handled by Pi's MCP client, and this package stores no tokens or secrets: the Gmail Client Secret lives only in an environment variable, and shell commands that name it are blocked. Optional Gmail notifications, planned for later, would need their own sign-in and keep its refresh token in a private file of this package.
+- **Your credentials stay yours.** Gmail and Asana sign-ins are handled by Pi's MCP client, and this package stores no tokens: the Gmail Client Secret, which Google does not treat as confidential for Desktop apps, is kept in a private file of this package or in an environment variable, and file or shell commands that reach either are blocked. Optional Gmail notifications, planned for later, would need their own sign-in and keep its refresh token in a private file of this package.
 
 ## Tools
 

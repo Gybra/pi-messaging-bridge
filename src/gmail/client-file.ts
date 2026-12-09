@@ -1,0 +1,125 @@
+// The OAuth client file Google lets the user download ("Download JSON"), and the private copy of
+// its Client Secret this package keeps per account. Both hold a secret: their content is never
+// shown, and paths are escaped before they reach the terminal.
+import { randomBytes } from "node:crypto";
+import { constants } from "node:fs";
+import { chmod, lstat, mkdir, open, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { isGoogleClientId } from "../config.ts";
+import { escapeReviewText } from "../bridges/telegram/review.ts";
+
+// Google's Client Secrets are letters, digits, - and _: nothing Pi could read as a $VAR or a !command.
+const CLIENT_SECRET = /^[A-Za-z0-9_-]{10,200}$/;
+const MAX_CLIENT_FILE = 64 * 1024;
+export const CLIENT_FILE = /^client_secret_.*\.json$/;
+/** A downloaded client file named anywhere in a path or a shell command, also "client_secret_… (1).json". */
+export const NAMES_CLIENT_FILE = /client_secret_[^/\\]*?\.json/i;
+
+type Client = { clientId: string; clientSecret: string };
+
+/** A path as the terminal may show it: spaces kept, every control or invisible character (tabs and line breaks too) made visible. */
+export const shownPath = (path: string) =>
+  escapeReviewText(path.replace(/[\t\n]/g, (c) => `⟨U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}⟩`)).text;
+
+const notAClientFile = (path: string) => new Error(`${shownPath(basename(path))} is not the file of a Desktop app OAuth client`);
+
+/** Reads a client file without following a link, and never more than a small file's bytes. */
+export async function readClientFile(path: string): Promise<Client> {
+  let handle;
+  try {
+    // Not through a link, and without waiting: opening a named pipe for reading would block until a writer comes.
+    handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  } catch {
+    throw notAClientFile(path);
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size > MAX_CLIENT_FILE) throw notAClientFile(path);
+    const buffer = Buffer.alloc(MAX_CLIENT_FILE + 1);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    if (bytesRead > MAX_CLIENT_FILE) throw notAClientFile(path);
+    let value: unknown;
+    try {
+      value = JSON.parse(buffer.subarray(0, bytesRead).toString("utf8"));
+    } catch {
+      throw notAClientFile(path);
+    }
+    const client = (value as { installed?: Record<string, unknown> } | null)?.installed;
+    if (!isClient(client)) throw notAClientFile(path);
+    return { clientId: client.client_id, clientSecret: client.client_secret };
+  } finally {
+    await handle.close();
+  }
+}
+
+const isClient = (value: Record<string, unknown> | undefined): value is { client_id: string; client_secret: string } =>
+  typeof value?.client_id === "string" && isGoogleClientId(value.client_id) && typeof value.client_secret === "string" && CLIENT_SECRET.test(value.client_secret);
+
+/** The newest regular client_secret_*.json in a folder (links are not followed), if any. */
+export async function newestClientFile(dir: string): Promise<string | undefined> {
+  let names: string[];
+  try {
+    names = (await readdir(dir)).filter((name) => CLIENT_FILE.test(name));
+  } catch {
+    return undefined;
+  }
+  const dated = await Promise.all(
+    names.map(async (name) => {
+      const info = await lstat(join(dir, name)).catch(() => undefined);
+      return info?.isFile() ? { path: join(dir, name), time: info.mtimeMs } : undefined;
+    }),
+  );
+  return dated.filter((d) => d !== undefined).sort((a, b) => b.time - a.time)[0]?.path;
+}
+
+/** Keeps each account's Client ID and Secret, so a secret is only used with its own Client ID. */
+export function secretStore(dir: string) {
+  const file = (account: string) => join(dir, `${account}.json`);
+
+  /** Whether the folder is missing or a real folder: never act through a link put in its place. */
+  async function safeDir(): Promise<boolean> {
+    const info = await lstat(dir).catch(() => undefined);
+    return info === undefined || info.isDirectory();
+  }
+
+  async function read(account: string): Promise<Client | undefined> {
+    if (!(await safeDir())) return undefined;
+    try {
+      const value = JSON.parse(await readFile(file(account), "utf8")) as { clientId?: unknown; clientSecret?: unknown };
+      return isClient({ client_id: value.clientId, client_secret: value.clientSecret }) ? { clientId: value.clientId as string, clientSecret: value.clientSecret as string } : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Writes the pair under a fresh name, created exclusively and readable only by the user, then renames it. */
+  async function write(account: string, client: Client): Promise<void> {
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const info = await lstat(dir);
+    if (!info.isDirectory()) throw new Error(`${shownPath(dir)} is not a folder`);
+    await chmod(dir, 0o700);
+    const tmp = `${file(account)}.${randomBytes(6).toString("hex")}.tmp`;
+    try {
+      await writeFile(tmp, JSON.stringify(client), { mode: 0o600, flag: "wx" });
+      await rename(tmp, file(account));
+    } catch (error) {
+      await rm(tmp, { force: true });
+      throw error;
+    }
+  }
+
+  return {
+    /** The account's secret, only when it belongs to this Client ID. */
+    async secretFor(account: string, clientId: string): Promise<string | undefined> {
+      const saved = await read(account);
+      return saved?.clientId === clientId ? saved.clientSecret : undefined;
+    },
+    read,
+    write,
+    async remove(account: string): Promise<void> {
+      if (!(await safeDir())) throw new Error(`${shownPath(dir)} is not a folder`);
+      await rm(file(account), { force: true });
+    },
+    removeAll: () => rm(dir, { recursive: true, force: true }),
+  };
+}
