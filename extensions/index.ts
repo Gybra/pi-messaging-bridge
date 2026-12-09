@@ -44,7 +44,7 @@ import { registerTools } from "../src/tools.ts";
 import type { BridgeAccounts, ConfigAccess } from "../src/types/bridges.ts";
 import type { Config } from "../src/types/config.ts";
 import type { BridgeEndpoint, Notifier, NotifyProvider } from "../src/types/notifications.ts";
-import type { Provider } from "../src/types/provider.ts";
+import type { Provider, ProviderId } from "../src/types/provider.ts";
 import type { BridgeRelease } from "../src/types/whatsapp.ts";
 
 type BridgeRuntime = {
@@ -440,6 +440,8 @@ type Deps = {
   bridges(pi: ExtensionAPI, access: ConfigAccess): BridgeAccounts[];
   /** Resolves a bridge's loopback port and API token for push notifications; omitted in tests that do not test notifications. */
   connectEvents?(provider: NotifyProvider, account: string, config: Config, signal?: AbortSignal): Promise<BridgeEndpoint>;
+  /** A lock file beside a bridge instance's data directory, shared by every Pi profile of this OS user; omitted in tests. */
+  instanceLockPath?(provider: ProviderId, account: string): string | undefined;
 };
 
 // The packages this one replaces for a provider; when one is loaded, this package steps aside for that provider.
@@ -456,10 +458,19 @@ const orEmpty = (f: () => string) => {
   }
 };
 
+/** `<instance data dir>.pi-messaging-bridge.lock`: outside the directory a purge deletes, identical across Pi profiles. */
+export function bridgeInstanceLockPath(provider: ProviderId, account: string, runtime: BridgeRuntime = DEFAULT_BRIDGE_RUNTIME): string | undefined {
+  if (provider !== "whatsapp" && provider !== "telegram") return undefined;
+  // Fails closed: an unresolvable data directory throws rather than skipping the cross-profile lock.
+  const dir = instanceDir(provider === "whatsapp" ? runtime.whatsappDataDir() : runtime.telegramDataDir(), account);
+  return `${dir}.pi-messaging-bridge.lock`;
+}
+
 function defaultDeps(): Deps {
   const agentDir = getAgentDir();
   return {
     agentDir,
+    instanceLockPath: (provider, account) => bridgeInstanceLockPath(provider, account),
     providers: [whatsapp, telegram, gmail, asana],
     bridges: (pi, access) => [
       createWhatsAppAccounts(pi, {
@@ -640,7 +651,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
       return runWithConfigSnapshot(file, requireWritable(), fn);
     },
     async withInstanceLock(provider, account, fn) {
-      return withInstanceLock(file, provider, account, fn);
+      return withInstanceLock(file, provider, account, fn, { physicalLockPath: deps.instanceLockPath?.(provider, account) });
     },
     async removeAccount(provider, account) {
       requireWritable();

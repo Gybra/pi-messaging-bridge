@@ -1147,3 +1147,49 @@ test("revocation during offline backoff and during stream connectSocket stops re
     await new Promise<void>((r) => server.close(() => r()));
   }
 });
+
+test("message received after opt-in but before the first successful stream is delivered by the first baseline", async () => {
+  const fixedNow = Date.parse("2026-12-09T12:00:00.500Z");
+  let connectCalls = 0;
+  const bridge = await startFakeBridge((req, res) => {
+    if (req.url === "/api/events") {
+      res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+      res.write('{"type":"state","state":"online","connected":true}\n');
+      return;
+    }
+    if (req.url === "/api/read/list_chats") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify([
+          { jid: "old@s.whatsapp.net", name: "Old", last_message: { id: "old-1", content: "before", is_from_me: false, timestamp: "2026-12-09T11:59:00Z" } },
+          { jid: "same@s.whatsapp.net", name: "Same", last_message: { id: "same-1", content: "ambiguous", is_from_me: false, timestamp: "2026-12-09T12:00:00Z" } },
+          { jid: "mine@s.whatsapp.net", name: "Mine", last_message: { id: "mine-1", content: "own", is_from_me: true, timestamp: "2026-12-09T12:00:02Z" } },
+          { jid: "new@s.whatsapp.net", name: "New", last_message: { id: "new-1", sender_name: "Nia", content: "while offline", is_from_me: false, timestamp: "2026-12-09T12:00:02Z" } },
+        ]),
+      );
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const emitted: Emitted[] = [];
+  const notifier = createNotifier({
+    connect: async () => {
+      if (++connectCalls === 1) throw new BridgeConnectError("not_running");
+      return { port: bridge.port, token: TOKEN };
+    },
+    emit: (m) => emitted.push(m),
+    reconnectMs: 20,
+    now: () => fixedNow,
+  });
+  try {
+    notifier.sync([{ provider: "whatsapp", account: "default" }]);
+    await waitFor(() => emitted.length === 1);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(emitted.length, 1, "only the unambiguously newer incoming message is delivered");
+    assert.equal(emitted[0].details.messageId, "new-1");
+    assert.match(emitted[0].content, /while offline/);
+  } finally {
+    notifier.stop();
+    await bridge.close();
+  }
+});

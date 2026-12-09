@@ -462,7 +462,11 @@ test("stale Telegram disconnect aborts before stopping the bridge or deleting a 
   await saveConfig(twoCfgPath, twoInitial);
   let mem1: Config = structuredClone(twoInitial);
   let mem2: Config = structuredClone(twoInitial);
-  const makeSession = (get: () => Config, set: (c: Config) => void) =>
+  // Barrier: session 2 commits its removal only after session 1 finished its whole disconnect and released its lock,
+  // the exact ordering in which the old code (no `last` gate) deleted the executable.
+  let s1Finished!: () => void;
+  const s1Done = new Promise<void>((r) => (s1Finished = r));
+  const makeSession = (get: () => Config, set: (c: Config) => void, beforeRemove: () => Promise<void> = async () => {}) =>
     createTelegramAccounts(
       { registerMcpServer: () => {}, unregisterMcpServer: () => {} } as never,
       {
@@ -476,7 +480,7 @@ test("stale Telegram disconnect aborts before stopping the bridge or deleting a 
         config: get,
         save: async (next) => { await saveConfig(twoCfgPath, next); set(next); },
         withInstanceLock: (p, acc, fn) => withInstanceLock(twoCfgPath, p, acc, fn),
-        removeAccount: async (p, acc) => { set((await commitAccountRemoval(twoCfgPath, p, acc)).config); },
+        removeAccount: async (p, acc) => { await beforeRemove(); set((await commitAccountRemoval(twoCfgPath, p, acc)).config); },
         removeUnusedBridge: async (p, del, ex) => {
           const r = await commitBridgeRemovalIfUnused(twoCfgPath, p, del, { excludeAccount: ex });
           set(r.config);
@@ -485,10 +489,10 @@ test("stale Telegram disconnect aborts before stopping the bridge or deleting a 
       },
     );
   const s1 = makeSession(() => mem1, (c) => (mem1 = c));
-  const s2 = makeSession(() => mem2, (c) => (mem2 = c));
+  const s2 = makeSession(() => mem2, (c) => (mem2 = c), () => s1Done);
   const f1 = fakeCtx({ confirm: [true, false, false] });
   const f2 = fakeCtx({ confirm: [true, false, false] });
-  await Promise.all([s1.disconnect(f1.ctx, "default"), s2.disconnect(f2.ctx, "work")]);
+  await Promise.all([s1.disconnect(f1.ctx, "default").finally(() => s1Finished()), s2.disconnect(f2.ctx, "work")]);
   assert.doesNotMatch(f1.asked[0], /last Telegram account/);
   assert.doesNotMatch(f2.asked[0], /last Telegram account/);
   assert.deepEqual((await loadConfigSnapshot(twoCfgPath)).config.accounts, []);

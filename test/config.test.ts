@@ -298,3 +298,42 @@ test("withInstanceLock blocks same-name races and commitBridgeRemovalIfUnused re
   releaseWork();
   await workHeld;
 });
+
+test("withInstanceLock serializes two Pi profiles (distinct agent dirs) on one physical bridge instance", async () => {
+  const profileA = configPath(mkdtempSync(join(tmpdir(), "pmb-profile-a-")));
+  const profileB = configPath(mkdtempSync(join(tmpdir(), "pmb-profile-b-")));
+  const physical = join(mkdtempSync(join(tmpdir(), "pmb-shared-instance-")), "tg-mcp-work.pi-messaging-bridge.lock");
+  const events: string[] = [];
+  let releaseA!: () => void;
+  let aEntered!: () => void;
+  const aInside = new Promise<void>((r) => (aEntered = r));
+  const a = withInstanceLock(
+    profileA,
+    "telegram",
+    "work",
+    async () => {
+      events.push("A start");
+      aEntered();
+      await new Promise<void>((r) => (releaseA = r));
+      events.push("A end");
+    },
+    { physicalLockPath: physical },
+  );
+  await aInside;
+  const b = withInstanceLock(profileB, "telegram", "work", async () => void events.push("B"), { physicalLockPath: physical });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(events, ["A start"], "profile B waits while profile A tears down the same instance");
+  releaseA();
+  await Promise.all([a, b]);
+  assert.deepEqual(events, ["A start", "A end", "B"]);
+  await assert.rejects(
+    withInstanceLock(
+      profileA,
+      "telegram",
+      "work",
+      () => withInstanceLock(profileB, "telegram", "work", async () => {}, { physicalLockPath: physical, lockTimeoutMs: 50 }),
+      { physicalLockPath: physical },
+    ),
+    /locked by another session/,
+  );
+});

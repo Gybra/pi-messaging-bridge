@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { setup, connectVerifiedSocket, probeBridgeLoopback, resolveBridgeEndpoint, verifyEstablishedPeer } from "../extensions/index.ts";
+import { setup, bridgeInstanceLockPath, connectVerifiedSocket, probeBridgeLoopback, resolveBridgeEndpoint, verifyEstablishedPeer } from "../extensions/index.ts";
 import { configPath } from "../src/config.ts";
 import { BridgeConnectError } from "../src/notifications.ts";
 import type { BridgeAccounts, ConfigAccess } from "../src/types/bridges.ts";
@@ -907,4 +907,24 @@ test("revoking notifications stops watchers synchronously before registration, a
     server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test("bridgeInstanceLockPath sits beside the instance data dir, identical across agent dirs, and fails closed", () => {
+  const runtime = {
+    whatsappDataDir: () => "/home/u/.local/share/whatsapp-mcp",
+    telegramDataDir: () => "/home/u/.local/share/tg-mcp",
+    loadWhatsAppToken: async () => new Uint8Array(),
+    loadTelegramToken: async () => new Uint8Array(),
+  };
+  assert.equal(bridgeInstanceLockPath("whatsapp", "default", runtime), "/home/u/.local/share/whatsapp-mcp.pi-messaging-bridge.lock");
+  assert.equal(bridgeInstanceLockPath("telegram", "work", runtime), "/home/u/.local/share/tg-mcp-work.pi-messaging-bridge.lock");
+  assert.equal(bridgeInstanceLockPath("gmail", "work", runtime), undefined);
+  assert.throws(() =>
+    bridgeInstanceLockPath("telegram", "work", {
+      ...runtime,
+      telegramDataDir: () => {
+        throw new Error("no home");
+      },
+    }),
+  );
 });

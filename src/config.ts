@@ -133,8 +133,14 @@ export async function withInstanceLock<T>(
   provider: ProviderId,
   account: string,
   fn: () => Promise<T>,
-  options?: { lockTimeoutMs?: number },
+  options?: { lockTimeoutMs?: number; physicalLockPath?: string },
 ): Promise<T> {
+  // Pi profiles (--agent-dir) have separate settings files but share one bridge instance per OS user:
+  // serialize on a lock beside the instance's data directory first (never inside it, since purge deletes it).
+  if (options?.physicalLockPath) {
+    const { physicalLockPath, ...rest } = options;
+    return withLockFile(physicalLockPath, `The ${provider} account "${account}"`, () => withInstanceLock(configFile, provider, account, fn, rest), options.lockTimeoutMs);
+  }
   const lockPath = instanceLockPath(configFile, provider, account);
   const nonce = `${process.pid}:${randomBytes(8).toString("hex")}\n`;
   const timeoutMs = options?.lockTimeoutMs ?? LOCK_TIMEOUT_MS;

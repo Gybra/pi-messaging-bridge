@@ -575,7 +575,15 @@ export function createNotifier(deps: NotifierDeps): Notifier {
               if (!allowed(watcher.target, c.conversationId)) continue;
               const dedupKey = `${watcher.target.provider}\0${watcher.target.account}\0${c.conversationId}\0${c.messageId}`;
               if (!isReconnect) {
-                if (!liveSeen.has(dedupKey)) addBounded(baseline, dedupKey);
+                if (liveSeen.has(dedupKey)) continue;
+                // A message unambiguously newer than watcher startup (a later second) arrived after opt-in,
+                // e.g. while earlier connection attempts failed: deliver it instead of seeding it as old.
+                const firstMs = c.timestamp ? Date.parse(c.timestamp) : NaN;
+                if (!c.outgoing && !Number.isNaN(firstMs) && firstMs >= startedAtSec + 1000 && !delivered.has(dedupKey)) {
+                  emitOne(c.conversationId, c.messageId, c.timestamp, { chatName: c.chatName, sender: c.sender, text: c.text, media: c.media });
+                  continue;
+                }
+                addBounded(baseline, dedupKey);
                 continue;
               }
               if (delivered.has(dedupKey) || baseline.has(dedupKey)) continue;
