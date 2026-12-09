@@ -928,3 +928,54 @@ test("bridgeInstanceLockPath sits beside the instance data dir, identical across
     }),
   );
 });
+
+test("Notify only from narrows notifications, and their catch-up reads, without limiting reads", async () => {
+  const token = randomBytes(32);
+  const reads: string[] = [];
+  let streamRes: ServerResponse | undefined;
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      if (req.url === "/api/events") {
+        streamRes = res;
+        res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+        res.write('{"type":"state","state":"online","connected":true}\n');
+        return;
+      }
+      const jid = (JSON.parse(Buffer.concat(chunks).toString("utf8")) as { chat_jid?: string }).chat_jid;
+      reads.push(`${req.url}:${jid ?? ""}`);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(jid ? { jid, name: jid, last_message: { id: `m-${jid}`, sender_name: "Ada", content: "hello", is_from_me: false } } : []));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    const agentDir = mkdtempSync(join(tmpdir(), "pmb-ext-notify-from-"));
+    writeFileSync(
+      configPath(agentDir),
+      JSON.stringify({
+        version: 1,
+        accounts: [{ provider: "whatsapp", account: "default", permissions: ["read"], notifications: true, notifyFrom: ["keep@s.whatsapp.net"] }],
+        bridges: { whatsapp: "/opt/whatsapp-mcp" },
+      }),
+    );
+    const fake = fakePi(["mcp__whatsapp__list_chats"]);
+    setup(fake.pi as never, { agentDir, providers: [fakeProvider], bridges: () => [fakeBridges().bridge], connectEvents: async () => ({ port, token }) });
+    fake.loaded();
+    await fake.handlers.get("session_start")![0]({}, { ui: { notify: () => {} } });
+    for (let i = 0; i < 100 && !reads.length; i++) await new Promise((r) => setTimeout(r, 15));
+    assert.deepEqual(reads, ["/api/read/get_chat:keep@s.whatsapp.net"], "catch-up reads only the chosen chat, never list_chats");
+    streamRes!.write('{"type":"message","chat_jid":"drop@s.whatsapp.net","id":"d1","timestamp":"2026-12-09T12:00:00Z","is_from_me":false}\n');
+    streamRes!.write('{"type":"message","chat_jid":"keep@s.whatsapp.net","id":"k1","timestamp":"2026-12-09T12:00:01Z","is_from_me":false}\n');
+    for (let i = 0; i < 100 && fake.sentMessages.length === 0; i++) await new Promise((r) => setTimeout(r, 15));
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(fake.sentMessages.length, 1);
+    assert.ok(!reads.includes("/api/read/get_chat:drop@s.whatsapp.net"), "a chat outside Notify only from is never read for a preview");
+    await fake.handlers.get("session_shutdown")![0]({ reason: "quit" }, {});
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});

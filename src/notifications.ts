@@ -8,7 +8,7 @@ import { BRIDGE_STATES as WA_STATES } from "./bridges/whatsapp/bridge-client.ts"
 import { STATES as TG_STATES } from "./bridges/telegram/bridge-cli.ts";
 import { escapeReviewText } from "./bridges/telegram/review.ts";
 import { untrusted } from "./envelope.ts";
-import type { BridgeEndpoint, BridgeEvent, ConnectErrorCode, NotificationDetails, NotificationTarget, Notifier, NotifierDeps, NotifyProvider } from "./types/notifications.ts";
+import type { BridgeEndpoint, BridgeEvent, ChatChoice, ConnectErrorCode, NotificationDetails, NotificationTarget, Notifier, NotifierDeps, NotifyProvider } from "./types/notifications.ts";
 
 export const NOTIFICATION_CUSTOM_TYPE = "pi-messaging-bridge:notification";
 
@@ -397,6 +397,30 @@ type Watcher = {
   state: string;
   stoppedUnsupported: boolean;
 };
+
+function chatKind(provider: NotifyProvider, id: string, chat: Record<string, unknown>): ChatChoice["kind"] {
+  if (provider === "whatsapp") return id.endsWith("@g.us") ? "group" : id.endsWith("@newsletter") ? "channel" : id.endsWith("@s.whatsapp.net") || id.endsWith("@lid") ? "contact" : undefined;
+  // tg-mcp ChatRecord.kind: user, bot, group, supergroup or channel.
+  const kind = str(chat.kind);
+  return kind === "user" || kind === "bot" ? "contact" : kind === "group" || kind === "supergroup" ? "group" : kind === "channel" ? "channel" : undefined;
+}
+
+/**
+ * The account's most recent chats, for the user's picker in /messaging (never shown to the model).
+ * list_chats marks nothing read, on Telegram either.
+ */
+export async function listRecentChats(endpoint: BridgeEndpoint, provider: NotifyProvider, limit: number, signal: AbortSignal, timeoutMs = DEFAULT_READ_TIMEOUT_MS): Promise<ChatChoice[]> {
+  const body = provider === "whatsapp" ? { limit, page: 0 } : { limit };
+  const raw = await readBridge(endpoint, "list_chats", body, signal, timeoutMs);
+  const list = provider === "whatsapp" ? (Array.isArray(raw) ? raw : []) : isRecord(raw) && Array.isArray(raw.chats) ? raw.chats : [];
+  const out: ChatChoice[] = [];
+  for (const chat of list.filter(isRecord)) {
+    const summary = parseChatSummary(provider, chat);
+    if (!summary?.conversationId) continue;
+    out.push({ id: summary.conversationId, name: summary.chatName, kind: chatKind(provider, summary.conversationId, chat) });
+  }
+  return out;
+}
 
 type QueueTask =
   | { kind: "catchup"; isReconnect: boolean }

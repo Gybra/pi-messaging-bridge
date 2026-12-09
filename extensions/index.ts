@@ -30,10 +30,11 @@ import {
   saveConfig,
   serializeConfig,
   withInstanceLock,
+  notificationScope,
 } from "../src/config.ts";
 import { protectedToolCall } from "../src/guard.ts";
 import { messagingMenu } from "../src/menu.ts";
-import { BridgeConnectError, createNotifier } from "../src/notifications.ts";
+import { BridgeConnectError, createNotifier, listRecentChats } from "../src/notifications.ts";
 import { policyBlock } from "../src/policy.ts";
 import { asana } from "../src/providers/asana/index.ts";
 import { gmail } from "../src/providers/gmail/index.ts";
@@ -558,7 +559,8 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
         provider: a.provider,
         account: a.account,
         label: a.label,
-        readFrom: a.readFrom,
+        // The notifier reads and notifies only within this scope: Read only from, narrowed by Notify only from.
+        readFrom: notificationScope(a),
         bridgePath: source.bridges?.[a.provider],
       }));
     notifier.sync(targets);
@@ -770,6 +772,15 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
       const restartNotifications = (provider: Provider["id"], account: string) => {
         if (notifier && (provider === "whatsapp" || provider === "telegram")) notifier.retry(provider, account);
       };
+      // The chat picker reads the recent chats over the same verified loopback connection as notifications.
+      const connectEvents = deps.connectEvents;
+      const recentChats = connectEvents
+        ? async (provider: Provider["id"], account: string) => {
+            if (provider !== "whatsapp" && provider !== "telegram") return [];
+            const signal = AbortSignal.timeout(15_000);
+            return listRecentChats(await connectEvents(provider, account, config, signal), provider, 100, signal);
+          }
+        : undefined;
       await messagingMenu(ctx, {
         registry,
         bridges,
@@ -779,6 +790,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
         reloadConfig,
         notificationStatus,
         restartNotifications,
+        recentChats,
       });
     },
   });

@@ -12,6 +12,7 @@ import {
   isAccountName,
   loadConfig,
   loadConfigSnapshot,
+  notificationScope,
   READ_ONLY,
   removeConfigFile,
   runWithConfigSnapshot,
@@ -336,4 +337,31 @@ test("withInstanceLock serializes two Pi profiles (distinct agent dirs) on one p
     ),
     /locked by another session/,
   );
+});
+
+test("notifyFrom is a list of chat IDs for WhatsApp and Telegram accounts only", async () => {
+  const path = configPath(dir());
+  const cfg: Config = {
+    version: 1,
+    accounts: [
+      { provider: "telegram", account: "default", permissions: ["read"], notifications: true, notifyFrom: ["-200", "100"] },
+      { provider: "whatsapp", account: "default", permissions: ["read"], notifyFrom: ["120363@g.us"] },
+    ],
+  };
+  await saveConfig(path, cfg);
+  assert.deepEqual(await loadConfig(path), cfg);
+  for (const bad of [
+    { provider: "gmail", account: "default", permissions: ["read"], notifyFrom: ["t1"] },
+    { provider: "telegram", account: "default", permissions: ["read"], notifyFrom: "-200" },
+    { provider: "telegram", account: "default", permissions: ["read"], notifyFrom: [""] },
+  ]) {
+    writeFileSync(path, JSON.stringify({ version: 1, accounts: [bad] }));
+    await assert.rejects(loadConfig(path), /not a valid/, JSON.stringify(bad));
+  }
+  // Notifications never come from a chat the model may not read.
+  assert.equal(notificationScope({}), undefined);
+  assert.deepEqual(notificationScope({ readFrom: ["a", "b"] }), ["a", "b"]);
+  assert.deepEqual(notificationScope({ notifyFrom: ["b", "c"] }), ["b", "c"]);
+  assert.deepEqual(notificationScope({ readFrom: ["a", "b"], notifyFrom: ["b", "c"] }), ["b"]);
+  assert.deepEqual(notificationScope({ readFrom: ["a"], notifyFrom: ["c"] }), []);
 });

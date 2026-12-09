@@ -4,7 +4,9 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { isAccountName, OPERATIONS, withAccount } from "./config.ts";
 import { DEFAULT_ACCOUNT, serverName } from "./bridges/instance.ts";
+import { escapeReviewText } from "./bridges/telegram/review.ts";
 import type { BridgeAccounts, MenuDeps } from "./types/bridges.ts";
+import type { ChatChoice } from "./types/notifications.ts";
 import type { AccountConfig, AccountStatus } from "./types/config.ts";
 import type { Operation, ProviderId } from "./types/provider.ts";
 
@@ -242,7 +244,8 @@ async function uninstallPackage(ctx: MenuContext, deps: MenuDeps): Promise<boole
 
 async function editPermissions(ctx: ExtensionCommandContext, status: AccountStatus, deps: MenuDeps): Promise<void> {
   const current = deps.config().accounts.find((a) => a.provider === status.provider && a.account === status.account);
-  const entry = await editAccount(ctx, status, current);
+  const recent = deps.recentChats ? () => deps.recentChats!(status.provider, status.account) : undefined;
+  const entry = await editAccount(ctx, status, current, recent);
   if (!entry) return ctx.ui.notify("Permissions unchanged.", "info");
   try {
     await deps.save(withAccount(deps.config(), entry));
@@ -253,7 +256,12 @@ async function editPermissions(ctx: ExtensionCommandContext, status: AccountStat
 }
 
 /** Lets the user toggle permissions and edit the read allowlist; returns the new entry, or undefined if cancelled. */
-export async function editAccount(ctx: ExtensionCommandContext, status: AccountStatus, current: AccountConfig | undefined): Promise<AccountConfig | undefined> {
+export async function editAccount(
+  ctx: ExtensionCommandContext,
+  status: AccountStatus,
+  current: AccountConfig | undefined,
+  recentChats?: () => Promise<ChatChoice[]>,
+): Promise<AccountConfig | undefined> {
   const entry: AccountConfig = current
     ? structuredClone(current)
     : { provider: status.provider, account: status.account, permissions: ["read"] };
@@ -261,7 +269,8 @@ export async function editAccount(ctx: ExtensionCommandContext, status: AccountS
     const toggles = OPERATIONS.map((op) => `${entry.permissions.includes(op) ? "[x]" : "[ ]"} ${LABELS[op]}`);
     const notifyLabel = BRIDGED(status.provider) ? `${entry.notifications ? "[x]" : "[ ]"} In-session notifications (new messages)` : undefined;
     const readFrom = `Read only from: ${entry.readFrom ? entry.readFrom.join(", ") : "all conversations"}`;
-    const items = [...toggles, ...(notifyLabel ? [notifyLabel] : []), readFrom, "Save", "Cancel"];
+    const notifyFrom = notifyLabel ? `Notify only from: ${entry.notifyFrom ? `${entry.notifyFrom.length} chat${entry.notifyFrom.length === 1 ? "" : "s"}` : "all readable chats"}` : undefined;
+    const items = [...toggles, ...(notifyLabel ? [notifyLabel] : []), ...(notifyFrom ? [notifyFrom] : []), readFrom, "Save", "Cancel"];
     const choice = await ctx.ui.select(`Permissions for ${accountName(status)}`, items);
     if (choice === undefined || choice === "Cancel") return undefined;
     if (choice === "Save") return entry;
@@ -271,14 +280,32 @@ export async function editAccount(ctx: ExtensionCommandContext, status: AccountS
       } else if (
         await ctx.ui.confirm(
           "Enable in-session notifications?",
-          "While Pi is open, new messages pushed by this account's local bridge appear as untrusted notifications in chat (no polling). Notifications never start a turn, never reply, respect Read only from, and stop when Pi closes.",
+          "While Pi is open, new messages pushed by this account's local bridge appear as untrusted notifications in chat (no polling). Notifications never start a turn, never reply, respect Read only from and Notify only from, and stop when Pi closes.",
         )
       ) {
         entry.notifications = true;
       }
       continue;
     }
+    if (notifyFrom && choice === notifyFrom) {
+      // Only chats the model may read can notify: the picker offers those.
+      const readable = recentChats && entry.readFrom ? async () => (await recentChats()).filter((c) => entry.readFrom!.includes(c.id)) : recentChats;
+      const picked = await pickChats(ctx, `Notify only from (${accountName(status)})`, status.provider, entry.notifyFrom, readable);
+      if (picked !== CANCELLED) {
+        if (picked) entry.notifyFrom = picked;
+        else delete entry.notifyFrom;
+      }
+      continue;
+    }
     if (choice === readFrom) {
+      if (BRIDGED(status.provider) && recentChats) {
+        const picked = await pickChats(ctx, `Read only from (${accountName(status)})`, status.provider, entry.readFrom, recentChats);
+        if (picked !== CANCELLED) {
+          if (picked) entry.readFrom = picked;
+          else delete entry.readFrom;
+        }
+        continue;
+      }
       const value = await ctx.ui.input("Conversations the model may read (IDs, comma-separated; empty for all)", entry.readFrom?.join(", ") ?? "");
       if (value !== undefined) entry.readFrom = splitList(value).length ? splitList(value) : undefined;
       if (entry.readFrom === undefined) delete entry.readFrom;
@@ -294,3 +321,72 @@ export async function editAccount(ctx: ExtensionCommandContext, status: AccountS
 }
 
 const splitList = (value: string) => [...new Set(value.split(",").map((s) => s.trim()).filter(Boolean))];
+
+const CANCELLED = Symbol("cancelled");
+const KIND_LABEL = { contact: "contact", group: "group", channel: "channel" } as const;
+// A chat name comes from other people: one escaped line, never terminal control sequences.
+const shownName = (name: string) => escapeReviewText(name.replace(/[\r\n]+/g, " ")).text.slice(0, 80);
+
+/**
+ * Lets the user tick chats from the account's recent ones (or add an ID, or a WhatsApp phone number).
+ * Returns the chosen IDs, undefined for "all chats", or CANCELLED.
+ */
+export async function pickChats(
+  ctx: ExtensionCommandContext,
+  title: string,
+  provider: ProviderId,
+  current: string[] | undefined,
+  recentChats?: () => Promise<ChatChoice[]>,
+): Promise<string[] | undefined | typeof CANCELLED> {
+  const chosen = new Set(current ?? []);
+  let chats: ChatChoice[] = [];
+  let note = "";
+  if (recentChats) {
+    try {
+      chats = await recentChats();
+    } catch {
+      note = " (the bridge's recent chats could not be listed: add chats by ID)";
+    }
+  }
+  let filter = "";
+  const DONE = "Done";
+  const ALL = "All chats (no filter)";
+  const SEARCH = "Search by name…";
+  const BY_ID = "Add a chat by ID…";
+  const BY_PHONE = "Add a WhatsApp contact by phone number…";
+  const CANCEL = "Cancel";
+  for (;;) {
+    // Chosen chats always stay visible, so a search never hides one the user may want to remove.
+    const visible = chats.filter((c) => chosen.has(c.id) || !filter || c.name.toLowerCase().includes(filter));
+    const known = new Set(chats.map((c) => c.id));
+    const rows = new Map<string, string>();
+    for (const c of visible) rows.set(`${chosen.has(c.id) ? "[x]" : "[ ]"} ${shownName(c.name)}${c.kind ? ` · ${KIND_LABEL[c.kind]}` : ""} · ${shownName(c.id)}`, c.id);
+    // Chosen chats not among the recent ones stay visible, by ID, so they can be removed.
+    for (const id of chosen) if (!known.has(id)) rows.set(`[x] ${shownName(id)}`, id);
+    const header = `${title}: ${chosen.size ? `${chosen.size} chosen` : "none chosen = all chats"}${filter ? ` · filter "${shownName(filter)}"` : ""}${note}`;
+    const items = [DONE, ...rows.keys(), SEARCH, BY_ID, ...(provider === "whatsapp" ? [BY_PHONE] : []), ALL, CANCEL];
+    const choice = await ctx.ui.select(header, items);
+    if (choice === undefined || choice === CANCEL) return CANCELLED;
+    if (choice === DONE) return chosen.size ? [...chosen] : undefined;
+    if (choice === ALL) return undefined;
+    if (choice === SEARCH) {
+      filter = ((await ctx.ui.input("Show chats whose name contains", filter)) ?? "").trim().toLowerCase();
+      continue;
+    }
+    if (choice === BY_ID) {
+      const id = (await ctx.ui.input(provider === "whatsapp" ? "Chat ID (JID), for example 123456789@g.us" : "Chat ID (chat_id)", ""))?.trim();
+      if (id) chosen.add(id);
+      continue;
+    }
+    if (choice === BY_PHONE) {
+      const digits = ((await ctx.ui.input("Phone number with country code, for example +39 333 1234567", "")) ?? "").replace(/[\s().-]/g, "").replace(/^\+/, "");
+      if (/^[1-9][0-9]{6,14}$/.test(digits)) chosen.add(`${digits}@s.whatsapp.net`);
+      else if (digits) ctx.ui.notify("Not a phone number with its country code: nothing added.", "warning");
+      continue;
+    }
+    const id = rows.get(choice);
+    if (id === undefined) continue;
+    if (chosen.has(id)) chosen.delete(id);
+    else chosen.add(id);
+  }
+}

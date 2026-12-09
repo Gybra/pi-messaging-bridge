@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { editAccount, messagingMenu } from "../src/menu.ts";
+import { editAccount, messagingMenu, pickChats } from "../src/menu.ts";
 import { createRegistry } from "../src/registry.ts";
 import type { BridgeAccounts } from "../src/types/bridges.ts";
 import type { Config } from "../src/types/config.ts";
@@ -244,4 +244,52 @@ test("in-session notifications toggle appears for WhatsApp/Telegram with confirm
   const gm = ui(["Cancel"]);
   await editAccount(gm.ctx, gmailStatus, { provider: "gmail", account: "default", permissions: ["read"] });
   assert.ok(!gm.shown[0].some((o) => o.includes("In-session notifications")), "not offered for Gmail");
+});
+
+const tgStatus = { provider: "telegram" as const, account: "default", server: "telegram", available: true, permissions: ["read" as const], capabilities: [] };
+const RECENT = [
+  { id: "100", name: "Ada", kind: "contact" as const },
+  { id: "-200", name: "RIP Club", kind: "group" as const },
+  { id: "-300", name: "Offers\n\u001b[31mfake", kind: "channel" as const },
+];
+
+test("Notify only from is a separate picker that never limits reads, offered only for WhatsApp/Telegram", async () => {
+  const pick = ui(["Notify only from", "[ ] RIP Club", "Done", "Save"]);
+  const entry = await editAccount(pick.ctx, tgStatus, { provider: "telegram", account: "default", permissions: ["read"], notifications: true }, async () => RECENT);
+  assert.deepEqual(entry?.notifyFrom, ["-200"]);
+  assert.equal(entry?.readFrom, undefined, "reads stay unlimited");
+  assert.ok(pick.shown[0].includes("Notify only from: all readable chats"));
+  // Back to all chats.
+  const all = ui(["Notify only from", "All chats", "Save"]);
+  assert.equal((await editAccount(all.ctx, tgStatus, entry, async () => RECENT))?.notifyFrom, undefined);
+  // With Read only from set, the picker offers only readable chats.
+  const limited = ui(["Notify only from", "Cancel", "Cancel"]);
+  await editAccount(limited.ctx, tgStatus, { provider: "telegram", account: "default", permissions: ["read"], readFrom: ["100"] }, async () => RECENT);
+  assert.ok(limited.shown[1].some((o) => o.includes("Ada")));
+  assert.ok(!limited.shown[1].some((o) => o.includes("RIP Club")), "an unreadable chat is not offered");
+  const gmailStatus = { provider: "gmail" as const, account: "default", server: "gmail", available: true, permissions: ["read" as const], capabilities: [] };
+  const gm = ui(["Cancel"]);
+  await editAccount(gm.ctx, gmailStatus, { provider: "gmail", account: "default", permissions: ["read"] }, async () => RECENT);
+  assert.ok(!gm.shown[0].some((o) => o.startsWith("Notify only from")));
+});
+
+test("the chat picker toggles, searches, adds by ID or WhatsApp phone number, escapes names and can cancel", async () => {
+  const flow = ui(["[ ] Ada", "Search by name", "[ ] RIP Club", "[x] Ada", "Add a chat by ID", "Done"], ["rip", "-999"]);
+  const chosen = await pickChats(flow.ctx, "Notify only from", "telegram", undefined, async () => RECENT);
+  assert.deepEqual(chosen, ["-200", "-999"]);
+  assert.ok(flow.shown[0].some((o) => o.includes("Offers ⟨U+001B⟩[31mfake · channel · -300")), "a name is one escaped line");
+  assert.ok(!flow.shown[2].some((o) => o.includes("Offers")), "search filters by name");
+  assert.ok(flow.shown[2].some((o) => o.startsWith("[x] Ada")), "a chosen chat stays visible during a search");
+  const phone = ui(["Add a WhatsApp contact", "Add a WhatsApp contact", "Done"], ["+39 333 123-4567", "hello"]);
+  assert.deepEqual(await pickChats(phone.ctx, "x", "whatsapp", undefined, async () => []), ["393331234567@s.whatsapp.net"]);
+  assert.match(phone.notices[0], /Not a phone number/);
+  const tg = ui(["Cancel"]);
+  await pickChats(tg.ctx, "x", "telegram", undefined, async () => []);
+  assert.ok(!tg.shown[0].some((o) => o.startsWith("Add a WhatsApp")), "phone numbers are WhatsApp only");
+  const cancel = ui(["Cancel"]);
+  assert.equal(typeof (await pickChats(cancel.ctx, "x", "telegram", ["1"], async () => RECENT)), "symbol");
+  // A chosen chat the bridge did not list stays visible by ID; a bridge that cannot list says so.
+  const offline = ui(["[x] 42", "Done"]);
+  assert.equal(await pickChats(offline.ctx, "x", "telegram", ["42"], async () => Promise.reject(new Error("down"))), undefined);
+  assert.match(offline.titles[0], /could not be listed/);
 });

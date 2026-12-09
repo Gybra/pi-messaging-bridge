@@ -59,3 +59,6 @@ export type Notifier = {
   status(provider: NotifyProvider, account: string): string | undefined;
   stop(): void;
 };
+
+/** A chat the user can pick in /messaging: its stable ID, its name and, when known, its kind. */
+export type ChatChoice = { id: string; name: string; kind?: "contact" | "group" | "channel" };

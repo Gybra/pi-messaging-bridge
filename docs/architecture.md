@@ -294,7 +294,7 @@ The bridges' event stream (events protocol v1, documented in each bridge's `docs
 
 - Opt-in per account in the `/messaging` menu; off by default.
 - Notify only: a notification is a `pi.sendMessage` custom entry (provider, account, conversation, sender, short preview) labelled untrusted. It never starts a turn, never calls a tool, never replies.
-- Dedup by `(provider, account, conversationId, messageId)`; conversations outside `readFrom` are dropped; the user's own messages are ignored.
+- Dedup by `(provider, account, conversationId, messageId)`; conversations outside `readFrom`, or outside the optional per-account `notifyFrom` (notifications only; reads are not limited by it), are dropped, and catch-up reads only that scope with `get_chat`; the user's own messages are ignored.
 - Started on `session_start`, stopped on `session_shutdown`; no timers or sockets in the extension factory (Pi rule). Nothing runs while Pi is closed; the bridges keep storing messages and on-demand reads catch up.
 - A poll that is still running skips the next tick; failures are not retried before the next tick; a source that keeps failing is reported once in `/messaging`, not on every tick.
 
