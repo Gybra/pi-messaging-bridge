@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setup } from "../extensions/index.ts";
 import { configPath } from "../src/config.ts";
-import { createGmailAccounts, GMAIL_MCP_URL, secretVariable } from "../src/gmail/accounts.ts";
+import { createGmailAccounts, GMAIL_MCP_URL, SECRETS_DIR, secretVariable } from "../src/gmail/accounts.ts";
 import { gmail } from "../src/providers/gmail/index.ts";
 import { gmailReviewLines, gmailWriteProblem } from "../src/review.ts";
 import type { Config } from "../src/types/config.ts";
@@ -47,8 +47,10 @@ function setupAccounts(config: Config, env: NodeJS.ProcessEnv = SECRET, agentDir
   const fake = fakePi();
   const cwd = mkdtempSync(join(tmpdir(), "pmb-cwd-"));
   // Like the extension: saving the config registers the accounts again.
+  const downloads = mkdtempSync(join(tmpdir(), "pmb-downloads-")); // never the user's real Downloads
   const accounts: ReturnType<typeof createGmailAccounts> = createGmailAccounts(fake.pi as never, {
     agentDir,
+    downloads,
     config: () => current,
     save: async (next) => {
       current = next;
@@ -56,7 +58,7 @@ function setupAccounts(config: Config, env: NodeJS.ProcessEnv = SECRET, agentDir
     },
     env,
   });
-  return { ...fake, accounts, agentDir, config: () => current };
+  return { ...fake, accounts, agentDir, downloads, config: () => current };
 }
 
 /** Registers the configured mailboxes, as the extension does at session start. */
@@ -91,21 +93,96 @@ test("connecting asks the Client ID, saves it read-only and says how to sign in"
   const flow = fakeCtx({ input: [` ${CLIENT_ID} `] });
   await env.accounts.connect(flow.ctx, "default");
   assert.deepEqual(env.config().accounts, [mailbox("default")]);
-  assert.match(flow.shown[0], /Desktop app.*\n.*\n3\. .*export PI_MESSAGING_GMAIL_CLIENT_SECRET=/s);
+  assert.match(flow.shown[0], /Desktop app[\s\S]*3\. Click "Download JSON"[\s\S]*4\. Type the path of that file[\s\S]*Using PI_MESSAGING_GMAIL_CLIENT_SECRET in your shell profile instead\? Type the Client ID\./);
   assert.match(flow.notices.at(-1)!, /\/mcp login gmail\b/);
   // Without the secret in the environment, it says what to do first.
   const missing = setupAccounts({ version: 1, accounts: [] }, {});
   const later = fakeCtx({ input: [CLIENT_ID] });
   await missing.accounts.connect(later.ctx, "work");
-  assert.match(later.notices.at(-1)!, /until PI_MESSAGING_GMAIL_WORK_CLIENT_SECRET holds the Client Secret.*then open this account in \/messaging and choose Check the setup\.$/);
+  assert.match(later.notices.at(-1)!, /^Saved\. Pi has no Client Secret for this account: choose Check the setup and give the downloaded client file, or set PI_MESSAGING_GMAIL_WORK_CLIENT_SECRET/);
   assert.doesNotMatch(later.notices.at(-1)!, /\/mcp login/, "no sign-in before the server is registered");
+});
+
+// A fictional Desktop app client file, as Google's "Download JSON" saves it.
+const SECRET_VALUE = "GOCSPX-fictional0123456789";
+const clientFile = (dir: string, name = "client_secret_123.apps.googleusercontent.com.json", kind = "installed", secret = SECRET_VALUE) => {
+  const path = join(dir, name);
+  writeFileSync(path, JSON.stringify({ [kind]: { client_id: CLIENT_ID, client_secret: secret, redirect_uris: ["http://localhost"] } }));
+  return path;
+};
+
+test("connecting with the downloaded client file keeps its secret in a private file and needs no shell profile", { skip: process.platform === "win32" }, async () => {
+  const env = setupAccounts({ version: 1, accounts: [] }, {});
+  clientFile(env.downloads);
+  const flow = fakeCtx({ input: [""] }); // Enter: the newest client file in Downloads
+  await env.accounts.connect(flow.ctx, "default");
+  assert.match(flow.shown[0], /4\. Press Enter to use .*client_secret_123/);
+  assert.deepEqual(env.config().accounts, [mailbox("default")]);
+  const saved = join(env.agentDir, SECRETS_DIR, "default.secret");
+  assert.equal(readFileSync(saved, "utf8"), SECRET_VALUE);
+  assert.equal(statSync(saved).mode & 0o777, 0o600);
+  assert.equal(statSync(join(env.agentDir, SECRETS_DIR)).mode & 0o777, 0o700);
+  assert.deepEqual((env.servers.get("gmail")!.oauth as Record<string, unknown>).clientSecret, SECRET_VALUE, "given to Pi in memory");
+  assert.match(flow.notices.at(-1)!, /^Saved, with the secret in a private file of Pi\. Now sign in: run \/mcp login gmail/);
+  assert.ok(!flow.notices.join("").includes(SECRET_VALUE));
+  assert.match(await env.accounts.status("default"), /^Gmail MCP server "gmail"/);
+  // The environment variable, when set, wins: Pi resolves it, the file is not used.
+  const both = setupAccounts({ version: 1, accounts: [mailbox("default")] });
+  mkdirSync(join(both.agentDir, SECRETS_DIR));
+  writeFileSync(join(both.agentDir, SECRETS_DIR, "default.secret"), SECRET_VALUE);
+  await both.accounts.register(fakeCtx().ctx, ["default"]);
+  assert.equal((both.servers.get("gmail")!.oauth as Record<string, unknown>).clientSecret, "${PI_MESSAGING_GMAIL_CLIENT_SECRET}");
+});
+
+test("a client file that is not a Desktop app client is refused without showing its content", async () => {
+  const env = setupAccounts({ version: 1, accounts: [] }, {});
+  for (const path of [clientFile(env.downloads, "web.json", "web"), clientFile(env.downloads, "bad.json", "installed", "$SHELL"), join(env.downloads, "missing.json")]) {
+    const flow = fakeCtx({ input: [path] });
+    await env.accounts.connect(flow.ctx, "default");
+    assert.match(flow.notices[0], /Nothing was changed\.$/, path);
+    assert.ok(!flow.notices[0].includes(SECRET_VALUE) && !flow.notices[0].includes("$SHELL"), "never the content");
+  }
+  const notJson = join(env.downloads, "notes.json");
+  writeFileSync(notJson, `${SECRET_VALUE} not json`);
+  const flow = fakeCtx({ input: [notJson] });
+  await env.accounts.connect(flow.ctx, "default");
+  assert.match(flow.notices[0], /notes\.json is not a Google OAuth client file/);
+  assert.ok(!flow.notices[0].includes(SECRET_VALUE));
+  assert.deepEqual(env.config().accounts, []);
+  assert.ok(!existsSync(join(env.agentDir, SECRETS_DIR)), "no secret saved");
+  assert.match(await setupAccounts({ version: 1, accounts: [mailbox("default")] }, {}).accounts.status("default"), /^No Client Secret: choose Check the setup/);
+});
+
+test("checking the setup of a connected mailbox keeps its client unless another file is named", async () => {
+  const env = setupAccounts({ version: 1, accounts: [mailbox("default")] }, {});
+  clientFile(env.downloads, "client_secret_new.json", "installed", "GOCSPX-anotherclient0123");
+  const flow = fakeCtx({ input: [""] });
+  await env.accounts.connect(flow.ctx, "default");
+  assert.match(flow.shown[0], /4\. Press Enter to keep the saved client, or type the path of a client file \(newest download: .*client_secret_new\.json\)/);
+  assert.ok(!existsSync(join(env.agentDir, SECRETS_DIR)), "the newest download was not imported");
+});
+
+test("disconnecting deletes the saved secret; uninstalling deletes every one; the folder is off limits to the model", { skip: process.platform === "win32" }, async () => {
+  const env = setupAccounts({ version: 1, accounts: [] }, {});
+  const file = clientFile(env.downloads);
+  await env.accounts.connect(fakeCtx({ input: [file] }).ctx, "default");
+  await env.accounts.connect(fakeCtx({ input: [file] }).ctx, "work");
+  const dir = join(env.agentDir, SECRETS_DIR);
+  await env.accounts.disconnect(fakeCtx({ confirm: [true] }).ctx, "work");
+  assert.ok(!existsSync(join(dir, "work.secret")));
+  assert.ok(existsSync(join(dir, "default.secret")));
+  await env.accounts.uninstall(fakeCtx().ctx, { purge: false, logout: false });
+  assert.ok(!existsSync(dir));
+  for (const [toolName, input] of [["read", { path: join(dir, "default.secret") }], ["bash", { command: `cat ~/.pi/agent/${SECRETS_DIR}/default.secret` }], ["grep", { pattern: "x", path: dir }]] as const) {
+    assert.match(env.accounts.guard({ toolName, input })!, /Client Secret is off limits/, toolName);
+  }
 });
 
 test("a wrong Client ID or Escape changes nothing and never echoes what was typed; an empty answer keeps the saved one", async () => {
   const env = setupAccounts({ version: 1, accounts: [] });
   const wrong = fakeCtx({ input: ["GOCSPX-fictional-secret-value"] });
   await env.accounts.connect(wrong.ctx, "default");
-  assert.match(wrong.notices[0], /not a Google OAuth Client ID/);
+  assert.match(wrong.notices[0], /Type the full path of the client file, or the Client ID/);
   assert.ok(!wrong.notices.join("").includes("GOCSPX"), "a secret pasted in the wrong field is not shown again");
   await env.accounts.connect(fakeCtx({ input: [undefined] }).ctx, "default");
   assert.deepEqual(env.config().accounts, []);
@@ -176,6 +253,7 @@ test("a blocked mailbox never suggests signing in or out of the other server", a
   // Like the extension: saving the config registers the accounts again.
   const accounts: ReturnType<typeof createGmailAccounts> = createGmailAccounts(fake.pi as never, {
     agentDir,
+    downloads: mkdtempSync(join(tmpdir(), "pmb-downloads-")),
     config: () => current,
     save: async (next) => {
       current = next;
@@ -355,7 +433,7 @@ test("messaging_send to Gmail goes through the policy, then the review, then the
     registerMcpServer: () => {},
     unregisterMcpServer: () => {},
   };
-  setup(pi as never, { agentDir, providers: [gmail], bridges: (p, access) => [createGmailAccounts(p, { ...access, agentDir, env: SECRET })] });
+  setup(pi as never, { agentDir, providers: [gmail], bridges: (p, access) => [createGmailAccounts(p, { ...access, agentDir, downloads: agentDir, env: SECRET })] });
   const answers = [false, true];
   const reviewed: string[] = [];
   // The review screen is rendered for real; its first line is read, then the answer is given.

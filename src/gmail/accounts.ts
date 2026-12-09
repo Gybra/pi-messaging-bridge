@@ -1,11 +1,13 @@
 // Gmail mailboxes: one registration of Google's Gmail MCP server per account, signed in through
 // Pi's MCP OAuth with the user's own Google OAuth client. The Client ID is in this package's
-// settings; the Client Secret only in an environment variable, referenced as ${VAR}.
+// settings. The Client Secret is read from the OAuth client file Google lets the user download and
+// kept in a private file of this package, or comes from an environment variable, referenced as ${VAR}.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isGoogleClientId, withAccount, withoutAccount } from "../config.ts";
 import { DEFAULT_ACCOUNT } from "../bridges/instance.ts";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, isAbsolute, join } from "node:path";
 import { forgetMailbox, gmail } from "../providers/gmail/index.ts";
 import { gmailWriteProblem, isGmailWrite, reviewGmail } from "../review.ts";
 import type { BridgeAccounts } from "../types/bridges.ts";
@@ -21,6 +23,8 @@ const TOOL_EXPOSURE: Record<string, "hidden" | "codemode"> = { "*": "hidden", ..
 
 type GmailDeps = {
   agentDir: string;
+  /** Where browsers save downloads; the newest client_secret_*.json there is offered. */
+  downloads?: string;
   config(): Config;
   save(next: Config): Promise<void>;
   env: NodeJS.ProcessEnv;
@@ -32,6 +36,41 @@ export function secretVariable(account: string): string {
 }
 
 const interactive = (ctx: ExtensionContext) => ctx.mode === "tui" && ctx.hasUI;
+// Google's Client Secrets are letters, digits, - and _: nothing Pi could read as a $VAR or a !command.
+const CLIENT_SECRET = /^[A-Za-z0-9_-]{10,200}$/;
+const MAX_CLIENT_FILE = 64 * 1024;
+export const SECRETS_DIR = "pi-messaging-bridge-gmail";
+const FILE_TOOLS = new Set(["read", "write", "edit", "ls", "find", "grep", "bash", "powershell"]);
+
+/** The Client ID and Secret of a Google OAuth client file; never repeats the file's content in an error. */
+async function readClientFile(path: string): Promise<{ clientId: string; clientSecret: string }> {
+  const info = await stat(path);
+  if (!info.isFile() || info.size > MAX_CLIENT_FILE) throw new Error(`${basename(path)} is not a Google OAuth client file`);
+  let value: unknown;
+  try {
+    value = JSON.parse(await readFile(path, "utf8"));
+  } catch {
+    throw new Error(`${basename(path)} is not a Google OAuth client file`);
+  }
+  const client = (value as { installed?: Record<string, unknown>; web?: Record<string, unknown> } | null)?.installed;
+  const clientId = client?.client_id;
+  const clientSecret = client?.client_secret;
+  if (typeof clientId !== "string" || !isGoogleClientId(clientId) || typeof clientSecret !== "string" || !CLIENT_SECRET.test(clientSecret)) {
+    throw new Error(`${basename(path)} is not the file of a Desktop app OAuth client`);
+  }
+  return { clientId, clientSecret };
+}
+
+/** The newest client_secret_*.json in a folder, if any. */
+async function newestClientFile(dir: string): Promise<string | undefined> {
+  try {
+    const names = (await readdir(dir)).filter((name) => /^client_secret_.*\.json$/.test(name));
+    const dated = await Promise.all(names.map(async (name) => ({ path: join(dir, name), time: (await stat(join(dir, name))).mtimeMs })));
+    return dated.sort((a, b) => b.time - a.time)[0]?.path;
+  } catch {
+    return undefined;
+  }
+}
 // Pi tells servers apart by their tool namespace, where every character other than letters, digits and _ is _.
 const namespace = (name: string) => name.replace(/[^A-Za-z0-9_]/g, "_");
 
@@ -82,6 +121,28 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
     return label ? `${label} (${account})` : account;
   };
   const server = (account: string) => gmail.server(account);
+  const secretsDir = join(deps.agentDir, SECRETS_DIR);
+  const secretFile = (account: string) => join(secretsDir, `${account}.secret`);
+
+  /** The account's Client Secret as Pi should resolve it: its environment variable, else this package's file. */
+  async function clientSecret(account: string): Promise<string | undefined> {
+    const variable = secretVariable(account);
+    if (deps.env[variable]) return `\${${variable}}`;
+    try {
+      const saved = (await readFile(secretFile(account), "utf8")).trim();
+      return CLIENT_SECRET.test(saved) ? saved : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Keeps the secret readable only by the user, written whole or not at all. */
+  async function saveSecret(account: string, secret: string): Promise<void> {
+    await mkdir(secretsDir, { recursive: true, mode: 0o700 });
+    const tmp = `${secretFile(account)}.${process.pid}.tmp`;
+    await writeFile(tmp, secret, { mode: 0o600 });
+    await rename(tmp, secretFile(account));
+  }
 
   /** Why an account's server is not this package's, when it is not: never a sign-in command then. */
   function blocker(account: string): string | undefined {
@@ -122,13 +183,15 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
           continue;
         }
         // Without its secret the sign-in cannot work: the account shows as not connected.
-        if (!clientId || !deps.env[variable]) {
+        const secret = await clientSecret(account);
+        if (!clientId || !secret) {
           unregister(account);
           continue;
         }
+        // Registrations are kept in Pi's memory only: a secret from the private file never reaches mcp.json.
         const config = {
           url: GMAIL_MCP_URL,
-          oauth: { clientId, clientSecret: `\${${variable}}`, callbackPort: CALLBACK_PORT },
+          oauth: { clientId, clientSecret: secret, callbackPort: CALLBACK_PORT },
           exposure: "codemode" as const,
           toolExposure: TOOL_EXPOSURE,
           description: `Gmail mailbox "${named(account)}" (pi-messaging-bridge)`,
@@ -175,20 +238,43 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
       if (!interactive(ctx)) return ctx.ui.notify("Connecting Gmail needs Pi's interactive terminal.", "error");
       const variable = secretVariable(account);
       const current = entry(account)?.clientId;
+      const found = await newestClientFile(deps.downloads ?? join(homedir(), "Downloads"));
       const steps = [
         "Gmail uses Google's official Gmail MCP server with your own Google OAuth client. In a browser:",
         `1. Open ${SETUP_GUIDE}, section "Quick setup for personal use", and open the personal mode setup for a Desktop app. For a Google Workspace account, follow the guide's Workspace section instead.`,
         '2. Choose or create a project, keep Application type "Desktop app" and "Use this client for an AI-powered agent", agree and continue.',
-        `3. Put the Client Secret in your shell profile, never in Pi: export ${variable}='…', then start Pi again from a new terminal.`,
-        current ? "4. Paste the Client ID, or leave it empty to keep the saved one." : "4. Paste the Client ID (it ends with .apps.googleusercontent.com).",
+        '3. Click "Download JSON" to save the client file (client_secret_….json). Google shows the secret only now: keep the file if you will connect Pi on another computer.',
+        current
+          ? `4. Press Enter to keep the saved client, or type the path of a client file${found ? ` (newest download: ${found})` : ""}.`
+          : found
+            ? `4. Press Enter to use ${found}, or type the path of another client file.`
+            : "4. Type the path of that file (for example ~/Downloads/client_secret_….json).",
+        `Using ${variable} in your shell profile instead? Type the Client ID.`,
       ];
-      const typed = await ctx.ui.input(steps.join("\n"), current ?? "");
+      const typed = await ctx.ui.input(steps.join("\n"), current ? "" : (found ?? ""));
       if (typed === undefined) return ctx.ui.notify("Nothing was changed.", "info");
-      const clientId = typed.trim() || current;
-      if (!clientId || !isGoogleClientId(clientId)) {
-        // Never echo the input: it may be the Client Secret pasted in the wrong field.
-        return ctx.ui.notify("That is not a Google OAuth Client ID, which looks like 1234567890-abc123.apps.googleusercontent.com. Nothing was changed.", "error");
+      const answer = typed.trim().replace(/^~(?=\/|$)/, homedir());
+      let clientId: string | undefined;
+      let secret: string | undefined;
+      if (answer === "" && (current || !found)) {
+        clientId = current;
+      } else if (isGoogleClientId(answer)) {
+        clientId = answer;
+      } else {
+        const path = answer || found!;
+        if (!isAbsolute(path)) return ctx.ui.notify("Type the full path of the client file, or the Client ID. Nothing was changed.", "error");
+        try {
+          ({ clientId, clientSecret: secret } = await readClientFile(path));
+        } catch (error) {
+          // The message names the file only: never its content, which holds the secret.
+          return ctx.ui.notify(`${(error as Error).message} (Google's "Download JSON" of a Desktop app client). Nothing was changed.`, "error");
+        }
       }
+      if (!clientId) {
+        // Never echo the input: it may be the Client Secret pasted in the wrong field.
+        return ctx.ui.notify("That is neither a client file nor a Google OAuth Client ID, which looks like 1234567890-abc123.apps.googleusercontent.com. Nothing was changed.", "error");
+      }
+      if (secret) await saveSecret(account, secret);
       const saved = { ...(entry(account) ?? { provider: "gmail" as const, account, permissions: ["read" as const] }), clientId };
       await deps.save(withAccount(deps.config(), saved));
       const name = server(account);
@@ -198,13 +284,13 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
       if (blocked) return ctx.ui.notify(`Saved. ${blocked}`, "warning");
       if (!registered.has(account)) {
         return ctx.ui.notify(
-          `Saved. Pi cannot sign in until ${variable} holds the Client Secret: add export ${variable}='…' to your shell profile, start Pi again from a new terminal, then open this account in /messaging and choose Check the setup.`,
+          `Saved. Pi has no Client Secret for this account: choose Check the setup and give the downloaded client file, or set ${variable} in your shell profile and start Pi again from a new terminal.`,
           "warning",
         );
       }
       ctx.ui.notify(
         [
-          `Saved. Now sign in: run /mcp login ${name} and choose the mailbox in the browser. Google asks for read, compose and modify access; the model may do only what this account allows in /messaging (now: ${allowed}).`,
+          `Saved${secret ? ", with the secret in a private file of Pi" : ""}. Now sign in: run /mcp login ${name} and choose the mailbox in the browser. Google asks for read, compose and modify access; the model may do only what this account allows in /messaging (now: ${allowed}).`,
           `Pi keeps one sign-in per server name: if "${name}" was signed in to another mailbox before, run /mcp logout ${name} first.`,
         ].join(" "),
         "info",
@@ -221,12 +307,13 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
         [
           "Pi stops offering this mailbox and forgets its Client ID. Your mail is not touched.",
           signIn,
-          `The Client Secret stays in your shell profile (${secretVariable(account)}) until you remove it.`,
+          `Pi deletes the Client Secret it saved for this account. If you set ${secretVariable(account)} in your shell profile, remove it there.`,
         ].join("\n\n"),
       );
       if (!go) return;
       await deps.save(withoutAccount(deps.config(), "gmail", account));
       unregister(account);
+      await rm(secretFile(account), { force: true });
       ctx.ui.notify(`Disconnected the Gmail account "${named(account)}".`, "info");
     },
 
@@ -235,9 +322,11 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
       if (!all.length) return { notes: [], complete: true };
       await deps.save(all.reduce((config, a) => withoutAccount(config, "gmail", a.account), deps.config()));
       for (const a of all) unregister(a.account);
+      await rm(secretsDir, { recursive: true, force: true });
+      const variables = all.map((a) => secretVariable(a.account)).filter((v) => deps.env[v]);
       return {
         notes: [
-          `The Gmail sign-ins stay in Pi until you revoke them at ${REVOKE_PAGE}. Remove ${all.map((a) => secretVariable(a.account)).join(", ")} from your shell profile.`,
+          `The Gmail sign-ins stay in Pi until you revoke them at ${REVOKE_PAGE}.${variables.length ? ` Remove ${variables.join(", ")} from your shell profile.` : ""}`,
         ],
         complete: true,
       };
@@ -251,7 +340,7 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
       if (!entry(account)?.clientId) return "No Client ID saved: choose Check the setup.";
       const blocked = blocker(account);
       if (blocked) return blocked;
-      if (!deps.env[variable]) return `${variable} is not set in Pi's environment: add it to your shell profile and start Pi again from a new terminal.`;
+      if (!(await clientSecret(account))) return `No Client Secret: choose Check the setup and give the downloaded client file, or set ${variable} in your shell profile.`;
       if (!registered.has(account)) return "Not added to Pi yet: choose Check the setup.";
       return `Gmail MCP server "${name}". If it is not connected, sign in with /mcp login ${name}.`;
     },
@@ -262,7 +351,8 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
 
     guard(event) {
       const command = event.toolName === "bash" || event.toolName === "powershell" ? event.input.command : undefined;
-      if (typeof command === "string" && /pi_messaging_gmail\w*client_secret/i.test(command)) {
+      const text = JSON.stringify(event.input).toLowerCase();
+      if ((typeof command === "string" && /pi_messaging_gmail\w*client_secret/i.test(command)) || (FILE_TOOLS.has(event.toolName) && text.includes(SECRETS_DIR))) {
         return "Blocked: the Gmail OAuth Client Secret is off limits to the model.";
       }
       return undefined;
