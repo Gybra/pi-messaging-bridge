@@ -240,6 +240,7 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
       // The settings and the saved secret change together inside the config lock: a snapshot conflict never touches secrets.
       const next = withAccount(deps.config(), saved);
       let previous: { clientId: string; clientSecret: string } | undefined;
+      let rollbackFailed: string | undefined;
       try {
         await deps.save(
           next,
@@ -250,7 +251,12 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
                   await secrets.write(account, { clientId, clientSecret: secret });
                 },
                 rollback: async () => {
-                  await (previous ? secrets.write(account, previous) : secrets.remove(account));
+                  try {
+                    await (previous ? secrets.write(account, previous) : secrets.remove(account));
+                  } catch (undo) {
+                    rollbackFailed = (undo as Error).message;
+                    throw undo;
+                  }
                 },
               }
             : undefined,
@@ -260,6 +266,9 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
         // Saving writes the settings, adopts them, then refreshes Pi: once adopted, the new pair is committed.
         if (deps.config() === next) {
           return ctx.ui.notify(`The Gmail account was saved, but Pi could not refresh its servers (${why}): choose Check the setup.`, "warning");
+        }
+        if (rollbackFailed) {
+          return ctx.ui.notify(`The Gmail account could not be saved (${why}), and its saved secret could not be put back (${rollbackFailed}): choose Check the setup.`, "error");
         }
         return ctx.ui.notify(`The Gmail account could not be saved (${why}). Nothing was changed.`, "error");
       }

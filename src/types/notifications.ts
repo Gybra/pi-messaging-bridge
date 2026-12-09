@@ -1,5 +1,7 @@
 export type NotifyProvider = "whatsapp" | "telegram";
 
+export type ConnectErrorCode = "not_configured" | "not_running" | "no_port" | "token_unavailable" | "status_unavailable";
+
 /** Loopback API coordinates for one running bridge instance. */
 export type BridgeEndpoint = { port: number; token: Uint8Array };
 
@@ -26,7 +28,7 @@ export type NotificationTarget = {
 };
 
 export type NotifierDeps = {
-  connect(provider: NotifyProvider, account: string): Promise<BridgeEndpoint>;
+  connect(provider: NotifyProvider, account: string, signal?: AbortSignal): Promise<BridgeEndpoint>;
   emit(message: { customType: string; content: string; display: true; details: NotificationDetails }): void;
   reconnectMs?: number;
   maxReconnectMs?: number;

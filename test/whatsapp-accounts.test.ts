@@ -262,6 +262,30 @@ test("stale disconnect aborts before stopping the bridge or deleting a downloade
   assert.deepEqual(bridge.calls(), [], "bridge was never stopped under a stale snapshot");
   assert.ok(existsSync(downloaded), "downloaded executable was preserved");
   assert.match(flow.notices.at(-1)!.message, /changed by another session/);
+
+  // Concurrent writer arriving after account removal commits (before bridge deletion):
+  // account teardown completes, and final bridge-removal CAS rejects before deleting the executable.
+  let current: Config = config;
+  let saves = 0;
+  const midRace = createWhatsAppAccounts(fakePi().pi as never, {
+    agentDir: env.agentDir, dataDir: () => join(env.dataRoot, "whatsapp-mcp"), release: RELEASE, platform: process.platform, arch: process.arch,
+    createSigner: () => createSessionSigner(), connect: async () => { throw new Error("unused"); },
+    config: () => current,
+    save: async (next, hooks) => {
+      saves++;
+      if (saves === 1) {
+        current = next; // Account removal commits cleanly before bridge uninstall.
+        return;
+      }
+      // Another session added a new WhatsApp account while bridge uninstall ran!
+      throw new Error("changed by another session");
+    },
+  });
+  const midFlow = fakeCtx({ confirm: [true], select: ["Keep local data"] });
+  await midRace.disconnect(midFlow.ctx, "work");
+  assert.deepEqual(bridge.calls(), ["--instance work uninstall"]);
+  assert.deepEqual(current.accounts, [], "removed account does not remain configured");
+  assert.ok(existsSync(downloaded), "downloaded executable preserved for the other session's account");
 });
 
 test("uninstalling stops every account, then deletes the bridge pi-whatsapp downloaded and its settings", posix, async () => {

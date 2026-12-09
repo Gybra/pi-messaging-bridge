@@ -1,4 +1,11 @@
 import type { Capability, Operation, ProviderId } from "./provider.ts";
+import type { SaveHooks } from "./bridges.ts";
+
+/** Options for compare-and-swap config writes under the cross-process lock. */
+export type SaveConfigOptions = SaveHooks & {
+  expectedRaw?: string | null;
+  lockTimeoutMs?: number;
+};
 
 /** One account's permissions. Accounts without an entry are read-only. */
 export type AccountConfig = {

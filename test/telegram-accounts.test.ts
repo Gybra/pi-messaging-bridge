@@ -297,4 +297,35 @@ test("stale Telegram disconnect aborts before stopping the bridge or deleting a 
   assert.deepEqual(bridge.calls(), [], "Telegram bridge was never stopped under a stale snapshot");
   assert.ok(existsSync(downloaded), "downloaded Telegram executable was preserved");
   assert.match(flow.notices.at(-1)!.message, /changed by another session/);
+
+  // Concurrent writer arriving after account removal commits (before bridge deletion):
+  // account is removed and stopped cleanly, and final bridge-removal CAS preserves the executable.
+  let current: Config = config;
+  let saves = 0;
+  const midRace = createTelegramAccounts(
+    { registerMcpServer: () => {}, unregisterMcpServer: () => {} } as never,
+    {
+      agentDir,
+      dataDir: () => join(mkdtempSync(join(tmpdir(), "pmb-tg-data-")), "tg-mcp"),
+      release: RELEASE,
+      platform: process.platform,
+      arch: process.arch,
+      createSigner: () => createSessionSigner(),
+      connect: async () => { throw new Error("unused"); },
+      config: () => current,
+      save: async (next) => {
+        saves++;
+        if (saves === 1) {
+          current = next;
+          return;
+        }
+        throw new Error("changed by another session");
+      },
+    },
+  );
+  const midFlow = fakeCtx({ confirm: [true, false, false] });
+  await midRace.disconnect(midFlow.ctx, "work");
+  assert.deepEqual(bridge.calls(), ["--instance work uninstall --yes"]);
+  assert.deepEqual(current.accounts, [], "removed Telegram account does not remain configured");
+  assert.ok(existsSync(downloaded), "downloaded Telegram executable preserved for the other session's account");
 });

@@ -156,3 +156,47 @@ test("notifications option is valid for WhatsApp/Telegram and saveConfig seriali
   await removeConfigFile(path, { expectedRaw: latest.raw });
   assert.deepEqual(await loadConfig(path), EMPTY_CONFIG);
 });
+
+test("config lock fails closed on a paused owner or existing lockfile without breaking it", async () => {
+  const path = configPath(dir());
+  await saveConfig(path, valid);
+  const snap = await loadConfigSnapshot(path);
+
+  // Paused owner holds lock inside beforeCommit longer than contender's lockTimeoutMs:
+  // contender must fail closed without breaking owner's lock, then owner commits cleanly.
+  let enteredLock!: () => void;
+  const lockHeld = new Promise<void>((r) => (enteredLock = r));
+  let releaseOwner!: () => void;
+  const ownerDone = saveConfig(path, withAccount(snap.config, { provider: "telegram", account: "owner", permissions: ["read"] }), {
+    expectedRaw: snap.raw,
+    beforeCommit: async () => {
+      enteredLock();
+      await new Promise<void>((r) => (releaseOwner = r));
+    },
+  });
+  await lockHeld;
+  await assert.rejects(
+    saveConfig(path, withAccount(snap.config, { provider: "gmail", account: "contender", permissions: ["read"] }), {
+      expectedRaw: snap.raw,
+      lockTimeoutMs: 60,
+    }),
+    /locked by another session/,
+  );
+  releaseOwner();
+  await ownerDone;
+  const afterOwner = await loadConfig(path);
+  assert.ok(afterOwner.accounts.some((a) => a.provider === "telegram" && a.account === "owner"));
+  assert.ok(!afterOwner.accounts.some((a) => a.provider === "gmail" && a.account === "contender"));
+
+  // Existing abandoned lockfile: two concurrent contenders both fail closed cleanly within timeout.
+  writeFileSync(`${path}.lock`, "999999:abandoned\n", { mode: 0o600 });
+  const latest = await loadConfigSnapshot(path);
+  const [r1, r2] = await Promise.allSettled([
+    saveConfig(path, valid, { expectedRaw: latest.raw, lockTimeoutMs: 60 }),
+    saveConfig(path, valid, { expectedRaw: latest.raw, lockTimeoutMs: 60 }),
+  ]);
+  assert.equal(r1.status, "rejected");
+  assert.equal(r2.status, "rejected");
+  assert.match(String(r1.reason), /locked by another session/);
+  assert.match(String(r2.reason), /locked by another session/);
+});

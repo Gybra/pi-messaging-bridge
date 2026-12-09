@@ -272,19 +272,37 @@ export function createTelegramAccounts(pi: ExtensionAPI, deps: TelegramDeps): Br
         purge = await ctx.ui.confirm("Also delete this account's Telegram data on this computer?", `This deletes ${dir}: the session, your API credentials, cached messages and downloaded files.`);
         if (purge) purge = await ctx.ui.confirm("Delete the Telegram data now?", "This cannot be undone.");
       }
-      const checkSnapshot = () => deps.withSnapshot?.(async () => {}) ?? Promise.resolve();
       try {
-        await checkSnapshot();
+        // Commit account removal via CAS BEFORE stopping, logging out, or purging the bridge.
+        await deps.save(withoutAccount(deps.config(), "telegram", account));
+        let stopError: string | undefined;
         if (path && !problem) {
           const flags = [...(logout ? ["--logout"] : []), ...(purge ? ["--purge"] : []), "--yes"];
-          await runBridgeCommand(path, [...instanceArgs(account), "uninstall", ...flags], { timeoutMs: 120_000 });
+          try {
+            await runBridgeCommand(path, [...instanceArgs(account), "uninstall", ...flags], { timeoutMs: 120_000 });
+          } catch (error) {
+            stopError = (error as Error).message;
+          }
         }
         await forget(account);
-        let next = withoutAccount(deps.config(), "telegram", account);
-        const removeBridge = !next.accounts.some((a) => a.provider === "telegram");
-        if (removeBridge) next = withBridge(next, "telegram", undefined);
-        // Delete any downloaded bridge only inside the config lock after verifying no other session added an account.
-        await deps.save(next, removeBridge ? { beforeCommit: async () => { await deleteDownloadedBridge(path, installDir, replaced); } } : undefined);
+        if (stopError) {
+          return ctx.ui.notify(
+            `The Telegram account "${account}" was removed from Pi, but its bridge could not be stopped (${stopError}). Stop it in a terminal with: tg-mcp ${[...instanceArgs(account), "uninstall"].join(" ")}`,
+            "error",
+          );
+        }
+        if (!deps.config().accounts.some((a) => a.provider === "telegram")) {
+          // Delete any downloaded bridge only inside the config lock after verifying no other session added an account.
+          if (deps.config().bridges?.telegram) {
+            await deps.save(withBridge(deps.config(), "telegram", undefined), {
+              beforeCommit: async () => {
+                await deleteDownloadedBridge(path, installDir, replaced);
+              },
+            });
+          } else {
+            await (deps.withSnapshot ? deps.withSnapshot(() => deleteDownloadedBridge(path, installDir, replaced)) : deleteDownloadedBridge(path, installDir, replaced));
+          }
+        }
         ctx.ui.notify(
           [
             `The Telegram account "${account}" was disconnected: its bridge is stopped and no longer starts at login.`,
@@ -300,7 +318,6 @@ export function createTelegramAccounts(pi: ExtensionAPI, deps: TelegramDeps): Br
     },
 
     async uninstall(_ctx, choices) {
-      const checkSnapshot = () => deps.withSnapshot?.(async () => {}) ?? Promise.resolve();
       const path = bridgePath();
       const all = accounts();
       const problem = !all.length ? undefined : path ? await checkBridgeExecutable(path) : "no bridge is configured";
@@ -310,21 +327,23 @@ export function createTelegramAccounts(pi: ExtensionAPI, deps: TelegramDeps): Br
       const left: string[] = [];
       const flags = [...(choices.logout ? ["--logout"] : []), ...(choices.purge ? ["--purge"] : []), "--yes"];
       for (const { account } of all) {
+        // Commit removal via CAS before stopping/logging-out/purging so another session's edit aborts before teardown.
         try {
-          await checkSnapshot();
+          await deps.save(withoutAccount(deps.config(), "telegram", account));
         } catch (error) {
           return { complete: false, notes: [...left, `The Telegram accounts changed in another session (${(error as Error).message}): remaining accounts were kept.`] };
         }
         try {
           await runBridgeCommand(path!, [...instanceArgs(account), "uninstall", ...flags], { timeoutMs: 120_000 });
         } catch (error) {
-          return { complete: false, notes: [...left, `The Telegram account "${account}" could not be stopped (${(error as Error).message}): it and the Telegram accounts after it were kept.`] };
+          await forget(account);
+          const cmd = `tg-mcp ${[...instanceArgs(account), "uninstall"].join(" ")}`;
+          return { complete: false, notes: [...left, `The Telegram account "${account}" was removed from Pi, but its bridge could not be stopped (${(error as Error).message}): stop it manually with \`${cmd}\`.`] };
         }
+        await forget(account);
         const dir = dataDir(account);
         if (dir && existsSync(dir)) left.push(`The Telegram data of "${account}" is kept in ${dir}.`);
         if (!choices.logout) left.push(`"${account}" is still listed in your Telegram apps under Settings › Devices: end that session there if you no longer need it.`);
-        await forget(account);
-        await deps.save(withoutAccount(deps.config(), "telegram", account));
       }
       try {
         if (deps.config().bridges?.telegram) {

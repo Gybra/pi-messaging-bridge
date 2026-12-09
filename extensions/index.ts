@@ -1,4 +1,7 @@
 import { readFileSync } from "node:fs";
+import { lstat, readFile } from "node:fs/promises";
+import { Agent, request } from "node:http";
+import { join } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_ACCOUNT, instanceDir } from "../src/bridges/instance.ts";
 import { createWhatsAppAccounts } from "../src/bridges/whatsapp/accounts.ts";
@@ -31,71 +34,143 @@ import type { Provider } from "../src/types/provider.ts";
 import type { BridgeRelease } from "../src/types/whatsapp.ts";
 
 type BridgeRuntime = {
-  whatsappStatus(path: string, account: string): Promise<{ running: boolean; api_port?: number }>;
   whatsappDataDir(): string;
   loadWhatsAppToken(dir: string): Promise<Uint8Array>;
-  telegramStatus(path: string, account: string): Promise<{ running: boolean; api_port: number }>;
   telegramDataDir(): string;
   loadTelegramToken(dir: string): Promise<Uint8Array>;
+  probeBridge?(port: number, signal?: AbortSignal): Promise<boolean>;
 };
 
 const DEFAULT_BRIDGE_RUNTIME: BridgeRuntime = {
-  whatsappStatus: bridgeStatus,
   whatsappDataDir: bridgeDataDir,
   loadWhatsAppToken: loadBridgeToken,
-  telegramStatus,
   telegramDataDir,
   loadTelegramToken,
 };
 
-/** Resolves a running bridge's loopback port and token for push notifications; never connects to a stopped bridge. */
+const PROBE_TIMEOUT_MS = 3_000;
+
+async function readPrivateText(path: string, maxBytes: number): Promise<string> {
+  const info = await lstat(path);
+  const foreign = process.getuid !== undefined && info.uid !== process.getuid();
+  if (!info.isFile() || info.size > maxBytes || foreign || (process.platform !== "win32" && (info.mode & 0o077) !== 0)) {
+    throw new Error("not a private file");
+  }
+  return readFile(path, "utf8");
+}
+
+async function readWhatsAppPort(dir: string, account: string): Promise<number> {
+  if (account === DEFAULT_ACCOUNT) return 8080;
+  try {
+    const port = Number.parseInt((await readPrivateText(join(dir, "api-port"), 16)).trim(), 10);
+    return Number.isInteger(port) && port >= 8100 && port <= 8199 ? port : 0;
+  } catch {
+    return 0;
+  }
+}
+
+async function readTelegramPort(dir: string, account: string): Promise<number> {
+  try {
+    const raw = JSON.parse(await readPrivateText(join(dir, "config.json"), 4096)) as { api_port?: unknown };
+    const port = typeof raw === "object" && raw !== null ? raw.api_port : undefined;
+    if (typeof port === "number" && Number.isInteger(port) && port >= 1024 && port <= 65535) return port;
+    if (account === DEFAULT_ACCOUNT && (port === undefined || port === 0)) return 8081;
+    return 0;
+  } catch {
+    return 0;
+  }
+}
+
+function probeRequest(port: number, headers: Record<string, string>, expectedStatus: number, signal?: AbortSignal): Promise<boolean> {
+  const agent = new Agent({ keepAlive: false });
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      agent.destroy();
+      resolve(ok);
+    };
+    const req = request(
+      { host: "127.0.0.1", port, method: "GET", path: "/api/status", headers: { Host: `127.0.0.1:${port}`, ...headers }, agent, signal, timeout: PROBE_TIMEOUT_MS },
+      (res) => {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        res.on("data", (chunk: Buffer) => {
+          size += chunk.length;
+          if (size > 256) {
+            req.destroy();
+            return done(false);
+          }
+          chunks.push(chunk);
+        });
+        res.on("end", () => {
+          const ct = String(res.headers["content-type"] ?? "");
+          if (
+            res.statusCode !== expectedStatus ||
+            res.headers["cache-control"] !== "no-store" ||
+            res.headers["x-content-type-options"] !== "nosniff" ||
+            !ct.startsWith("application/json")
+          ) {
+            return done(false);
+          }
+          try {
+            const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+            const keys = body && typeof body === "object" && !Array.isArray(body) ? Object.keys(body) : [];
+            done(keys.length === 1 && body.error === "unauthorized");
+          } catch {
+            done(false);
+          }
+        });
+        res.on("error", () => done(false));
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy();
+      done(false);
+    });
+    req.on("error", () => done(false));
+    req.end();
+  });
+}
+
+/**
+ * Unauthenticated preflight checking whatsapp-mcp / tg-mcp's API guard (401 without token,
+ * 403 with browser Origin, strict no-store/nosniff JSON error) before any bearer token is sent.
+ */
+export async function probeBridgeLoopback(port: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return false;
+  if (!(await probeRequest(port, {}, 401, signal))) return false;
+  if (signal?.aborted) return false;
+  return probeRequest(port, { Origin: "http://invalid.localhost" }, 403, signal);
+}
+
+/**
+ * Resolves a running bridge's loopback port and token for push notifications without running
+ * `status --json` (which sends the bearer token before checking the listener).
+ */
 export async function resolveBridgeEndpoint(
   provider: NotifyProvider,
   account: string,
   cfg: Config,
+  signal?: AbortSignal,
   runtime: BridgeRuntime = DEFAULT_BRIDGE_RUNTIME,
 ): Promise<BridgeEndpoint> {
   const path = cfg.bridges?.[provider];
   if (!path) throw new BridgeConnectError("not_configured");
-  if (provider === "whatsapp") {
-    let status: { running: boolean; api_port?: number };
-    try {
-      status = await runtime.whatsappStatus(path, account);
-    } catch {
-      throw new BridgeConnectError("status_unavailable");
-    }
-    if (!status.running) throw new BridgeConnectError("not_running");
-    const port = status.api_port || (account === DEFAULT_ACCOUNT ? 8080 : 0);
-    if (!port) throw new BridgeConnectError("no_port");
-    let dir: string;
-    try {
-      dir = instanceDir(runtime.whatsappDataDir(), account);
-    } catch {
-      throw new BridgeConnectError("token_unavailable");
-    }
-    try {
-      return { port, token: await runtime.loadWhatsAppToken(dir) };
-    } catch {
-      throw new BridgeConnectError("token_unavailable");
-    }
-  }
-  let status: { running: boolean; api_port: number };
-  try {
-    status = await runtime.telegramStatus(path, account);
-  } catch {
-    throw new BridgeConnectError("status_unavailable");
-  }
-  if (!status.running) throw new BridgeConnectError("not_running");
-  const port = status.api_port;
-  if (!port) throw new BridgeConnectError("no_port");
   let dir: string;
   try {
-    dir = instanceDir(runtime.telegramDataDir(), account);
+    dir = instanceDir(provider === "whatsapp" ? runtime.whatsappDataDir() : runtime.telegramDataDir(), account);
   } catch {
     throw new BridgeConnectError("token_unavailable");
   }
+  const port = provider === "whatsapp" ? await readWhatsAppPort(dir, account) : await readTelegramPort(dir, account);
+  if (!port) throw new BridgeConnectError("no_port");
+  const probe = runtime.probeBridge ?? probeBridgeLoopback;
+  if (!(await probe(port, signal))) throw new BridgeConnectError("not_running");
   try {
-    return { port, token: await runtime.loadTelegramToken(dir) };
+    const token = provider === "whatsapp" ? await runtime.loadWhatsAppToken(dir) : await runtime.loadTelegramToken(dir);
+    return { port, token };
   } catch {
     throw new BridgeConnectError("token_unavailable");
   }
@@ -107,7 +182,7 @@ type Deps = {
   /** The managers of the bridge providers' accounts. */
   bridges(pi: ExtensionAPI, access: ConfigAccess): BridgeAccounts[];
   /** Resolves a bridge's loopback port and API token for push notifications; omitted in tests that do not test notifications. */
-  connectEvents?(provider: NotifyProvider, account: string, config: Config): Promise<BridgeEndpoint>;
+  connectEvents?(provider: NotifyProvider, account: string, config: Config, signal?: AbortSignal): Promise<BridgeEndpoint>;
 };
 
 // The packages this one replaces for a provider; when one is loaded, this package steps aside for that provider.
@@ -162,7 +237,7 @@ function defaultDeps(): Deps {
       createGmailAccounts(pi, { agentDir, ...access, env: process.env }),
       createAsanaAccounts(pi, { agentDir, ...access, env: process.env }),
     ],
-    connectEvents: (provider, account, cfg) => resolveBridgeEndpoint(provider, account, cfg),
+    connectEvents: (provider, account, cfg, signal) => resolveBridgeEndpoint(provider, account, cfg, signal),
   };
 }
 
@@ -180,7 +255,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   const managedElsewhere = new Map<string, string>();
   const notifier: Notifier | undefined = deps.connectEvents
     ? createNotifier({
-        connect: (provider, account) => deps.connectEvents!(provider, account, config),
+        connect: (provider, account, signal) => deps.connectEvents!(provider, account, config, signal),
         emit: (message) => {
           // Notify-only: never starts a turn, never calls a tool.
           pi.sendMessage(message, { triggerTurn: false });

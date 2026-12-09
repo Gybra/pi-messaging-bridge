@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
-import type { AccountConfig, AccountSettings, BridgePaths, Config } from "./types/config.ts";
+import type { AccountConfig, AccountSettings, BridgePaths, Config, SaveConfigOptions } from "./types/config.ts";
 import type { Operation, ProviderId } from "./types/provider.ts";
 
 export const PROVIDER_IDS = ["whatsapp", "telegram", "gmail", "asana"] as const;
@@ -54,18 +54,7 @@ export async function loadConfig(path: string): Promise<Config> {
 /** Formats a validated config exactly as saveConfig writes it. */
 export const serializeConfig = (config: Config): string => `${JSON.stringify(config, null, 2)}\n`;
 
-export type SaveConfigOptions = {
-  expectedRaw?: string | null;
-  /** Runs inside the config lock only after expectedRaw matches, before replacing the file. */
-  beforeCommit?: () => Promise<void>;
-  /** Runs inside the config lock if replacing the file fails after beforeCommit succeeded. */
-  rollback?: () => Promise<void>;
-  /** Runs inside the config lock immediately after the file is replaced. */
-  afterCommit?: () => Promise<void>;
-};
-
 const LOCK_TIMEOUT_MS = 5_000;
-const STALE_LOCK_MS = 30_000;
 
 async function readRawIfExists(path: string): Promise<string | null> {
   try {
@@ -76,11 +65,13 @@ async function readRawIfExists(path: string): Promise<string | null> {
   }
 }
 
-async function withConfigLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
+// Fail-closed cross-process lock: never unlinks another holder's lockfile, so a paused owner or
+// concurrent contenders can never break a live lock and commit twice against one snapshot.
+async function withConfigLock<T>(path: string, fn: () => Promise<T>, lockTimeoutMs = LOCK_TIMEOUT_MS): Promise<T> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const lockPath = `${path}.lock`;
   const nonce = `${process.pid}:${randomBytes(8).toString("hex")}\n`;
-  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  const deadline = Date.now() + lockTimeoutMs;
   for (;;) {
     try {
       const handle = await open(lockPath, "wx", 0o600);
@@ -95,16 +86,9 @@ async function withConfigLock<T>(path: string, fn: () => Promise<T>): Promise<T>
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      try {
-        const info = await stat(lockPath);
-        if (Date.now() - info.mtimeMs > STALE_LOCK_MS) {
-          await rm(lockPath, { force: true }).catch(() => undefined);
-          continue;
-        }
-      } catch (statError) {
-        if ((statError as NodeJS.ErrnoException).code === "ENOENT") continue;
+      if (Date.now() >= deadline) {
+        throw new Error(`${path} is locked by another session (lock file: ${lockPath}); wait and try again, or remove the lock file if no other Pi session is running`);
       }
-      if (Date.now() >= deadline) throw new Error(`${path} is busy in another session; try again`);
       await new Promise((r) => setTimeout(r, 10 + Math.floor(Math.random() * 15)));
     }
   }
@@ -123,53 +107,65 @@ function assertSnapshot(path: string, current: string | null, expectedRaw: strin
 }
 
 /** Runs work while holding the cross-process config lock only if the file still matches expectedRaw. */
-export async function runWithConfigSnapshot<T>(path: string, expectedRaw: string | null, fn: () => Promise<T>): Promise<T> {
-  return withConfigLock(path, async () => {
-    assertSnapshot(path, await readRawIfExists(path), expectedRaw);
-    return fn();
-  });
+export async function runWithConfigSnapshot<T>(path: string, expectedRaw: string | null, fn: () => Promise<T>, options?: { lockTimeoutMs?: number }): Promise<T> {
+  return withConfigLock(
+    path,
+    async () => {
+      assertSnapshot(path, await readRawIfExists(path), expectedRaw);
+      return fn();
+    },
+    options?.lockTimeoutMs,
+  );
 }
 
 /** Deletes the settings file under the cross-process lock, checking expectedRaw when given. */
-export async function removeConfigFile(path: string, options?: { expectedRaw?: string | null }): Promise<void> {
-  await withConfigLock(path, async () => {
-    if (options && "expectedRaw" in options) {
-      assertSnapshot(path, await readRawIfExists(path), options.expectedRaw ?? null);
-    }
-    await rm(path, { force: true });
-  });
+export async function removeConfigFile(path: string, options?: { expectedRaw?: string | null; lockTimeoutMs?: number }): Promise<void> {
+  await withConfigLock(
+    path,
+    async () => {
+      if (options && "expectedRaw" in options) {
+        assertSnapshot(path, await readRawIfExists(path), options.expectedRaw ?? null);
+      }
+      await rm(path, { force: true });
+    },
+    options?.lockTimeoutMs,
+  );
 }
 
 /** Writes the settings atomically under a cross-process lock, readable only by the user. The file never holds secrets. */
 export async function saveConfig(path: string, config: Config, options?: SaveConfigOptions): Promise<void> {
   const problem = configProblem(config);
   if (problem) throw new Error(`refusing to save an invalid config: ${problem}`);
-  await withConfigLock(path, async () => {
-    if (options && "expectedRaw" in options) {
-      assertSnapshot(path, await readRawIfExists(path), options.expectedRaw ?? null);
-    }
-    let beforeRan = false;
-    if (options?.beforeCommit) {
-      await options.beforeCommit();
-      beforeRan = true;
-    }
-    const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
-    try {
-      await writeFile(tmp, serializeConfig(config), { mode: 0o600, flag: "wx" });
-      await rename(tmp, path);
-    } catch (error) {
-      await rm(tmp, { force: true }).catch(() => undefined);
-      if (beforeRan && options?.rollback) {
-        try {
-          await options.rollback();
-        } catch (undo) {
-          throw new Error(`${(error as Error).message} (rollback failed: ${(undo as Error).message})`);
-        }
+  await withConfigLock(
+    path,
+    async () => {
+      if (options && "expectedRaw" in options) {
+        assertSnapshot(path, await readRawIfExists(path), options.expectedRaw ?? null);
       }
-      throw error;
-    }
-    if (options?.afterCommit) await options.afterCommit();
-  });
+      let beforeRan = false;
+      if (options?.beforeCommit) {
+        await options.beforeCommit();
+        beforeRan = true;
+      }
+      const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+      try {
+        await writeFile(tmp, serializeConfig(config), { mode: 0o600, flag: "wx" });
+        await rename(tmp, path);
+      } catch (error) {
+        await rm(tmp, { force: true }).catch(() => undefined);
+        if (beforeRan && options?.rollback) {
+          try {
+            await options.rollback();
+          } catch (undo) {
+            throw new Error(`${(error as Error).message} (rollback failed: ${(undo as Error).message})`);
+          }
+        }
+        throw error;
+      }
+      if (options?.afterCommit) await options.afterCommit();
+    },
+    options?.lockTimeoutMs,
+  );
 }
 
 export function accountSettings(config: Config, provider: ProviderId, account: string): AccountSettings {

@@ -277,8 +277,8 @@ Pi constraint: `ctx.executeTool` exists only inside a running tool (`extensions.
 
 | Provider | Source | Traffic | How it connects |
 |---|---|---|---|
-| WhatsApp | Push: whatsapp-mcp `GET /api/events` (events protocol v1, NDJSON over the loopback API) | Local only | Bridge path from this package's config, token file of the account's instance read with pi-tg's ownership/permission checks, port from `status --json` (`api_port`) |
-| Telegram | Push: tg-mcp `GET /api/events` (same protocol, Telegram identifiers) | Local only | Same |
+| WhatsApp | Push: whatsapp-mcp `GET /api/events` (events protocol v1, NDJSON over the loopback API) | Local only | Bridge path from this package's config, port from the instance's private data dir (`8080` for default, `api-port` for named instances), unauthenticated loopback preflight before loading `api-token` with pi-tg's ownership/permission checks |
+| Telegram | Push: tg-mcp `GET /api/events` (same protocol, Telegram identifiers) | Local only | Same (`api_port` from the instance's private `config.json`, defaulting to `8081` for default) |
 | Asana | **None.** Not planned | – | – |
 | Gmail | **Deferred.** Later: poll `users.history.list` every 5 min (minimum 2) with `format=metadata` | Google | Needs direct API access (D8) |
 

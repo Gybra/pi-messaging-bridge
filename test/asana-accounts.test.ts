@@ -168,6 +168,27 @@ test("connect rolls back a written secret on uncommitted save failure (even with
   assert.match(rotated.notices.at(-1)!, /could not be saved \(disk full\)\. Nothing was changed\./);
   assert.equal(readFileSync(join(env.agentDir, SECRETS_DIR, "default.json"), "utf8"), original);
 
+  // If rollback itself fails after commit failure, warn the user instead of claiming "Nothing was changed."
+  const rollbackEnv = setupAccounts({ version: 1, accounts: [] }, {});
+  await rollbackEnv.accounts.connect(fakeCtx({ input: [CLIENT_ID], secret: [SECRET_VALUE] }).ctx, "default");
+  const rollbackBroken = createAsanaAccounts(rollbackEnv.pi as never, {
+    agentDir: rollbackEnv.agentDir,
+    config: rollbackEnv.config,
+    save: async (_next, hooks) => {
+      await runSaveHooks(hooks, async () => {
+        const { rmSync } = await import("node:fs");
+        rmSync(join(rollbackEnv.agentDir, SECRETS_DIR), { recursive: true, force: true });
+        writeFileSync(join(rollbackEnv.agentDir, SECRETS_DIR), "not-a-folder");
+        throw new Error("disk full");
+      });
+    },
+    env: {},
+  });
+  const brokenFlow = fakeCtx({ input: [""], secret: ["broken0123456789abcdef0123456789"] });
+  await rollbackBroken.connect(brokenFlow.ctx, "default");
+  assert.match(brokenFlow.notices.at(-1)!, /saved secret could not be put back.*Check the setup/);
+  assert.doesNotMatch(brokenFlow.notices.at(-1)!, /Nothing was changed/);
+
   // Snapshot conflict before beforeCommit -> another session's winning credentials are never overwritten or rolled back.
   const winnerSecret = JSON.stringify({ clientId: OTHER_ID, clientSecret: "winner0123456789abcdef0123456789" });
   writeFileSync(join(env.agentDir, SECRETS_DIR, "default.json"), winnerSecret, { mode: 0o600 });

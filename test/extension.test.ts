@@ -308,34 +308,89 @@ test("in-session notifications start on session_start, send with triggerTurn: fa
   }
 });
 
-test("resolveBridgeEndpoint requires running=true and propagates dataDir failures instead of reading cwd", async () => {
-  let tokenLoaded = false;
-  const cfg = { version: 1 as const, accounts: [], bridges: { whatsapp: "/opt/whatsapp-mcp", telegram: "/opt/tg-mcp" } };
-  await assert.rejects(
-    resolveBridgeEndpoint("whatsapp", "default", cfg, {
-      whatsappStatus: async () => ({ running: false, api_port: 8080 }),
-      whatsappDataDir: () => "/tmp/unused",
-      loadWhatsAppToken: async () => ((tokenLoaded = true), randomBytes(32)),
-      telegramStatus: async () => ({ running: false, api_port: 9000 }),
-      telegramDataDir: () => "/tmp/unused",
-      loadTelegramToken: async () => ((tokenLoaded = true), randomBytes(32)),
-    }),
-    (err: unknown) => err instanceof BridgeConnectError && err.code === "not_running",
-  );
-  assert.equal(tokenLoaded, false, "token must never be loaded when bridge is stopped");
+test("resolveBridgeEndpoint probes unauthenticated guard before loading token and rejects unrelated servers or missing dataDir", async () => {
+  // 1. Unrelated HTTP server on loopback: must fail preflight with ZERO Authorization headers and ZERO token loads.
+  const unrelatedHeaders: (string | undefined)[] = [];
+  const unrelated = createServer((req, res) => {
+    unrelatedHeaders.push(req.headers.authorization);
+    // Even a generic 401 without bridge headers / Origin 403 must be rejected!
+    res.writeHead(401, { "Content-Type": "application/json" });
+    res.end('{"error":"unauthorized"}');
+  });
+  await new Promise<void>((r) => unrelated.listen(0, "127.0.0.1", r));
+  const unrelatedPort = (unrelated.address() as AddressInfo).port;
 
-  await assert.rejects(
-    resolveBridgeEndpoint("telegram", "default", cfg, {
-      whatsappStatus: async () => ({ running: true, api_port: 8080 }),
-      whatsappDataDir: () => { throw new Error("HOME unset"); },
-      loadWhatsAppToken: async () => ((tokenLoaded = true), randomBytes(32)),
-      telegramStatus: async () => ({ running: true, api_port: 9000 }),
-      telegramDataDir: () => { throw new Error("HOME unset"); },
-      loadTelegramToken: async () => ((tokenLoaded = true), randomBytes(32)),
-    }),
-    (err: unknown) => err instanceof BridgeConnectError && err.code === "token_unavailable",
-  );
-  assert.equal(tokenLoaded, false, "dataDir error must not fall back to empty path / cwd");
+  // 2. Real bridge-shaped guard (401 without token, 403 with Origin, no-store + nosniff + {"error":"unauthorized"}).
+  const bridgeHeaders: (string | undefined)[] = [];
+  const bridgeLike = createServer((req, res) => {
+    bridgeHeaders.push(req.headers.authorization);
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Type", "application/json");
+    res.writeHead(req.headers.origin ? 403 : 401);
+    res.end('{"error":"unauthorized"}');
+  });
+  await new Promise<void>((r) => bridgeLike.listen(0, "127.0.0.1", r));
+  const bridgePort = (bridgeLike.address() as AddressInfo).port;
+
+  try {
+    const tgRoot = mkdtempSync(join(tmpdir(), "pmb-tg-probe-"));
+    const tgUnrelatedDir = join(tgRoot, "tg-mcp-unrelated");
+    const tgBridgeDir = join(tgRoot, "tg-mcp-live");
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(tgUnrelatedDir, { recursive: true, mode: 0o700 });
+    mkdirSync(tgBridgeDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(tgUnrelatedDir, "config.json"), JSON.stringify({ api_port: unrelatedPort }), { mode: 0o600 });
+    writeFileSync(join(tgBridgeDir, "config.json"), JSON.stringify({ api_port: bridgePort }), { mode: 0o600 });
+
+    const cfg = { version: 1 as const, accounts: [], bridges: { whatsapp: "/opt/whatsapp-mcp", telegram: "/opt/tg-mcp" } };
+    let tokenLoaded = false;
+    const tok = randomBytes(32);
+
+    // Unrelated server -> fails preflight before loading token or sending Authorization.
+    await assert.rejects(
+      resolveBridgeEndpoint("telegram", "unrelated", cfg, undefined, {
+        whatsappDataDir: () => join(tgRoot, "whatsapp-mcp"),
+        loadWhatsAppToken: async () => ((tokenLoaded = true), tok),
+        telegramDataDir: () => join(tgRoot, "tg-mcp"),
+        loadTelegramToken: async () => ((tokenLoaded = true), tok),
+      }),
+      (err: unknown) => err instanceof BridgeConnectError && err.code === "not_running",
+    );
+    assert.equal(tokenLoaded, false, "token must never be loaded when preflight fails");
+    assert.ok(unrelatedHeaders.length >= 1 && unrelatedHeaders.every((h) => h === undefined), "no Authorization header sent during preflight");
+
+    // Bridge-shaped guard -> passes unauthenticated preflight, then loads token.
+    const ep = await resolveBridgeEndpoint("telegram", "live", cfg, undefined, {
+      whatsappDataDir: () => join(tgRoot, "whatsapp-mcp"),
+      loadWhatsAppToken: async () => tok,
+      telegramDataDir: () => join(tgRoot, "tg-mcp"),
+      loadTelegramToken: async () => ((tokenLoaded = true), tok),
+    });
+    assert.equal(ep.port, bridgePort);
+    assert.equal(tokenLoaded, true);
+    assert.ok(bridgeHeaders.length === 2 && bridgeHeaders.every((h) => h === undefined), "both preflight probes carry no token");
+
+    // Throwing dataDir() -> rejects with token_unavailable without falling back to cwd.
+    tokenLoaded = false;
+    await assert.rejects(
+      resolveBridgeEndpoint("whatsapp", "default", cfg, undefined, {
+        whatsappDataDir: () => { throw new Error("HOME unset"); },
+        loadWhatsAppToken: async () => ((tokenLoaded = true), tok),
+        telegramDataDir: () => { throw new Error("HOME unset"); },
+        loadTelegramToken: async () => ((tokenLoaded = true), tok),
+      }),
+      (err: unknown) => err instanceof BridgeConnectError && err.code === "token_unavailable",
+    );
+    assert.equal(tokenLoaded, false, "dataDir error must not fall back to cwd");
+  } finally {
+    unrelated.closeAllConnections?.();
+    bridgeLike.closeAllConnections?.();
+    await Promise.all([
+      new Promise<void>((r) => unrelated.close(() => r())),
+      new Promise<void>((r) => bridgeLike.close(() => r())),
+    ]);
+  }
 });
 
 test("revoking notifications stops watchers synchronously before registration, and unreadable reload blocks writes", async () => {

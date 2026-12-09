@@ -327,6 +327,26 @@ test("a secret is used only with its own Client ID, and a failed save keeps the 
   await notSaved.connect(rotated.ctx, "default");
   assert.match(rotated.notices.at(-1)!, /could not be saved \(disk full\)\. Nothing was changed\./);
   assert.equal(readFileSync(join(same.agentDir, SECRETS_DIR, "default.json"), "utf8"), kept);
+
+  // If rollback itself fails after commit failure, warn the user instead of claiming "Nothing was changed."
+  const rollbackBroken = createGmailAccounts(same.pi as never, {
+    agentDir: same.agentDir,
+    downloads: same.downloads,
+    config: same.config,
+    save: async (_next, hooks) => {
+      await runSaveHooks(hooks, async () => {
+        const { rmSync } = await import("node:fs");
+        rmSync(join(same.agentDir, SECRETS_DIR), { recursive: true, force: true });
+        writeFileSync(join(same.agentDir, SECRETS_DIR), "not-a-folder");
+        throw new Error("disk full");
+      });
+    },
+    env: {},
+  });
+  const brokenFlow = fakeCtx({ input: [clientFile(same.downloads, "client_secret_broken.json", "installed", "GOCSPX-brokensecret01234")] });
+  await rollbackBroken.connect(brokenFlow.ctx, "default");
+  assert.match(brokenFlow.notices.at(-1)!, /saved secret could not be put back.*Check the setup/);
+  assert.doesNotMatch(brokenFlow.notices.at(-1)!, /Nothing was changed/);
 });
 
 test("disconnecting deletes the secret once the account is saved as gone, even if Pi's refresh fails", { skip: process.platform === "win32" }, async () => {

@@ -622,3 +622,138 @@ test("older bridge answering 404 stops without auto-retrying, and restarts on re
     await bridge.close();
   }
 });
+
+test("watcher stopped or removed during pending connect() never opens a stream", async () => {
+  let httpRequests = 0;
+  const bridge = await startFakeBridge((_req, res) => {
+    httpRequests++;
+    res.writeHead(200).end();
+  });
+  let resolveConnect!: (ep: { port: number; token: Uint8Array }) => void;
+  const notifier = createNotifier({
+    connect: () => new Promise((r) => (resolveConnect = r)),
+    emit: () => {},
+  });
+  try {
+    notifier.sync([{ provider: "whatsapp", account: "default", bridgePath: "/opt/whatsapp-mcp" }]);
+    await waitFor(() => Boolean(resolveConnect));
+    // Remove account while connect() is still pending, then resolve connect().
+    notifier.sync([]);
+    resolveConnect({ port: bridge.port, token: TOKEN });
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(httpRequests, 0, "account removal during connect must never open a stream");
+
+    // Same for stop() while connect() is pending.
+    resolveConnect = undefined as never;
+    notifier.sync([{ provider: "telegram", account: "default", bridgePath: "/opt/tg-mcp" }]);
+    await waitFor(() => Boolean(resolveConnect));
+    notifier.stop();
+    resolveConnect({ port: bridge.port, token: TOKEN });
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(httpRequests, 0, "stop() during connect must never open a stream");
+  } finally {
+    notifier.stop();
+    await bridge.close();
+  }
+});
+
+test("failed first baseline still catches up new messages on reconnect, including same-second timestamps", async () => {
+  let connections = 0;
+  // Floor to whole second, matching tg-mcp's time.Unix(..., 0) precision.
+  const sameSecondIso = new Date(Math.floor(Date.now() / 1000) * 1000).toISOString();
+
+  const bridge = await startFakeBridge((req, res) => {
+    if (req.method === "GET" && req.url === "/api/events") {
+      connections++;
+      res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+      res.write('{"type":"state","state":"online","connected":true}\n');
+      if (connections === 1) setTimeout(() => res.end(), 50);
+      return;
+    }
+    if (req.method === "POST" && req.url === "/api/read/list_chats") {
+      if (connections === 1) {
+        // Initial baseline fails!
+        res.writeHead(500).end("boom");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        chats: [
+          { chat_id: "user:1", name: "Old", last_message: { message_id: "old", text: "yesterday", outgoing: false, date: "2026-01-01T00:00:00Z" } },
+          { chat_id: "user:2", name: "Ada", last_message: { message_id: "new-sec", sender_name: "Ada", text: "Same-second outage msg", outgoing: false, date: sameSecondIso } },
+        ],
+      }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  const emitted: Emitted[] = [];
+  const notifier = createNotifier({
+    connect: async () => ({ port: bridge.port, token: TOKEN }),
+    emit: (m) => emitted.push(m),
+    reconnectMs: 25,
+  });
+
+  try {
+    notifier.sync([{ provider: "telegram", account: "default" }]);
+    await waitFor(() => emitted.length === 1);
+    assert.equal(emitted[0].details.messageId, "new-sec");
+    assert.match(emitted[0].content, /Same-second outage msg/);
+  } finally {
+    notifier.stop();
+    await bridge.close();
+  }
+});
+
+test("changing bridgePath restarts an active watcher and closes the previous stream", async () => {
+  let oldClosed = false;
+  let oldOpen = false;
+  let newStream: ServerResponse | undefined;
+
+  const bridgeA = await startFakeBridge((req, res) => {
+    if (req.url === "/api/events") {
+      oldOpen = true;
+      res.on("close", () => (oldClosed = true));
+      res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+      res.write('{"type":"state","state":"online","connected":true}\n');
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify([]));
+  });
+  const bridgeB = await startFakeBridge((req, res) => {
+    if (req.url === "/api/events") {
+      newStream = res;
+      res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+      res.write('{"type":"state","state":"online","connected":true}\n');
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    if (req.url === "/api/read/list_chats") return void res.end(JSON.stringify([]));
+    res.end(JSON.stringify({ jid: "b@s.whatsapp.net", name: "BridgeB", last_message: { id: "mb1", content: "From B", is_from_me: false } }));
+  });
+
+  let activeBridge: "A" | "B" = "A";
+  const emitted: Emitted[] = [];
+  const notifier = createNotifier({
+    connect: async () => ({ port: activeBridge === "A" ? bridgeA.port : bridgeB.port, token: TOKEN }),
+    emit: (m) => emitted.push(m),
+  });
+
+  try {
+    notifier.sync([{ provider: "whatsapp", account: "default", bridgePath: "/opt/a/whatsapp-mcp" }]);
+    await waitFor(() => oldOpen);
+
+    activeBridge = "B";
+    notifier.sync([{ provider: "whatsapp", account: "default", bridgePath: "/opt/b/whatsapp-mcp" }]);
+    await waitFor(() => oldClosed && Boolean(newStream));
+    newStream!.write('{"type":"message","chat_jid":"b@s.whatsapp.net","id":"mb1","timestamp":"2026-12-09T12:00:00Z","is_from_me":false}\n');
+    await waitFor(() => emitted.length === 1);
+    assert.match(emitted[0].content, /From B/);
+  } finally {
+    notifier.stop();
+    await bridgeA.close();
+    await bridgeB.close();
+  }
+});

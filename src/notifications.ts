@@ -8,7 +8,7 @@ import { BRIDGE_STATES as WA_STATES } from "./bridges/whatsapp/bridge-client.ts"
 import { STATES as TG_STATES } from "./bridges/telegram/bridge-cli.ts";
 import { escapeReviewText } from "./bridges/telegram/review.ts";
 import { untrusted } from "./envelope.ts";
-import type { BridgeEndpoint, BridgeEvent, NotificationDetails, NotificationTarget, Notifier, NotifierDeps, NotifyProvider } from "./types/notifications.ts";
+import type { BridgeEndpoint, BridgeEvent, ConnectErrorCode, NotificationDetails, NotificationTarget, Notifier, NotifierDeps, NotifyProvider } from "./types/notifications.ts";
 
 export const NOTIFICATION_CUSTOM_TYPE = "pi-messaging-bridge:notification";
 
@@ -26,8 +26,6 @@ const DEFAULT_MAX_RECONNECT_MS = 60_000;
 const DEFAULT_STABLE_MS = 30_000;
 const DEFAULT_IDLE_TIMEOUT_MS = 75_000; // 3x the bridges' 25s ping interval
 const DEFAULT_READ_TIMEOUT_MS = 10_000;
-
-export type ConnectErrorCode = "not_configured" | "not_running" | "no_port" | "token_unavailable" | "status_unavailable";
 
 const CONNECT_MESSAGES: Record<ConnectErrorCode, string> = {
   not_configured: "bridge not configured",
@@ -441,8 +439,9 @@ export function createNotifier(deps: NotifierDeps): Notifier {
   function startWatcher(watcher: Watcher): void {
     const { signal } = watcher.controller;
     signal.addEventListener("abort", () => watcher.readController.abort(), { once: true });
-    const startedAt = Date.now();
-    let seeded = false;
+    // Bridges emit second-resolution timestamps (e.g. tg-mcp time.Unix(..., 0)); floor to match wire precision.
+    const startedAtSec = Math.floor(Date.now() / 1000) * 1000;
+    let sawFirstStream = false;
     let backoff = initialBackoff;
 
     const emitOne = (conversationId: string, messageId: string, timestamp: string | undefined, preview: { chatName: string; sender?: string; text?: string; media?: string }) => {
@@ -471,18 +470,20 @@ export function createNotifier(deps: NotifierDeps): Notifier {
       while (!signal.aborted) {
         let endpoint: BridgeEndpoint;
         try {
-          endpoint = await deps.connect(watcher.target.provider, watcher.target.account);
+          endpoint = await deps.connect(watcher.target.provider, watcher.target.account, signal);
         } catch (error) {
+          if (signal.aborted) return;
           const reason = error instanceof BridgeConnectError ? CONNECT_MESSAGES[error.code] : "bridge unavailable";
           watcher.state = `Notifications: waiting for bridge (${reason})`;
           if (!(await sleep(backoff, signal))) return;
           backoff = Math.min(backoff * 2, maxBackoff);
           continue;
         }
+        // Check immediately after the await so a watcher stopped mid-connect never opens a stream.
+        if (signal.aborted) return;
 
         const connController = new AbortController();
-        const abortConn = () => connController.abort();
-        signal.addEventListener("abort", abortConn, { once: true });
+        const connSignal = AbortSignal.any([signal, connController.signal]);
         const pending: QueueTask[] = [];
         const pendingKeys = new Set<string>();
         let overflowed = false;
@@ -491,8 +492,8 @@ export function createNotifier(deps: NotifierDeps): Notifier {
 
         const runCatchUp = async (isReconnect: boolean) => {
           try {
-            const chats = await readRecent(endpoint, watcher, connController.signal);
-            if (connController.signal.aborted) return;
+            const chats = await readRecent(endpoint, watcher, connSignal);
+            if (connSignal.aborted) return;
             for (const c of chats) {
               if (!c.conversationId || !c.messageId) continue;
               const dedupKey = `${watcher.target.provider}\0${watcher.target.account}\0${c.conversationId}\0${c.messageId}`;
@@ -506,13 +507,12 @@ export function createNotifier(deps: NotifierDeps): Notifier {
                 continue;
               }
               const ms = c.timestamp ? Date.parse(c.timestamp) : NaN;
-              if (!Number.isNaN(ms) && ms < startedAt) {
+              if (!Number.isNaN(ms) && ms < startedAtSec) {
                 addBounded(delivered, dedupKey);
                 continue;
               }
               emitOne(c.conversationId, c.messageId, c.timestamp, { chatName: c.chatName, sender: c.sender, text: c.text, media: c.media });
             }
-            seeded = true;
           } catch {
             // Catch-up is best effort; live events still arrive on the open stream.
           }
@@ -521,7 +521,7 @@ export function createNotifier(deps: NotifierDeps): Notifier {
         const pump = async () => {
           draining = true;
           try {
-            while (!connController.signal.aborted && pending.length > 0) {
+            while (!connSignal.aborted && pending.length > 0) {
               const task = pending.shift()!;
               if (task.kind === "catchup") {
                 if (task.isReconnect) overflowed = false;
@@ -529,9 +529,9 @@ export function createNotifier(deps: NotifierDeps): Notifier {
                 continue;
               }
               pendingKeys.delete(task.dedupKey);
-              if (connController.signal.aborted || delivered.has(task.dedupKey)) continue;
+              if (connSignal.aborted || delivered.has(task.dedupKey)) continue;
               if (!allowed(watcher.target, task.conversationId)) continue;
-              const preview = await fetchPreview(endpoint, watcher, task.conversationId, task.messageId, connController.signal);
+              const preview = await fetchPreview(endpoint, watcher, task.conversationId, task.messageId, connSignal);
               if (preview) emitOne(task.conversationId, task.messageId, task.timestamp, preview);
             }
           } finally {
@@ -540,7 +540,7 @@ export function createNotifier(deps: NotifierDeps): Notifier {
         };
 
         const enqueue = (task: QueueTask) => {
-          if (connController.signal.aborted) return;
+          if (connSignal.aborted) return;
           if (task.kind === "catchup") {
             if (!pending.some((t) => t.kind === "catchup" && t.isReconnect === task.isReconnect)) pending.push(task);
           } else {
@@ -567,7 +567,7 @@ export function createNotifier(deps: NotifierDeps): Notifier {
         let sawState = false;
         let connectedAt: number | undefined;
         try {
-          await streamEvents(endpoint, watcher.target.provider, connController.signal, idleTimeoutMs, (event) => {
+          await streamEvents(endpoint, watcher.target.provider, connSignal, idleTimeoutMs, (event) => {
             if (event.type === "ping") {
               if (connectedAt !== undefined && Date.now() - connectedAt >= stableMs) backoff = initialBackoff;
               return;
@@ -577,7 +577,9 @@ export function createNotifier(deps: NotifierDeps): Notifier {
               if (!sawState) {
                 sawState = true;
                 connectedAt = Date.now();
-                enqueue({ kind: "catchup", isReconnect: seeded });
+                const isReconnect = sawFirstStream;
+                sawFirstStream = true;
+                enqueue({ kind: "catchup", isReconnect });
               }
               return;
             }
@@ -603,14 +605,12 @@ export function createNotifier(deps: NotifierDeps): Notifier {
           if (signal.aborted) return;
           if (error instanceof UnsupportedEventsError) {
             watcher.stoppedUnsupported = true;
-            watcher.state = "Notifications: bridge does not support /api/events — update the bridge in Check the setup";
+            watcher.state = "Notifications: bridge does not support /api/events — update the bridge binary, then run Check the setup to reconnect";
             return; // Older bridge release: no automatic retry, no polling fallback.
           }
           if (connectedAt !== undefined && Date.now() - connectedAt >= stableMs) backoff = initialBackoff;
           const code = error instanceof StreamError ? error.code : "unreachable";
           watcher.state = `Notifications: reconnecting (${code})`;
-        } finally {
-          signal.removeEventListener("abort", abortConn);
         }
         if (!(await sleep(backoff, signal))) return;
         backoff = Math.min(backoff * 2, maxBackoff);
@@ -645,7 +645,8 @@ export function createNotifier(deps: NotifierDeps): Notifier {
         if (existing) {
           const pathChanged = existing.target.bridgePath !== target.bridgePath;
           const narrowed = allowlistNarrowed(existing.target.readFrom, target.readFrom);
-          if (existing.stoppedUnsupported && pathChanged) {
+          if (pathChanged) {
+            // Restart on any bridgePath change so active, connecting, or stopped-404 watchers switch cleanly.
             existing.controller.abort();
             watchers.delete(k);
             spawn(target);
