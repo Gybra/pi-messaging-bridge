@@ -18,6 +18,8 @@ type Disconnect = {
   dataDir: string;
   /** The account's MCP server name. */
   server: string;
+  /** Why the downloaded bridge is deleted too, for the last account. */
+  deletes?: string;
 };
 
 const KEEP = "Keep local data (recommended): the WhatsApp session, message history and downloads stay on this computer";
@@ -72,6 +74,7 @@ export async function disconnectWhatsApp(ctx: ExtensionContext, d: Disconnect, f
     bridge ? `• Stop this account's WhatsApp bridge and remove its start-at-login service.` : `• The bridge cannot be stopped from Pi: ${problem}.`,
     `• Stop using the account in Pi (MCP server "${d.server}").`,
     "• Leave your mcp.json files and the other accounts unchanged.",
+    ...(d.deletes ? [`• ${d.deletes}`] : []),
   ];
   const cancelled = () => {
     ctx.ui.notify("Nothing was changed.", "info");

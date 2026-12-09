@@ -9,7 +9,7 @@ import { toolPrefix } from "../../registry.ts";
 import type { BridgeAccounts } from "../../types/bridges.ts";
 import type { ApprovalController, BridgeClient, SessionSigner, WhatsAppDeps } from "../../types/whatsapp.ts";
 import { DEFAULT_ACCOUNT, instanceArgs, instanceDir, serverName } from "../instance.ts";
-import { deleteDownloadedBridge } from "../removal.ts";
+import { deleteDownloadedBridge, downloadedBridgeDir } from "../removal.ts";
 import { createApprovalController, isOutgoingWhatsAppCall } from "./approval.ts";
 import { bridgeStatus, pairPi, runBridgeCommand, startLink } from "./bridge-cli.ts";
 import { protectedWhatsAppCall } from "./guard.ts";
@@ -224,9 +224,12 @@ export function createWhatsAppAccounts(pi: ExtensionAPI, deps: WhatsAppDeps): Br
       if (!interactive(ctx)) return ctx.ui.notify("Disconnecting WhatsApp needs Pi's interactive terminal.", "error");
       const path = bridgePath();
       try {
+        const last = !accounts().some((a) => a.account !== account);
+        const doomed = last ? downloadedBridgeDir(path, installDir, replaced) : undefined;
+        const deletes = doomed ? `This is the last WhatsApp account, so the bridge downloaded in ${doomed} is deleted too${doomed === replaced.installDir ? ", with pi-whatsapp's settings that point to it" : ""}.` : undefined;
         const done = await disconnectWhatsApp(
           ctx,
-          { agentDir: deps.agentDir, account, bridgePath: path, dataDir: dataDir(account), server: serverName("whatsapp", account) },
+          { agentDir: deps.agentDir, account, bridgePath: path, dataDir: dataDir(account), server: serverName("whatsapp", account), deletes },
           () => forget(account),
         );
         if (!done) return;
@@ -244,23 +247,23 @@ export function createWhatsAppAccounts(pi: ExtensionAPI, deps: WhatsAppDeps): Br
 
     async uninstall(ctx, choices) {
       const path = bridgePath();
-      const problem = path ? await checkBridgeExecutable(path) : "no bridge is configured";
-      const left: string[] = [];
       const all = accounts();
+      const problem = !all.length ? undefined : path ? await checkBridgeExecutable(path) : "no bridge is configured";
+      if (problem || (all.length && !path)) {
+        return [`The WhatsApp bridge cannot be run (${problem}), so its accounts were kept: fix it with "Check the setup" on an account, or disconnect the accounts one by one.`];
+      }
+      const left: string[] = [];
       for (const { account } of all) {
-        if (path && !problem) {
-          const outcome = await uninstallBridge(ctx, path, account, choices.purge);
-          if (!outcome.ok) return [...left, `The WhatsApp account "${account}" could not be stopped (${outcome.error}): it and the WhatsApp accounts after it were kept.`];
-        } else {
-          left.push(`If the bridge of the WhatsApp account "${account}" is still running, stop it in a terminal with: whatsapp-mcp ${[...instanceArgs(account), "uninstall"].join(" ")}`);
-        }
+        const outcome = await uninstallBridge(ctx, path!, account, choices.purge);
+        if (!outcome.ok) return [...left, `The WhatsApp account "${account}" could not be stopped (${outcome.error}): it and the WhatsApp accounts after it were kept.`];
+        // What is on disk, not what was asked: the bridge keeps the data when its purge is declined.
         const dir = dataDir(account);
-        if ((problem || !choices.purge) && dir && existsSync(dir)) left.push(`The WhatsApp data of "${account}" is kept in ${dir}.`);
+        if (dir && existsSync(dir)) left.push(`The WhatsApp data of "${account}" is kept in ${dir}.`);
         await forget(account);
         await deps.save(withoutAccount(deps.config(), "whatsapp", account));
       }
+      await deleteDownloadedBridge(path, installDir, replaced); // first, so a failure keeps the path for a retry
       await deps.save(withBridge(deps.config(), "whatsapp", undefined));
-      await deleteDownloadedBridge(path, installDir, replaced);
       return all.length ? [...left, UNLINK] : left;
     },
 

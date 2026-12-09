@@ -33,11 +33,11 @@ function ui(selects: (string | undefined)[], inputs: (string | undefined)[] = []
   };
 }
 
-function env(config: Config, managedElsewhere = new Map<string, string>(), failing = false) {
+function env(config: Config, managedElsewhere = new Map<string, string>(), failing = false, configProblem?: string) {
   let current = config;
   const calls: string[] = [];
-  const bridge: BridgeAccounts = {
-    provider: "whatsapp",
+  const bridge = (provider: "whatsapp" | "telegram"): BridgeAccounts => ({
+    provider,
     register: async () => {},
     approve: async () => undefined,
     connect: async (ctx, account) => {
@@ -51,23 +51,24 @@ function env(config: Config, managedElsewhere = new Map<string, string>(), faili
       current = { ...current, accounts: current.accounts.filter((a) => a.account !== account) };
     },
     uninstall: async (_ctx, choices) => {
-      calls.push(`uninstall ${JSON.stringify(choices)}`);
-      if (failing) return ["The WhatsApp account \"work\" could not be stopped (boom): it and the WhatsApp accounts after it were kept."];
-      current = { ...current, accounts: current.accounts.filter((a) => a.provider !== "whatsapp") };
-      return ["Data kept."];
+      calls.push(`uninstall ${provider} ${JSON.stringify(choices)}`);
+      if (failing && provider === "whatsapp") return ["The WhatsApp account \"work\" could not be stopped (boom): it and the WhatsApp accounts after it were kept."];
+      current = { ...current, accounts: current.accounts.filter((a) => a.provider !== provider) };
+      return provider === "whatsapp" ? ["Data kept."] : [];
     },
     status: async (account) => `status of ${account}`,
     shutdown: async () => {},
     guard: () => undefined,
-  };
+  });
   const registry = createRegistry([fakeProvider], { toolNames: () => ["mcp__whatsapp__list_chats"], config: () => current, enabled: (p) => !managedElsewhere.has(p.id) });
   const deps = {
     registry,
-    bridges: [bridge],
+    bridges: [bridge("whatsapp"), bridge("telegram")],
     managedElsewhere: () => managedElsewhere,
     config: () => current,
     save: async (next: Config) => void (current = next),
     removeConfig: async () => void (calls.push("removeConfig"), (current = { version: 1, accounts: [] })),
+    configProblem: () => configProblem,
   };
   return { deps, calls, config: () => current };
 }
@@ -76,7 +77,7 @@ test("the first account is default without asking a name; only its label is aske
   const e = env({ version: 1, accounts: [] });
   const u = ui(["WhatsApp", "+ Connect", undefined, undefined], ["Personal phone"]);
   await messagingMenu(u.ctx, e.deps);
-  assert.deepEqual(u.shown[0], ["WhatsApp · no account", "Uninstall pi-messaging-bridge…"]);
+  assert.deepEqual(u.shown[0], ["WhatsApp · no account", "Telegram · no account", "Uninstall pi-messaging-bridge…"]);
   assert.deepEqual(e.calls, ["connect default"]);
   assert.equal(e.config().accounts[0].label, "Personal phone");
   assert.match(u.titles[2], /WhatsApp accounts\n\n"default" is ready/, "the result shows in the next menu");
@@ -122,7 +123,7 @@ test("a provider another package manages only explains how to switch", async () 
   const e = env({ version: 1, accounts: [] }, new Map([["whatsapp", "pi-whatsapp"]]));
   const u = ui(["WhatsApp", undefined]);
   await messagingMenu(u.ctx, e.deps);
-  assert.deepEqual(u.shown[0], ["WhatsApp · managed by pi-whatsapp", "Uninstall pi-messaging-bridge…"]);
+  assert.deepEqual(u.shown[0], ["WhatsApp · managed by pi-whatsapp", "Telegram · no account", "Uninstall pi-messaging-bridge…"]);
   assert.match(u.notices[0], /remove pi-whatsapp.*its bridge and login are kept/);
   assert.equal(u.shown.length, 2, "no account menu opened");
 });
@@ -134,23 +135,39 @@ test("uninstalling disconnects every account with one data choice, deletes the s
   assert.deepEqual(e.calls, [], "declining the plan changes nothing");
   const u = ui(["Uninstall", "Keep local data"], [], [true]);
   await messagingMenu(u.ctx, e.deps);
-  assert.deepEqual(e.calls, ['uninstall {"purge":false,"logout":false}', "removeConfig"]);
+  assert.deepEqual(e.calls, ['uninstall whatsapp {"purge":false,"logout":false}', 'uninstall telegram {"purge":false,"logout":false}', "removeConfig"]);
   assert.deepEqual(e.config().accounts, []);
   assert.match(u.notices.at(-1)!, /removed\.\nData kept\.\nLast step: .*pi remove npm:pi-messaging-bridge/);
   assert.equal(u.shown.length, 2, "the menu closes after uninstalling");
 });
 
-test("deleting the data needs a second choice, and a failing bridge keeps the settings", async () => {
-  const purge = env({ version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read"] }] });
-  const sure = ui(["Uninstall", "Delete local data", "Delete the local data"], [], [true]);
-  await messagingMenu(sure.ctx, purge.deps);
-  assert.deepEqual(purge.calls, ['uninstall {"purge":true,"logout":false}', "removeConfig"]);
-  const failing = env({ version: 1, accounts: [{ provider: "whatsapp", account: "work", permissions: ["read"] }] }, new Map(), true);
-  const u = ui(["Uninstall", "Keep local data", undefined], [], [true]);
+test("deleting the data needs a second choice; Cancel or Escape there changes nothing", async () => {
+  const one = { version: 1 as const, accounts: [{ provider: "whatsapp" as const, account: "default", permissions: ["read" as const] }] };
+  for (const answer of ["Cancel", undefined]) {
+    const declined = env(one);
+    await messagingMenu(ui(["Uninstall", "Delete local data", answer, undefined], [], [true]).ctx, declined.deps);
+    assert.deepEqual(declined.calls, [], `answer ${answer}`);
+  }
+  const purge = env(one);
+  await messagingMenu(ui(["Uninstall", "Delete local data", "Delete the local data"], [], [true]).ctx, purge.deps);
+  assert.deepEqual(purge.calls, ['uninstall whatsapp {"purge":true,"logout":false}', 'uninstall telegram {"purge":true,"logout":false}', "removeConfig"]);
+});
+
+test("a provider that fails stops the uninstall before the next provider and keeps the settings", async () => {
+  const failing = env({ version: 1, accounts: [{ provider: "whatsapp", account: "work", permissions: ["read"] }, { provider: "telegram", account: "default", permissions: ["read"] }] }, new Map(), true);
+  const u = ui(["Uninstall", "Keep local data", undefined], [], [true, false]);
   await messagingMenu(u.ctx, failing.deps);
-  assert.ok(!failing.calls.includes("removeConfig"));
-  assert.equal(failing.config().accounts.length, 1);
+  assert.deepEqual(failing.calls, ['uninstall whatsapp {"purge":false,"logout":false}'], "Telegram is not touched");
+  assert.equal(failing.config().accounts.length, 2);
   assert.match(u.notices.at(-1)!, /could not be stopped.*\nUninstalling stopped there/s);
+});
+
+test("an unreadable settings file stops the uninstall before anything is removed", async () => {
+  const e = env({ version: 1, accounts: [] }, new Map(), false, "/x/pi-messaging-bridge.json is not a valid pi-messaging-bridge config (bad); fix or delete it");
+  const u = ui(["Uninstall", undefined], [], [true]);
+  await messagingMenu(u.ctx, e.deps);
+  assert.deepEqual(e.calls, []);
+  assert.match(u.notices.at(-1)!, /not a valid .*Uninstalling needs it to find your accounts/);
 });
 
 test("needs the interactive terminal", async () => {

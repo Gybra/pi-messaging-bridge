@@ -147,6 +147,11 @@ async function accountMenu(ctx: MenuContext, bridge: BridgeAccounts, account: Ac
  * removing the extension itself is left to `pi remove`, which needs a Pi restart anyway.
  */
 async function uninstallPackage(ctx: MenuContext, deps: MenuDeps): Promise<boolean> {
+  const unreadable = deps.configProblem();
+  if (unreadable) {
+    ctx.ui.notify(`${unreadable}. Uninstalling needs it to find your accounts: fix it first, or delete it and stop each bridge in a terminal with whatsapp-mcp uninstall or tg-mcp uninstall.`, "error");
+    return false;
+  }
   const others = deps.managedElsewhere();
   const bridges = deps.bridges.filter((b) => !others.has(b.provider));
   const ours = () => deps.config().accounts.filter((a) => bridges.some((b) => b.provider === a.provider));
@@ -181,8 +186,18 @@ async function uninstallPackage(ctx: MenuContext, deps: MenuDeps): Promise<boole
     accounts.some((a) => a.provider === "telegram") &&
     (await ctx.ui.confirm("Also log this computer out of Telegram?", "This ends each account's tg-mcp session on Telegram's side. If you skip it, the sessions stay listed in your Telegram apps under Settings › Devices."));
   const left: string[] = [];
-  for (const bridge of bridges) left.push(...(await bridge.uninstall(ctx, { purge, logout })));
-  if (ours().length) {
+  let stopped = false;
+  try {
+    for (const bridge of bridges) {
+      left.push(...(await bridge.uninstall(ctx, { purge, logout })));
+      // A provider that kept accounts failed: touch no other provider's bridges or data.
+      if ((stopped = ours().some((a) => a.provider === bridge.provider))) break;
+    }
+  } catch (error) {
+    left.push(`Deleting a downloaded bridge failed: ${(error as Error).message}.`);
+    stopped = true;
+  }
+  if (stopped) {
     ctx.ui.notify([...left, "Uninstalling stopped there; nothing else was removed. Fix the problem and choose Uninstall again."].join("\n"), "error");
     return false;
   }

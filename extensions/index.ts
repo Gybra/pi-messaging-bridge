@@ -95,6 +95,7 @@ export default function (pi: ExtensionAPI): void {
 export function setup(pi: ExtensionAPI, deps: Deps): void {
   const file = configPath(deps.agentDir);
   let config: Config = EMPTY_CONFIG;
+  let configProblem: string | undefined; // why the file could not be read; the session then runs read-only
   let session: ExtensionContext | undefined; // the latest context, for registering servers after changes
   const managedElsewhere = new Map<string, string>();
   // Calls made by the messaging_* tools; their provider calls skip the read allowlist, which the tools apply themselves.
@@ -120,6 +121,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     async save(next) {
       await saveConfig(file, next);
       config = next;
+      configProblem = undefined;
       await refresh();
     },
   };
@@ -142,8 +144,10 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     const commands = new Set(pi.getCommands().map((c) => c.name));
     try {
       config = await loadConfig(file);
+      configProblem = undefined;
     } catch (error) {
       config = EMPTY_CONFIG; // an unreadable file never grants anything
+      configProblem = (error as Error).message;
       ctx.ui.notify(`${(error as Error).message}. Every messaging account is read-only until it is fixed.`, "warning");
     }
     for (const [provider, other] of Object.entries(OTHER_PACKAGES)) {
@@ -180,9 +184,10 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
       const removeConfig = async () => {
         await rm(file, { force: true });
         config = EMPTY_CONFIG;
+        configProblem = undefined;
         await refresh();
       };
-      await messagingMenu(ctx, { registry, bridges, managedElsewhere: () => managedElsewhere, ...access, removeConfig });
+      await messagingMenu(ctx, { registry, bridges, managedElsewhere: () => managedElsewhere, ...access, removeConfig, configProblem: () => configProblem });
     },
   });
 }

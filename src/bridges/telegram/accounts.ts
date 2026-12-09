@@ -2,6 +2,7 @@
 // The same setup, pairing, approval, status and uninstall steps as pi-tg, for several
 // accounts: each account is one tg-mcp instance with its own MCP server.
 // The structure mirrors ../whatsapp/accounts.ts, as pi-tg mirrors pi-whatsapp.
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import { withAccount, withBridge, withoutAccount } from "../../config.ts";
@@ -9,7 +10,7 @@ import { toolPrefix } from "../../registry.ts";
 import type { BridgeAccounts } from "../../types/bridges.ts";
 import type { ApprovalController, BridgeClient, BridgeStatus, SessionSigner, TelegramDeps } from "../../types/telegram.ts";
 import { DEFAULT_ACCOUNT, instanceArgs, instanceDir, serverName } from "../instance.ts";
-import { deleteDownloadedBridge } from "../removal.ts";
+import { deleteDownloadedBridge, downloadedBridgeDir } from "../removal.ts";
 import { createApprovalController, destroySessionSigner, isOutgoingTelegramCall } from "./approval.ts";
 import { bridgeStatus, pairPi, runBridgeCommand, setApp, startLogin } from "./bridge-cli.ts";
 import { protectedTelegramCall } from "./guard.ts";
@@ -250,11 +251,15 @@ export function createTelegramAccounts(pi: ExtensionAPI, deps: TelegramDeps): Br
       const path = bridgePath();
       const problem = path ? await checkBridgeExecutable(path) : "no bridge is configured";
       const dir = dataDir(account) || "the bridge's data directory";
+      const last = !accounts().some((a) => a.account !== account);
+      const doomed = last ? downloadedBridgeDir(path, installDir, replaced) : undefined;
+      const deletes = doomed ? `This is the last Telegram account, so the bridge downloaded in ${doomed} is deleted too${doomed === replaced.installDir ? ", with pi-tg's settings that point to it" : ""}.` : undefined;
       const go = await ctx.ui.confirm(
         `Disconnect the Telegram account "${account}"?`,
-        problem
+        (problem
           ? `Pi stops offering this account. Its bridge cannot be stopped from Pi: ${problem}.`
-          : "Its bridge stops, no longer starts at login, and Pi stops offering this account. Its Telegram data on this computer is kept unless you choose to delete it next. Other accounts are not affected.",
+          : "Its bridge stops, no longer starts at login, and Pi stops offering this account. Its Telegram data on this computer is kept unless you choose to delete it next. Other accounts are not affected.") +
+          (deletes ? `\n\n${deletes}` : ""),
       );
       if (!go) return;
       let logout = false;
@@ -296,26 +301,27 @@ export function createTelegramAccounts(pi: ExtensionAPI, deps: TelegramDeps): Br
 
     async uninstall(_ctx, choices) {
       const path = bridgePath();
-      const problem = path ? await checkBridgeExecutable(path) : "no bridge is configured";
+      const all = accounts();
+      const problem = !all.length ? undefined : path ? await checkBridgeExecutable(path) : "no bridge is configured";
+      if (problem || (all.length && !path)) {
+        return [`The Telegram bridge cannot be run (${problem}), so its accounts were kept: fix it with "Check the setup" on an account, or disconnect the accounts one by one.`];
+      }
       const left: string[] = [];
-      for (const { account } of accounts()) {
-        if (path && !problem) {
-          const flags = [...(choices.logout ? ["--logout"] : []), ...(choices.purge ? ["--purge"] : []), "--yes"];
-          try {
-            await runBridgeCommand(path, [...instanceArgs(account), "uninstall", ...flags], { timeoutMs: 120_000 });
-          } catch (error) {
-            return [...left, `The Telegram account "${account}" could not be stopped (${(error as Error).message}): it and the Telegram accounts after it were kept.`];
-          }
-        } else {
-          left.push(`If the bridge of the Telegram account "${account}" is still running, stop it in a terminal with: tg-mcp ${[...instanceArgs(account), "uninstall"].join(" ")}`);
+      const flags = [...(choices.logout ? ["--logout"] : []), ...(choices.purge ? ["--purge"] : []), "--yes"];
+      for (const { account } of all) {
+        try {
+          await runBridgeCommand(path!, [...instanceArgs(account), "uninstall", ...flags], { timeoutMs: 120_000 });
+        } catch (error) {
+          return [...left, `The Telegram account "${account}" could not be stopped (${(error as Error).message}): it and the Telegram accounts after it were kept.`];
         }
-        if (problem || !choices.purge) left.push(`The Telegram data of "${account}" is kept in ${dataDir(account) || "the bridge's data directory"}.`);
-        if (problem || !choices.logout) left.push(`"${account}" is still listed in your Telegram apps under Settings › Devices: end that session there if you no longer need it.`);
+        const dir = dataDir(account);
+        if (dir && existsSync(dir)) left.push(`The Telegram data of "${account}" is kept in ${dir}.`);
+        if (!choices.logout) left.push(`"${account}" is still listed in your Telegram apps under Settings › Devices: end that session there if you no longer need it.`);
         await forget(account);
         await deps.save(withoutAccount(deps.config(), "telegram", account));
       }
+      await deleteDownloadedBridge(path, installDir, replaced); // first, so a failure keeps the path for a retry
       await deps.save(withBridge(deps.config(), "telegram", undefined));
-      await deleteDownloadedBridge(path, installDir, replaced);
       return left;
     },
 

@@ -44,7 +44,7 @@ function fakeCtx(answers: { confirm?: boolean[]; select?: string[]; input?: stri
     cwd: mkdtempSync(join(tmpdir(), "pmb-tg-cwd-")),
     ui: {
       notify: (message: string, level: string) => notices.push({ message, level }),
-      confirm: async (title: string) => (asked.push(title), answers.confirm?.shift() ?? false),
+      confirm: async (title: string, message = "") => (asked.push(`${title}\n${message}`), answers.confirm?.shift() ?? false),
       select: async (title: string, options: string[]) => {
         asked.push(title);
         const answer = answers.select?.shift();
@@ -182,6 +182,19 @@ test("uninstalling passes the choices to every account's bridge, then deletes th
   assert.ok(!existsSync(join(env.agentDir, "pi-tg-bridge")));
   assert.ok(!existsSync(join(env.agentDir, "pi-tg" + ".json")));
   assert.deepEqual(left, [], "nothing is left for the user");
+});
+
+test("disconnecting the last Telegram account names the downloaded bridge it deletes", posix, async () => {
+  const bridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-tg-bridge-")));
+  const env0 = setup({ version: 1, accounts: [] });
+  const legacyDir = join(env0.agentDir, "pi-tg-bridge", "0.1.0");
+  mkdirSync(legacyDir, { recursive: true });
+  const reused = join(legacyDir, "tg-mcp");
+  writeFileSync(reused, readFileSync(bridge.path), { mode: 0o755 });
+  const env = setup({ version: 1, accounts: [account("default")], bridges: { telegram: reused } }, undefined, env0.agentDir);
+  const flow = fakeCtx({ confirm: [false] });
+  await env.accounts.disconnect(flow.ctx, "default");
+  assert.match(flow.asked[0], /last Telegram account, so the bridge downloaded in .*pi-tg-bridge is deleted too, with pi-tg's settings/);
 });
 
 test("status names the account's bridge state, login and pairing", posix, async () => {

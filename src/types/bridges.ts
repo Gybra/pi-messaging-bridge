@@ -42,4 +42,6 @@ export type MenuDeps = {
   save(next: Config): Promise<void>;
   /** Deletes this package's settings file. */
   removeConfig(): Promise<void>;
+  /** Why the settings file could not be read this session, if it could not. */
+  configProblem(): string | undefined;
 };
