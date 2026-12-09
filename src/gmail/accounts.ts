@@ -241,17 +241,18 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
       const saved = { ...(entry(account) ?? { provider: "gmail" as const, account, permissions: ["read" as const] }), clientId };
       // The settings and the saved secret change together: if the settings are not saved, the previous pair stays.
       const previous = await secrets.read(account);
+      const next = withAccount(deps.config(), saved);
       let wrote = false;
       try {
         if (secret) {
           await secrets.write(account, { clientId, clientSecret: secret });
           wrote = true;
         }
-        await deps.save(withAccount(deps.config(), saved));
+        await deps.save(next);
       } catch (error) {
         const why = (error as Error).message;
-        // Saving writes the settings, then refreshes Pi: a refresh failure leaves the new pair committed.
-        if (entry(account)?.clientId === clientId) {
+        // Saving writes the settings, adopts them, then refreshes Pi: once adopted, the new pair is committed.
+        if (deps.config() === next) {
           return ctx.ui.notify(`The Gmail account was saved, but Pi could not refresh its servers (${why}): choose Check the setup.`, "warning");
         }
         if (wrote) {
@@ -298,13 +299,22 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
         ].join("\n\n"),
       );
       if (!go) return;
-      await deps.save(withoutAccount(deps.config(), "gmail", account));
+      const next = withoutAccount(deps.config(), "gmail", account);
+      const problems: string[] = [];
+      try {
+        await deps.save(next);
+      } catch (error) {
+        // Not saved: the account stays, with its secret, for another try. Saved but not refreshed: go on.
+        if (deps.config() !== next) return ctx.ui.notify(`The Gmail account "${named(account)}" was not disconnected (${(error as Error).message}).`, "error");
+        problems.push(`Pi could not refresh its servers (${(error as Error).message})`);
+      }
       unregister(account);
       try {
         await secrets.remove(account);
       } catch (error) {
-        return ctx.ui.notify(`Disconnected the Gmail account "${named(account)}", but its saved secret could not be deleted (${(error as Error).message}).`, "warning");
+        problems.push(`its saved secret could not be deleted (${(error as Error).message})`);
       }
+      if (problems.length) return ctx.ui.notify(`Disconnected the Gmail account "${named(account)}", but ${problems.join(", and ")}.`, "warning");
       ctx.ui.notify(`Disconnected the Gmail account "${named(account)}".`, "info");
     },
 
@@ -350,7 +360,9 @@ export function createGmailAccounts(pi: ExtensionAPI, deps: GmailDeps): BridgeAc
       const target = PATH_TOOLS.has(event.toolName) ? event.input.path : SHELL_TOOLS.has(event.toolName) ? event.input.command : undefined;
       if (typeof target !== "string") return undefined;
       const text = target.toLowerCase();
-      if (text.includes(SECRETS_DIR) || NAMES_CLIENT_FILE.test(text) || (SHELL_TOOLS.has(event.toolName) && /pi_messaging_gmail\w*client_secret/.test(text))) {
+      // Also as a shell spells it with backslash escapes ("client_secret_1\ \(1\).json").
+      const unescaped = text.replace(/\\/g, "");
+      if (text.includes(SECRETS_DIR) || NAMES_CLIENT_FILE.test(text) || NAMES_CLIENT_FILE.test(unescaped) || (SHELL_TOOLS.has(event.toolName) && /pi_messaging_gmail\w*client_secret/.test(text))) {
         return "Blocked: Gmail OAuth Client Secrets (Pi's saved copies, downloaded client_secret_*.json files and their environment variables) are off limits to the model.";
       }
       return undefined;

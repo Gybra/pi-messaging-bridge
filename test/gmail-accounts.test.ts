@@ -185,6 +185,7 @@ test("disconnecting deletes the saved secret; uninstalling deletes every one; th
     ["bash", { command: `jq . "${file}"` }],
     ["read", { path: "~/Downloads/client_secret_123 (1).json" }],
     ["bash", { command: 'cat "$HOME/Downloads/client_secret_123 (2).json"' }],
+    ["bash", { command: "cat ~/Downloads/client_secret_123\\ \\(3\\).json" }],
   ] as const) {
     assert.match(env.accounts.guard({ toolName, input })!, /are off limits to the model/, toolName);
   }
@@ -281,6 +282,47 @@ test("a secret is used only with its own Client ID, and a failed save keeps the 
   await refreshing.connect(after.ctx, "default");
   assert.match(after.notices.at(-1)!, /was saved, but Pi could not refresh its servers \(refresh failed\)/);
   assert.equal(JSON.parse(readFileSync(join(failing.agentDir, SECRETS_DIR, "default.json"), "utf8")).clientId, "999-other.apps.googleusercontent.com");
+  // The same Client ID with a new secret: when the settings are not saved, the previous secret comes back.
+  const same = setupAccounts({ version: 1, accounts: [] }, {});
+  await same.accounts.connect(fakeCtx({ input: [clientFile(same.downloads)] }).ctx, "default");
+  const kept = readFileSync(join(same.agentDir, SECRETS_DIR, "default.json"), "utf8");
+  const notSaved = createGmailAccounts(same.pi as never, {
+    agentDir: same.agentDir,
+    downloads: same.downloads,
+    config: same.config,
+    save: async () => {
+      throw new Error("disk full");
+    },
+    env: {},
+  });
+  const rotated = fakeCtx({ input: [clientFile(same.downloads, "client_secret_rotated.json", "installed", "GOCSPX-rotatedsecret012")] });
+  await notSaved.connect(rotated.ctx, "default");
+  assert.match(rotated.notices.at(-1)!, /could not be saved \(disk full\)\. Nothing was changed\./);
+  assert.equal(readFileSync(join(same.agentDir, SECRETS_DIR, "default.json"), "utf8"), kept);
+});
+
+test("disconnecting deletes the secret once the account is saved as gone, even if Pi's refresh fails", { skip: process.platform === "win32" }, async () => {
+  const env = setupAccounts({ version: 1, accounts: [] }, {});
+  await env.accounts.connect(fakeCtx({ input: [clientFile(env.downloads)] }).ctx, "default");
+  let persisted = env.config();
+  const make = (save: (next: Config) => Promise<void>) =>
+    createGmailAccounts(env.pi as never, { agentDir: env.agentDir, downloads: env.downloads, config: () => persisted, save, env: {} });
+  // Not saved: nothing changes, the secret stays for another try.
+  const notSaved = fakeCtx({ confirm: [true] });
+  await make(async () => {
+    throw new Error("disk full");
+  }).disconnect(notSaved.ctx, "default");
+  assert.match(notSaved.notices.at(-1)!, /was not disconnected \(disk full\)/);
+  assert.ok(existsSync(join(env.agentDir, SECRETS_DIR, "default.json")));
+  // Saved, then the refresh failed: the secret is deleted anyway.
+  const refreshFailed = fakeCtx({ confirm: [true] });
+  await make(async (next) => {
+    persisted = next;
+    throw new Error("refresh failed");
+  }).disconnect(refreshFailed.ctx, "default");
+  assert.deepEqual(persisted.accounts, []);
+  assert.ok(!existsSync(join(env.agentDir, SECRETS_DIR, "default.json")));
+  assert.match(refreshFailed.notices.at(-1)!, /Disconnected .* but Pi could not refresh its servers \(refresh failed\)/);
 });
 
 test("a link in place of the secrets folder is never written, read or deleted through", { skip: process.platform === "win32" }, async () => {
