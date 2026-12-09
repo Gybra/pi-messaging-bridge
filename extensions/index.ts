@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_ACCOUNT } from "../src/bridges/instance.ts";
 import { createWhatsAppAccounts } from "../src/bridges/whatsapp/accounts.ts";
@@ -94,6 +95,7 @@ export default function (pi: ExtensionAPI): void {
 export function setup(pi: ExtensionAPI, deps: Deps): void {
   const file = configPath(deps.agentDir);
   let config: Config = EMPTY_CONFIG;
+  let configProblem: string | undefined; // why the file could not be read; the session then runs read-only
   let session: ExtensionContext | undefined; // the latest context, for registering servers after changes
   const managedElsewhere = new Map<string, string>();
   // Calls made by the messaging_* tools; their provider calls skip the read allowlist, which the tools apply themselves.
@@ -119,6 +121,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     async save(next) {
       await saveConfig(file, next);
       config = next;
+      configProblem = undefined;
       await refresh();
     },
   };
@@ -135,16 +138,24 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   // Pi lists tools only after loading, so the accounts are known from session_start on.
   registerTools(pi, registry, facadeCalls, []);
 
+  /** Reads the settings file; an unreadable one never grants anything. Returns why it is unreadable. */
+  async function readConfig(): Promise<string | undefined> {
+    try {
+      config = await loadConfig(file);
+      configProblem = undefined;
+    } catch (error) {
+      config = EMPTY_CONFIG;
+      configProblem = (error as Error).message;
+    }
+    return configProblem;
+  }
+
   pi.on("session_start", async (_event, ctx) => {
     session = ctx;
     managedElsewhere.clear();
     const commands = new Set(pi.getCommands().map((c) => c.name));
-    try {
-      config = await loadConfig(file);
-    } catch (error) {
-      config = EMPTY_CONFIG; // an unreadable file never grants anything
-      ctx.ui.notify(`${(error as Error).message}. Every messaging account is read-only until it is fixed.`, "warning");
-    }
+    const problem = await readConfig();
+    if (problem) ctx.ui.notify(`${problem}. Restore access to it or repair it: every messaging account is read-only until it is fixed.`, "warning");
     for (const [provider, other] of Object.entries(OTHER_PACKAGES)) {
       if (!commands.has(other.command)) continue;
       managedElsewhere.set(provider, other.name);
@@ -173,10 +184,21 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   });
 
   pi.registerCommand("messaging", {
-    description: "Messaging accounts: connect or disconnect WhatsApp and Telegram accounts, check them and choose what the model may do",
+    description: "Messaging accounts: connect or disconnect WhatsApp and Telegram accounts, check them, choose what the model may do, or uninstall",
     handler: async (_args, ctx) => {
       session = ctx;
-      await messagingMenu(ctx, { registry, bridges, managedElsewhere: () => managedElsewhere, ...access });
+      const removeConfig = async () => {
+        await rm(file, { force: true });
+        config = EMPTY_CONFIG;
+        configProblem = undefined;
+        await refresh();
+      };
+      const reloadConfig = async () => {
+        const problem = await readConfig();
+        await refresh();
+        return problem;
+      };
+      await messagingMenu(ctx, { registry, bridges, managedElsewhere: () => managedElsewhere, ...access, removeConfig, reloadConfig });
     },
   });
 }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -67,7 +67,7 @@ function fakeCtx(answers: { confirm?: boolean[]; select?: (string | undefined)[]
     cwd: mkdtempSync(join(tmpdir(), "pmb-wa-cwd-")),
     ui: {
       notify: (message: string, level: string) => notices.push({ message, level }),
-      confirm: async (title: string) => (asked.push(title), answers.confirm?.shift() ?? false),
+      confirm: async (title: string, message = "") => (asked.push(`${title}\n${message}`), answers.confirm?.shift() ?? false),
       select: async (title: string, options: string[]) => {
         asked.push(title);
         const answer = answers.select?.shift();
@@ -237,6 +237,132 @@ test("disconnecting the last account stops its instance, forgets the bridge and 
   assert.ok(!fake.servers.has("whatsapp-work"));
   assert.ok(!existsSync(join(env.agentDir, "pi-messaging-bridge-whatsapp")), "the downloaded bridge was removed");
   assert.match(flow.notices.at(-1)!.message, /Linked devices/);
+});
+
+test("uninstalling stops every account, then deletes the bridge pi-whatsapp downloaded and its settings", posix, async () => {
+  const env = setup({ version: 1, accounts: [] });
+  const bridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-wa-bridge-")));
+  const legacyDir = join(env.agentDir, "pi-whatsapp-bridge", "0.1.0");
+  mkdirSync(legacyDir, { recursive: true });
+  const reused = join(legacyDir, "whatsapp-mcp");
+  writeFileSync(reused, readFileSync(bridge.path), { mode: 0o755 });
+  writeFileSync(join(env.agentDir, "pi-whatsapp" + ".json"), JSON.stringify({ bridgePath: reused }));
+  let config: Config = { version: 1, accounts: [account("default"), account("work")], bridges: { whatsapp: reused } };
+  const fake = fakePi();
+  const accounts = createWhatsAppAccounts(fake.pi as never, {
+    agentDir: env.agentDir, dataDir: () => join(env.dataRoot, "whatsapp-mcp"), release: RELEASE, platform: process.platform, arch: process.arch,
+    createSigner: () => createSessionSigner(), connect: async () => { throw new Error("unused"); },
+    config: () => config, save: async (next) => void (config = next),
+  });
+  await accounts.register(fakeCtx().ctx, ["default", "work"]);
+  const { notes: left, complete } = await accounts.uninstall(fakeCtx().ctx, { purge: false, logout: false });
+  assert.ok(complete);
+  assert.deepEqual(bridge.calls(), ["uninstall", "--instance work uninstall"]);
+  assert.deepEqual(config, { version: 1, accounts: [] });
+  assert.equal(fake.servers.size, 0);
+  assert.ok(!existsSync(join(env.agentDir, "pi-whatsapp-bridge")), "the reused download was deleted");
+  assert.ok(!existsSync(join(env.agentDir, "pi-whatsapp" + ".json")), "with the settings that pointed to it");
+  assert.match(left.at(-1)!, /Linked devices/);
+});
+
+test("uninstalling keeps pi-whatsapp's settings when they point to another bridge", posix, async () => {
+  const env = setup({ version: 1, accounts: [] });
+  const bridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-wa-bridge-")));
+  const legacyDir = join(env.agentDir, "pi-whatsapp-bridge", "0.1.0");
+  mkdirSync(legacyDir, { recursive: true });
+  const reused = join(legacyDir, "whatsapp-mcp");
+  writeFileSync(reused, readFileSync(bridge.path), { mode: 0o755 });
+  const settings = join(env.agentDir, "pi-whatsapp" + ".json");
+  writeFileSync(settings, JSON.stringify({ bridgePath: bridge.path }));
+  let config: Config = { version: 1, accounts: [account("default")], bridges: { whatsapp: reused } };
+  const accounts = createWhatsAppAccounts(fakePi().pi as never, {
+    agentDir: env.agentDir, dataDir: () => join(env.dataRoot, "whatsapp-mcp"), release: RELEASE, platform: process.platform, arch: process.arch,
+    createSigner: () => createSessionSigner(), connect: async () => { throw new Error("unused"); },
+    config: () => config, save: async (next) => void (config = next),
+  });
+  await accounts.uninstall(fakeCtx().ctx, { purge: false, logout: false });
+  assert.ok(!existsSync(join(env.agentDir, "pi-whatsapp-bridge")));
+  assert.ok(existsSync(settings), "settings naming another bridge are kept");
+  // Settings in another format are kept too, even when they point into the deleted folder.
+  mkdirSync(legacyDir, { recursive: true });
+  writeFileSync(reused, readFileSync(bridge.path), { mode: 0o755 });
+  writeFileSync(settings, JSON.stringify({ bridgePath: reused, other: true }));
+  config = { version: 1, accounts: [account("default")], bridges: { whatsapp: reused } };
+  await accounts.uninstall(fakeCtx().ctx, { purge: false, logout: false });
+  assert.ok(existsSync(settings), "settings with unknown keys are kept");
+});
+
+test("uninstalling keeps the accounts when their bridge cannot be run", posix, async () => {
+  const env = setup({ version: 1, accounts: [account("default")], bridges: { whatsapp: "/nonexistent/whatsapp-mcp" } });
+  const { notes: left, complete } = await env.accounts.uninstall(fakeCtx().ctx, { purge: true, logout: false });
+  assert.equal(complete, false);
+  assert.deepEqual(env.config().accounts, [account("default")]);
+  assert.equal(env.config().bridges?.whatsapp, "/nonexistent/whatsapp-mcp");
+  assert.match(left[0], /cannot be run .*accounts were kept/);
+});
+
+test("uninstalling reports the data a declined terminal purge kept", posix, async () => {
+  const bridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-wa-bridge-")));
+  const env = setup({ version: 1, accounts: [account("default")], bridges: { whatsapp: bridge.path } });
+  mkdirSync(join(env.dataRoot, "whatsapp-mcp"), { recursive: true });
+  // The terminal purge runs the bridge, which keeps the data and succeeds when the user does not type "yes".
+  const terminal = { ...fakeCtx().ctx as object, ui: { ...(fakeCtx().ctx as { ui: object }).ui, custom: (factory: (t: object, th: object, k: object, done: (v: unknown) => void) => void) => new Promise((done) => factory({ stop() {}, start() {}, requestRender() {} }, {}, {}, done)) } };
+  const { notes: left } = await env.accounts.uninstall(terminal as never, { purge: true, logout: false });
+  assert.deepEqual(bridge.calls(), ["uninstall --purge"]);
+  assert.ok(left.some((l) => l.includes(join(env.dataRoot, "whatsapp-mcp"))), "the kept folder is named");
+});
+
+test("disconnecting the last account names the downloaded bridge it deletes", posix, async () => {
+  const env = setup({ version: 1, accounts: [] });
+  const bridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-wa-bridge-")));
+  const legacyDir = join(env.agentDir, "pi-whatsapp-bridge", "0.1.0");
+  mkdirSync(legacyDir, { recursive: true });
+  const reused = join(legacyDir, "whatsapp-mcp");
+  writeFileSync(reused, readFileSync(bridge.path), { mode: 0o755 });
+  let config: Config = { version: 1, accounts: [account("default")], bridges: { whatsapp: reused } };
+  const accounts = createWhatsAppAccounts(fakePi().pi as never, {
+    agentDir: env.agentDir, dataDir: () => join(env.dataRoot, "whatsapp-mcp"), release: RELEASE, platform: process.platform, arch: process.arch,
+    createSigner: () => createSessionSigner(), connect: async () => { throw new Error("unused"); },
+    config: () => config, save: async (next) => void (config = next),
+  });
+  const flow = fakeCtx({ confirm: [false] });
+  await accounts.disconnect(flow.ctx, "default");
+  assert.match(flow.asked[0], /last WhatsApp account, so the bridge downloaded in .*pi-whatsapp-bridge is deleted too, with pi-whatsapp's settings/);
+});
+
+test("a downloaded bridge that cannot be deleted keeps its path for a retry", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
+  const env = setup({ version: 1, accounts: [] });
+  const bridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-wa-bridge-")));
+  const own = join(env.agentDir, "pi-messaging-bridge-whatsapp");
+  mkdirSync(join(own, "0.2.0"), { recursive: true });
+  const downloaded = join(own, "0.2.0", "whatsapp-mcp");
+  writeFileSync(downloaded, readFileSync(bridge.path), { mode: 0o755 });
+  let config: Config = { version: 1, accounts: [account("default")], bridges: { whatsapp: downloaded } };
+  const accounts = createWhatsAppAccounts(fakePi().pi as never, {
+    agentDir: env.agentDir, dataDir: () => join(env.dataRoot, "whatsapp-mcp"), release: RELEASE, platform: process.platform, arch: process.arch,
+    createSigner: () => createSessionSigner(), connect: async () => { throw new Error("unused"); },
+    config: () => config, save: async (next) => void (config = next),
+  });
+  mkdirSync(join(env.dataRoot, "whatsapp-mcp"), { recursive: true });
+  chmodSync(join(own, "0.2.0"), 0o500); // the executable inside cannot be removed
+  try {
+    const result = await accounts.uninstall(fakeCtx().ctx, { purge: false, logout: false });
+    assert.equal(result.complete, false);
+    assert.equal(config.bridges?.whatsapp, downloaded, "kept for the next try");
+    assert.ok(result.notes.some((n) => n.includes(join(env.dataRoot, "whatsapp-mcp"))), "the removed account's kept data is still named");
+    assert.match(result.notes.at(-1)!, /could not be deleted .*Uninstall again/);
+  } finally {
+    chmodSync(join(own, "0.2.0"), 0o755);
+  }
+});
+
+test("uninstalling keeps a bridge the user installed", posix, async () => {
+  const bridge = bridgeWithState(mkdtempSync(join(tmpdir(), "pmb-wa-bridge-")));
+  const env = setup({ version: 1, accounts: [account("default")], bridges: { whatsapp: bridge.path } });
+  await env.accounts.uninstall(fakeCtx().ctx, { purge: false, logout: false });
+  assert.deepEqual(bridge.calls(), ["uninstall"]);
+  assert.ok(existsSync(bridge.path));
+  assert.deepEqual(env.config(), { version: 1, accounts: [] });
 });
 
 test("disconnecting asks first; cancelling changes nothing", posix, async () => {

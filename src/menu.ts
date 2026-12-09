@@ -1,5 +1,6 @@
 // The /messaging menu: provider › accounts › connect, or on an account: status, permissions,
-// pairing, disconnect. Only the user reaches it; no tool can change accounts or permissions.
+// disconnect; and uninstalling the whole package. Only the user reaches it; no tool can change
+// accounts or permissions.
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { isAccountName, OPERATIONS, withAccount } from "./config.ts";
 import { DEFAULT_ACCOUNT } from "./bridges/instance.ts";
@@ -10,13 +11,21 @@ import type { Operation } from "./types/provider.ts";
 const TITLES: Record<BridgeProviderId, string> = { whatsapp: "WhatsApp", telegram: "Telegram" };
 const LABELS: Record<Operation, string> = { read: "Read and search", send: "Send (each message reviewed)", draft: "Create drafts", mark_read: "Mark as read", labels: "Change labels" };
 const BACK = "← Back";
+const UNINSTALL = "Uninstall pi-messaging-bridge…";
+const KEEP_DATA = "Keep local data (recommended): sessions, message history and downloads stay on this computer";
+const PURGE_DATA = "Delete local data: sessions, message history, downloads and the bridges' credentials";
+const DELETE_DATA = "Delete the local data of every account permanently";
 
 export async function messagingMenu(outer: ExtensionCommandContext, deps: MenuDeps): Promise<void> {
   if (outer.mode !== "tui" || !outer.hasUI) return outer.ui.notify("The messaging menu needs Pi's interactive terminal.", "error");
   const ctx = keepingNotices(outer);
   for (;;) {
     const entries = deps.bridges.map((b) => providerEntry(b, deps));
-    const choice = await ctx.ui.select("Messaging: choose a provider", entries.map((e) => e.text));
+    const choice = await ctx.ui.select(withNotice(ctx, "Messaging: choose a provider"), [...entries.map((e) => e.text), UNINSTALL]);
+    if (choice === UNINSTALL) {
+      if (await uninstallPackage(ctx, deps)) return;
+      continue;
+    }
     const bridge = entries.find((e) => e.text === choice)?.bridge;
     if (!bridge) return;
     const owner = deps.managedElsewhere().get(bridge.provider);
@@ -130,6 +139,90 @@ async function accountMenu(ctx: MenuContext, bridge: BridgeAccounts, account: Ac
       if (!deps.config().accounts.some((a) => a.provider === account.provider && a.account === account.account)) return;
     }
   }
+}
+
+/**
+ * Disconnects every account, deletes the bridges a package downloaded and this package's
+ * settings, after one confirmation and one data choice for all accounts. Returns true when done;
+ * removing the extension itself is left to `pi remove`, which needs a Pi restart anyway.
+ */
+async function uninstallPackage(ctx: MenuContext, deps: MenuDeps): Promise<boolean> {
+  // Another Pi session may have changed the accounts since this one started.
+  const unreadable = await deps.reloadConfig();
+  if (unreadable) {
+    ctx.ui.notify(`${unreadable}. Do not delete it now: uninstalling needs it to find your accounts. Restore or fix it, then choose Uninstall again.`, "error");
+    return false;
+  }
+  const snapshot = JSON.stringify(deps.config());
+  const others = deps.managedElsewhere();
+  const bridges = deps.bridges.filter((b) => !others.has(b.provider));
+  const ours = () => deps.config().accounts.filter((a) => bridges.some((b) => b.provider === a.provider));
+  const accounts = ours();
+  const plan = [
+    accounts.length
+      ? `• Disconnect ${accounts.map((a) => `${TITLES[a.provider as BridgeProviderId]} "${a.account}"`).join(", ")}: stop each bridge and remove its start at login.`
+      : "• No account is connected.",
+    "• Delete the WhatsApp and Telegram bridges Pi downloaded, also those pi-whatsapp or pi-tg downloaded. A bridge you installed yourself is kept.",
+    "• Delete this package's settings: accounts and permissions.",
+    "• Leave your mcp.json files unchanged.",
+    ...[...others].map(([provider, owner]) => `• Leave ${TITLES[provider as BridgeProviderId]} to ${owner}, which manages it.`),
+    "Then you remove the extension itself with one command.",
+  ];
+  const cancelled = () => (ctx.ui.notify("Nothing was changed.", "info"), false);
+  if (!(await ctx.ui.confirm("Uninstall pi-messaging-bridge?", plan.join("\n")))) return cancelled();
+  let purge = false;
+  if (accounts.length) {
+    const choice = await ctx.ui.select("What should happen to the accounts' data on this computer?", [KEEP_DATA, PURGE_DATA]);
+    if (choice !== KEEP_DATA && choice !== PURGE_DATA) return cancelled();
+    if (choice === PURGE_DATA) {
+      // A select, so that Cancel is chosen by default for an irreversible deletion.
+      const sure = await ctx.ui.select(
+        "Permanently delete the sessions, message history, downloaded files and credentials of every account? This cannot be undone. For each WhatsApp account the bridge then asks you to type \"yes\" in the terminal.",
+        ["Cancel", DELETE_DATA],
+      );
+      if (sure !== DELETE_DATA) return cancelled();
+      purge = true;
+    }
+  }
+  const logout =
+    accounts.some((a) => a.provider === "telegram") &&
+    (await ctx.ui.confirm("Also log this computer out of Telegram?", "This ends each account's tg-mcp session on Telegram's side. If you skip it, the sessions stay listed in your Telegram apps under Settings › Devices."));
+  if ((await deps.reloadConfig()) || JSON.stringify(deps.config()) !== snapshot) {
+    ctx.ui.notify("The accounts changed while you were choosing, so nothing was removed. Choose Uninstall again.", "error");
+    return false;
+  }
+  const left: string[] = [];
+  let stopped = false;
+  try {
+    for (const bridge of bridges) {
+      const result = await bridge.uninstall(ctx, { purge, logout });
+      left.push(...result.notes);
+      // A provider that failed stops here: no other provider's bridges or data are touched.
+      if ((stopped = !result.complete)) break;
+    }
+  } catch (error) {
+    left.push(`Uninstalling failed: ${(error as Error).message}.`);
+    stopped = true;
+  }
+  if (stopped) {
+    ctx.ui.notify([...left, "Uninstalling stopped there; nothing else was removed. Fix the problem and choose Uninstall again."].join("\n"), "error");
+    return false;
+  }
+  try {
+    await deps.removeConfig();
+  } catch (error) {
+    ctx.ui.notify([...left, `The accounts and bridges were removed, but the uninstall did not finish (${(error as Error).message}): choose Uninstall again.`].join("\n"), "error");
+    return false;
+  }
+  ctx.ui.notify(
+    [
+      "pi-messaging-bridge's accounts, bridges and settings were removed.",
+      ...left,
+      "Last step: remove the extension in a terminal with `pi remove npm:pi-messaging-bridge` (or the source `pi list` shows), then restart Pi.",
+    ].join("\n"),
+    "info",
+  );
+  return true;
 }
 
 async function editPermissions(ctx: ExtensionCommandContext, status: AccountStatus, deps: MenuDeps): Promise<void> {

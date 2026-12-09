@@ -16,6 +16,12 @@ export type BridgeAccounts = {
   connect(ctx: ExtensionContext, account: string): Promise<void>;
   /** Stops and removes an account's bridge after confirmation, then removes the account. */
   disconnect(ctx: ExtensionContext, account: string): Promise<void>;
+  /**
+   * Disconnects every account with choices the user already made, then forgets the bridge and
+   * deletes it if a package downloaded it. Stops at the first step that fails, keeping what it
+   * did not remove for a retry.
+   */
+  uninstall(ctx: ExtensionContext, choices: UninstallChoices): Promise<UninstallResult>;
   /** One line about an account's bridge, login and pairing. */
   status(account: string): Promise<string>;
   /** Cancels pending approvals; on quit or reload also revokes this session's pairing. */
@@ -24,6 +30,12 @@ export type BridgeAccounts = {
   guard(event: { toolName: string; input: Record<string, unknown> }): string | undefined;
 };
 
+/** What the user chose once for every account when uninstalling the package. */
+export type UninstallChoices = { purge: boolean; logout: boolean };
+
+/** What is left for the user to do, and whether every step succeeded. */
+export type UninstallResult = { notes: string[]; complete: boolean };
+
 export type MenuDeps = {
   registry: Registry;
   bridges: readonly BridgeAccounts[];
@@ -31,4 +43,8 @@ export type MenuDeps = {
   managedElsewhere(): ReadonlyMap<string, string>;
   config(): Config;
   save(next: Config): Promise<void>;
+  /** Deletes this package's settings file. */
+  removeConfig(): Promise<void>;
+  /** Reads the settings file again; returns why it cannot be read, if it cannot. */
+  reloadConfig(): Promise<string | undefined>;
 };

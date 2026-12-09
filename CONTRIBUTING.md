@@ -26,7 +26,7 @@ The WhatsApp and Telegram setup, approval and uninstall code is copied from [pi-
 | `src/bridges/<p>/install.ts` | `src/install.ts` | `src/install.ts` | unchanged |
 | `src/bridges/whatsapp/link-view.ts` | `src/link-view.ts` | – | unchanged |
 | `src/bridges/telegram/login-view.ts`, `wizard.ts` | – | `src/login-view.ts`, `src/wizard.ts` | unchanged |
-| `src/bridges/whatsapp/uninstall.ts` | `src/uninstall.ts` | – | one account instead of the whole package |
+| `src/bridges/whatsapp/uninstall.ts` | `src/uninstall.ts` | – | one account at a time; the whole package is uninstalled from `src/menu.ts` |
 | `src/bridges/<p>/accounts.ts` | `extensions/index.ts` | `extensions/index.ts` | several accounts, the `/messaging` menu, one approval controller per account created once |
 | `src/types/<p>.ts` | `src/types/*.ts` | `src/types/*.ts` | merged into one module per provider |
 | `test/<p>-*.test.ts` | `test/*.test.ts` | `test/*.test.ts` | the same adaptations |

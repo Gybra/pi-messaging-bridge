@@ -40,7 +40,7 @@ export async function loadConfig(path: string): Promise<Config> {
     value = undefined;
   }
   const problem = configProblem(value);
-  if (problem) throw new Error(`${path} is not a valid pi-messaging-bridge config (${problem}); fix or delete it`);
+  if (problem) throw new Error(`${path} is not a valid pi-messaging-bridge config (${problem})`);
   const config = value as Config;
   for (const account of config.accounts) for (const key of LEGACY_KEYS) delete (account as Record<string, unknown>)[key];
   return config;
