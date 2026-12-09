@@ -63,7 +63,7 @@ Two different products must stay separate:
 ## Gmail
 
 - **Libraries:** official REST API; Node client `@googleapis/gmail` (Apache-2.0) + `google-auth-library`. The `googleapis` monolith (246 MB) is rejected.
-- **Backend:** official Gmail MCP server (`https://gmailmcp.googleapis.com/mcp/v1`), one Pi MCP server per mailbox (`gmail`, `gmail-<account>`), registered by this package with the account's Client ID and its secret as `${PI_MESSAGING_GMAIL[_<ACCOUNT>]_CLIENT_SECRET}`.
+- **Backend:** official Gmail MCP server (`https://gmailmcp.googleapis.com/mcp/v1`), one Pi MCP server per mailbox (`gmail`, `gmail-<account>`), registered by this package with the account's Client ID and its secret: `${PI_MESSAGING_GMAIL[_<ACCOUNT>]_CLIENT_SECRET}` when that variable is set, otherwise the secret imported from Google's downloaded client file, kept with its Client ID in a private file and passed as a literal in Pi's in-memory registration.
 - **OAuth options:**
 
 | Client setup | Verification | Refresh token lifetime | Fit |

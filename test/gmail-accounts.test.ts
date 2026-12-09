@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -25,7 +25,7 @@ function fakePi() {
 }
 
 /** A TUI context with scripted answers; ui.custom stands for the review screen. */
-function fakeCtx(answers: { input?: (string | undefined)[]; confirm?: boolean[]; review?: boolean[] } = {}, mode = "tui", cwd = mkdtempSync(join(tmpdir(), "pmb-cwd-"))) {
+function fakeCtx(answers: { input?: (string | undefined)[]; confirm?: boolean[]; review?: boolean[]; intro?: boolean } = {}, mode = "tui", cwd = mkdtempSync(join(tmpdir(), "pmb-cwd-"))) {
   const notices: string[] = [];
   const shown: string[] = [];
   const ctx = {
@@ -35,7 +35,7 @@ function fakeCtx(answers: { input?: (string | undefined)[]; confirm?: boolean[];
     ui: {
       notify: (m: string) => void notices.push(m),
       input: async (title: string) => (shown.push(title), answers.input?.shift()),
-      confirm: async (title: string, message = "") => (shown.push(`${title}\n${message}`), answers.confirm?.shift() ?? false),
+      confirm: async (title: string, message = "") => (shown.push(`${title}\n${message}`), title === "Connect a Gmail account" ? (answers.intro ?? true) : (answers.confirm?.shift() ?? false)),
       custom: async () => answers.review?.shift() ?? false,
     },
   };
@@ -93,13 +93,14 @@ test("connecting asks the Client ID, saves it read-only and says how to sign in"
   const flow = fakeCtx({ input: [` ${CLIENT_ID} `] });
   await env.accounts.connect(flow.ctx, "default");
   assert.deepEqual(env.config().accounts, [mailbox("default")]);
-  assert.match(flow.shown[0], /Desktop app[\s\S]*3\. Click "Download JSON"[\s\S]*4\. Type the path of that file[\s\S]*Using PI_MESSAGING_GMAIL_CLIENT_SECRET in your shell profile instead\? Type the Client ID\./);
+  assert.match(flow.shown[0], /^Connect a Gmail account\n[\s\S]*Desktop app[\s\S]*3\. Click "Download JSON"[\s\S]*Continue when the file is downloaded\.$/);
+  assert.match(flow.shown[1], /^Type the path of the downloaded client file[\s\S]*Using PI_MESSAGING_GMAIL_CLIENT_SECRET in your shell profile instead\? Type the Client ID\./);
   assert.match(flow.notices.at(-1)!, /\/mcp login gmail\b/);
   // Without the secret in the environment, it says what to do first.
   const missing = setupAccounts({ version: 1, accounts: [] }, {});
   const later = fakeCtx({ input: [CLIENT_ID] });
   await missing.accounts.connect(later.ctx, "work");
-  assert.match(later.notices.at(-1)!, /^Saved\. Pi has no Client Secret for this account: choose Check the setup and give the downloaded client file, or set PI_MESSAGING_GMAIL_WORK_CLIENT_SECRET/);
+  assert.match(later.notices.at(-1)!, /^Saved\. Pi has no Client Secret for this Client ID: choose Check the setup and give its downloaded client file, or set PI_MESSAGING_GMAIL_WORK_CLIENT_SECRET/);
   assert.doesNotMatch(later.notices.at(-1)!, /\/mcp login/, "no sign-in before the server is registered");
 });
 
@@ -116,10 +117,10 @@ test("connecting with the downloaded client file keeps its secret in a private f
   clientFile(env.downloads);
   const flow = fakeCtx({ input: [""] }); // Enter: the newest client file in Downloads
   await env.accounts.connect(flow.ctx, "default");
-  assert.match(flow.shown[0], /4\. Press Enter to use .*client_secret_123/);
+  assert.match(flow.shown[1], /^Press Enter to use .*client_secret_123/);
   assert.deepEqual(env.config().accounts, [mailbox("default")]);
-  const saved = join(env.agentDir, SECRETS_DIR, "default.secret");
-  assert.equal(readFileSync(saved, "utf8"), SECRET_VALUE);
+  const saved = join(env.agentDir, SECRETS_DIR, "default.json");
+  assert.deepEqual(JSON.parse(readFileSync(saved, "utf8")), { clientId: CLIENT_ID, clientSecret: SECRET_VALUE });
   assert.equal(statSync(saved).mode & 0o777, 0o600);
   assert.equal(statSync(join(env.agentDir, SECRETS_DIR)).mode & 0o777, 0o700);
   assert.deepEqual((env.servers.get("gmail")!.oauth as Record<string, unknown>).clientSecret, SECRET_VALUE, "given to Pi in memory");
@@ -129,28 +130,29 @@ test("connecting with the downloaded client file keeps its secret in a private f
   // The environment variable, when set, wins: Pi resolves it, the file is not used.
   const both = setupAccounts({ version: 1, accounts: [mailbox("default")] });
   mkdirSync(join(both.agentDir, SECRETS_DIR));
-  writeFileSync(join(both.agentDir, SECRETS_DIR, "default.secret"), SECRET_VALUE);
+  writeFileSync(join(both.agentDir, SECRETS_DIR, "default.json"), JSON.stringify({ clientId: CLIENT_ID, clientSecret: SECRET_VALUE }));
   await both.accounts.register(fakeCtx().ctx, ["default"]);
   assert.equal((both.servers.get("gmail")!.oauth as Record<string, unknown>).clientSecret, "${PI_MESSAGING_GMAIL_CLIENT_SECRET}");
 });
 
 test("a client file that is not a Desktop app client is refused without showing its content", async () => {
   const env = setupAccounts({ version: 1, accounts: [] }, {});
-  for (const path of [clientFile(env.downloads, "web.json", "web"), clientFile(env.downloads, "bad.json", "installed", "$SHELL"), join(env.downloads, "missing.json")]) {
+  // Secrets of a valid length that Pi would read as a $VAR or a !command are refused too.
+  for (const path of [clientFile(env.downloads, "web.json", "web"), clientFile(env.downloads, "bad.json", "installed", "$SHELL_SECRET_1"), clientFile(env.downloads, "cmd.json", "installed", "!echo_secret_1"), join(env.downloads, "missing.json")]) {
     const flow = fakeCtx({ input: [path] });
     await env.accounts.connect(flow.ctx, "default");
     assert.match(flow.notices[0], /Nothing was changed\.$/, path);
-    assert.ok(!flow.notices[0].includes(SECRET_VALUE) && !flow.notices[0].includes("$SHELL"), "never the content");
+    assert.ok(!flow.notices[0].includes(SECRET_VALUE) && !flow.notices[0].includes("SHELL_SECRET") && !flow.notices[0].includes("echo_secret"), "never the content");
   }
   const notJson = join(env.downloads, "notes.json");
   writeFileSync(notJson, `${SECRET_VALUE} not json`);
   const flow = fakeCtx({ input: [notJson] });
   await env.accounts.connect(flow.ctx, "default");
-  assert.match(flow.notices[0], /notes\.json is not a Google OAuth client file/);
+  assert.match(flow.notices[0], /notes\.json is not the file of a Desktop app OAuth client/);
   assert.ok(!flow.notices[0].includes(SECRET_VALUE));
   assert.deepEqual(env.config().accounts, []);
   assert.ok(!existsSync(join(env.agentDir, SECRETS_DIR)), "no secret saved");
-  assert.match(await setupAccounts({ version: 1, accounts: [mailbox("default")] }, {}).accounts.status("default"), /^No Client Secret: choose Check the setup/);
+  assert.match(await setupAccounts({ version: 1, accounts: [mailbox("default")] }, {}).accounts.status("default"), /^No Client Secret for this Client ID: choose Check the setup/);
 });
 
 test("checking the setup of a connected mailbox keeps its client unless another file is named", async () => {
@@ -158,7 +160,8 @@ test("checking the setup of a connected mailbox keeps its client unless another 
   clientFile(env.downloads, "client_secret_new.json", "installed", "GOCSPX-anotherclient0123");
   const flow = fakeCtx({ input: [""] });
   await env.accounts.connect(flow.ctx, "default");
-  assert.match(flow.shown[0], /4\. Press Enter to keep the saved client, or type the path of a client file \(newest download: .*client_secret_new\.json\)/);
+  assert.equal(flow.shown.length, 1, "no steps for an account that has its client");
+  assert.match(flow.shown[0], /^Press Enter to keep the saved client, or type the path of a client file \(newest download: .*client_secret_new\.json\)/);
   assert.ok(!existsSync(join(env.agentDir, SECRETS_DIR)), "the newest download was not imported");
 });
 
@@ -169,13 +172,89 @@ test("disconnecting deletes the saved secret; uninstalling deletes every one; th
   await env.accounts.connect(fakeCtx({ input: [file] }).ctx, "work");
   const dir = join(env.agentDir, SECRETS_DIR);
   await env.accounts.disconnect(fakeCtx({ confirm: [true] }).ctx, "work");
-  assert.ok(!existsSync(join(dir, "work.secret")));
-  assert.ok(existsSync(join(dir, "default.secret")));
+  assert.ok(!existsSync(join(dir, "work.json")));
+  assert.ok(existsSync(join(dir, "default.json")));
   await env.accounts.uninstall(fakeCtx().ctx, { purge: false, logout: false });
   assert.ok(!existsSync(dir));
-  for (const [toolName, input] of [["read", { path: join(dir, "default.secret") }], ["bash", { command: `cat ~/.pi/agent/${SECRETS_DIR}/default.secret` }], ["grep", { pattern: "x", path: dir }]] as const) {
-    assert.match(env.accounts.guard({ toolName, input })!, /Client Secret is off limits/, toolName);
+  for (const [toolName, input] of [
+    ["read", { path: join(dir, "default.json") }],
+    ["bash", { command: `cat ~/.pi/agent/${SECRETS_DIR}/default.json` }],
+    ["grep", { pattern: "x", path: dir }],
+    ["read", { path: file }],
+    ["bash", { command: `jq . "${file}"` }],
+  ] as const) {
+    assert.match(env.accounts.guard({ toolName, input })!, /are off limits to the model/, toolName);
   }
+  // Only where a tool reads or runs: writing a note that names the folder is fine.
+  assert.equal(env.accounts.guard({ toolName: "write", input: { path: "notes.md", content: `see ${SECRETS_DIR} and client_secret_1.json` } }), undefined);
+});
+
+test("the client file is looked for after the steps, links and big files are refused, and names are escaped", { skip: process.platform === "win32" }, async () => {
+  const env = setupAccounts({ version: 1, accounts: [] }, {});
+  const later = fakeCtx({ input: [""] });
+  // Downloaded while the steps are shown: found when the file is asked for.
+  (later.ctx as { ui: { confirm: unknown } }).ui.confirm = async () => (clientFile(env.downloads), true);
+  await env.accounts.connect(later.ctx, "default");
+  assert.equal(env.config().accounts[0]?.clientId, CLIENT_ID);
+  // A link, even to a real client file, is not followed; a huge file is not read.
+  const other = setupAccounts({ version: 1, accounts: [] }, {});
+  const real = clientFile(mkdtempSync(join(tmpdir(), "pmb-elsewhere-")));
+  symlinkSync(real, join(other.downloads, "client_secret_link.json"));
+  const big = join(other.downloads, "client_secret_big.json");
+  writeFileSync(big, JSON.stringify({ installed: { client_id: CLIENT_ID, client_secret: SECRET_VALUE }, pad: "x".repeat(70_000) }));
+  utimesSync(big, new Date(0), new Date(0)); // older than the link
+  for (const path of [join(other.downloads, "client_secret_link.json"), big]) {
+    const flow = fakeCtx({ input: [path] });
+    await other.accounts.connect(flow.ctx, "default");
+    assert.match(flow.notices[0], /is not the file of a Desktop app OAuth client/, path);
+  }
+  // Only regular files are offered: the link is skipped, the big file is offered and refused.
+  const offered = fakeCtx({ input: [undefined] });
+  await other.accounts.connect(offered.ctx, "default");
+  assert.match(offered.shown[1], /client_secret_big\.json/);
+  // A file name with a control character is shown escaped.
+  const odd = setupAccounts({ version: 1, accounts: [] }, {});
+  clientFile(odd.downloads, "client_secret_\u001b[2Jx.json");
+  const shown = fakeCtx({ input: [undefined] });
+  await odd.accounts.connect(shown.ctx, "default");
+  assert.ok(shown.shown[1].includes("client_secret_⟨U+001B⟩[2Jx.json") && !shown.shown[1].includes("\u001b"));
+});
+
+test("a secret is used only with its own Client ID, and a failed save keeps the previous pair", { skip: process.platform === "win32" }, async () => {
+  const env = setupAccounts({ version: 1, accounts: [] }, {});
+  await env.accounts.connect(fakeCtx({ input: [clientFile(env.downloads)] }).ctx, "default");
+  assert.ok(env.accounts.usable!("default"));
+  // Another Client ID typed by hand: the saved secret belongs to the old one and is not used.
+  const typed = fakeCtx({ input: ["999-other.apps.googleusercontent.com"] });
+  await env.accounts.connect(typed.ctx, "default");
+  assert.equal(env.accounts.usable!("default"), false);
+  assert.match(typed.notices.at(-1)!, /no Client Secret for this Client ID/);
+  // Importing a new client while the settings cannot be saved leaves the working pair as it was.
+  const failing = setupAccounts({ version: 1, accounts: [] }, {});
+  await failing.accounts.connect(fakeCtx({ input: [clientFile(failing.downloads)] }).ctx, "default");
+  const before = readFileSync(join(failing.agentDir, SECRETS_DIR, "default.json"), "utf8");
+  const broken = createGmailAccounts(failing.pi as never, {
+    agentDir: failing.agentDir,
+    downloads: failing.downloads,
+    config: failing.config,
+    save: async () => {
+      throw new Error("disk full");
+    },
+    env: {},
+  });
+  const replacement = clientFile(failing.downloads, "client_secret_new.json", "installed", "GOCSPX-anotherclient0123");
+  const flow = fakeCtx({ input: [replacement] });
+  await broken.connect(flow.ctx, "default");
+  assert.match(flow.notices.at(-1)!, /could not be saved \(disk full\)\. Nothing was changed\./);
+  assert.equal(readFileSync(join(failing.agentDir, SECRETS_DIR, "default.json"), "utf8"), before);
+});
+
+test("uninstalling deletes saved secrets even when no account is left", async () => {
+  const env = setupAccounts({ version: 1, accounts: [] }, {});
+  mkdirSync(join(env.agentDir, SECRETS_DIR));
+  writeFileSync(join(env.agentDir, SECRETS_DIR, "default.json"), JSON.stringify({ clientId: CLIENT_ID, clientSecret: SECRET_VALUE }));
+  assert.deepEqual(await env.accounts.uninstall(fakeCtx().ctx, { purge: false, logout: false }), { notes: [], complete: true });
+  assert.ok(!existsSync(join(env.agentDir, SECRETS_DIR)));
 });
 
 test("a wrong Client ID or Escape changes nothing and never echoes what was typed; an empty answer keeps the saved one", async () => {
@@ -413,7 +492,7 @@ test("reviews are shown one at a time", async () => {
 test("the Client Secret variable is off limits to shell commands", () => {
   const env = setupAccounts({ version: 1, accounts: [] });
   for (const command of ["echo $PI_MESSAGING_GMAIL_CLIENT_SECRET", "printenv pi_messaging_gmail_work_client_secret"]) {
-    assert.match(env.accounts.guard({ toolName: "bash", input: { command } })!, /Client Secret is off limits/);
+    assert.match(env.accounts.guard({ toolName: "bash", input: { command } })!, /are off limits to the model/);
   }
   assert.equal(env.accounts.guard({ toolName: "bash", input: { command: "ls" } }), undefined);
   assert.equal(env.accounts.guard({ toolName: "read", input: { path: "PI_MESSAGING_GMAIL_CLIENT_SECRET" } }), undefined);
