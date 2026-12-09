@@ -139,3 +139,10 @@ test("Windows spellings with environment variables and .. are blocked", () => {
   assert.ok(call("powershell", { command: "Get-Content $env:LOCALAPPDATA\\Temp\\..\\tg-mcp\\session.json" }));
   assert.ok(call("bash", { command: "cat %LOCALAPPDATA%/Temp/../tg-mcp/session.json" }));
 });
+
+test("quotes or backslashes inside a path or command do not hide it", () => {
+  assert.ok(call("bash", { command: "cat ~/.local/sh'a're/tg-mcp/session.json" }));
+  assert.ok(call("bash", { command: 'cat "$HOME/.local/share/"tg-mcp/session.json' }));
+  assert.ok(call("bash", { command: "tg-mcp \\logout" }));
+  assert.equal(call("bash", { command: "cp report.pdf '/Users/ada/Library/Application Support/tg-mcp/outbox/a b.pdf'" }), undefined);
+});

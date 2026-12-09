@@ -142,3 +142,10 @@ test("Windows spellings with environment variables and .. are blocked", () => {
   assert.ok(call("powershell", { command: "Get-Content $env:LOCALAPPDATA\\Temp\\..\\whatsapp-mcp\\session.json" }));
   assert.ok(call("bash", { command: "cat %LOCALAPPDATA%/Temp/../whatsapp-mcp/session.json" }));
 });
+
+test("quotes or backslashes inside a path or command do not hide it", () => {
+  assert.ok(call("bash", { command: "cat ~/.local/sh'a're/whatsapp-mcp/session.json" }));
+  assert.ok(call("bash", { command: 'cat "$HOME/.local/share/"whatsapp-mcp/session.json' }));
+  assert.ok(call("bash", { command: "whatsapp-mcp \\uninstall" }));
+  assert.equal(call("bash", { command: "cp report.pdf '/Users/ada/Library/Application Support/whatsapp-mcp/outbox/a b.pdf'" }), undefined);
+});

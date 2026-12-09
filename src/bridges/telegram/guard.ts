@@ -53,9 +53,11 @@ export function protectedTelegramCall(event: { toolName: string; input: Record<s
     }
     return protectedRoots.some((root) => text.includes(root)) || (field === "command" && PROTECTED_COMMAND.test(text)) || viaDotDot(text);
   };
-  // A command is also checked as the shell reads it, without quotes and backslashes: `tg-mcp 'logout'`.
-  const unquoted = normalize(value.replace(/["'\\]/g, ""));
-  if (exposes(normalize(value)) || (field === "command" && PROTECTED_COMMAND.test(unquoted))) {
+  // Also checked as the shell reads it: paths without quotes (`sh'a're`), commands also without
+  // backslashes (`tg-mcp \\logout`).
+  const unquoted = normalize(value.replace(/["']/g, ""));
+  const bare = normalize(value.replace(/["'\\]/g, ""));
+  if (exposes(normalize(value)) || exposes(unquoted) || (field === "command" && PROTECTED_COMMAND.test(bare))) {
     return "Blocked: the Telegram bridge's session, credentials, login and pairing are off limits to the model. Only the bridge's outbox and downloads folders may be used. Ask the user to do this themselves.";
   }
   return undefined;
