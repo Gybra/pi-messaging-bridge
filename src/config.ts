@@ -1,0 +1,99 @@
+import { randomBytes } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import type { AccountConfig, AccountSettings, Config } from "./types/config.ts";
+import type { Operation, ProviderId } from "./types/provider.ts";
+
+export const PROVIDER_IDS = ["whatsapp", "telegram", "slack", "gmail"] as const;
+export const OPERATIONS = ["read", "send", "draft", "mark_read", "labels"] as const;
+
+const ACCOUNT_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const REQUIRED_KEYS = ["account", "permissions", "provider", "sendTo"];
+const OPTIONAL_KEYS = ["label", "readFrom"];
+const MAX_LIST = 500;
+
+export const EMPTY_CONFIG: Config = { version: 1, accounts: [] };
+/** What an account may do until the user grants more. */
+export const READ_ONLY: AccountSettings = { permissions: ["read"], sendTo: [] };
+
+export function configPath(agentDir: string): string {
+  return join(agentDir, "pi-messaging-bridge.json");
+}
+
+/** Reads this extension's settings. A missing file means no account has more than read access. */
+export async function loadConfig(path: string): Promise<Config> {
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return EMPTY_CONFIG;
+    throw error;
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    value = undefined;
+  }
+  const problem = configProblem(value);
+  if (problem) throw new Error(`${path} is not a valid pi-messaging-bridge config (${problem}); fix or delete it`);
+  return value as Config;
+}
+
+/** Writes the settings atomically, readable only by the user. The file never holds secrets. */
+export async function saveConfig(path: string, config: Config): Promise<void> {
+  const problem = configProblem(config);
+  if (problem) throw new Error(`refusing to save an invalid config: ${problem}`);
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+  await writeFile(tmp, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+  await rename(tmp, path);
+}
+
+export function accountSettings(config: Config, provider: ProviderId, account: string): AccountSettings {
+  const entry = config.accounts.find((a) => a.provider === provider && a.account === account);
+  return entry ? { permissions: entry.permissions, sendTo: entry.sendTo, readFrom: entry.readFrom } : READ_ONLY;
+}
+
+/** Returns a copy of the config with one account's entry replaced or added. */
+export function withAccount(config: Config, entry: AccountConfig): Config {
+  const others = config.accounts.filter((a) => !(a.provider === entry.provider && a.account === entry.account));
+  return { version: 1, accounts: [...others, entry] };
+}
+
+function configProblem(value: unknown): string | undefined {
+  if (!isObject(value) || Object.keys(value).sort().join() !== "accounts,version" || value.version !== 1 || !Array.isArray(value.accounts)) {
+    return "expected { version: 1, accounts: [...] }";
+  }
+  const seen = new Set<string>();
+  for (const [i, account] of value.accounts.entries()) {
+    const problem = accountProblem(account);
+    if (problem) return `accounts[${i}]: ${problem}`;
+    const key = `${account.provider}/${account.account}`;
+    if (seen.has(key)) return `accounts[${i}]: duplicate ${key}`;
+    seen.add(key);
+  }
+  return undefined;
+}
+
+function accountProblem(value: unknown): string | undefined {
+  if (!isObject(value)) return "not an object";
+  const keys = Object.keys(value);
+  if (!REQUIRED_KEYS.every((k) => keys.includes(k)) || !keys.every((k) => REQUIRED_KEYS.includes(k) || OPTIONAL_KEYS.includes(k))) {
+    return `fields must be ${REQUIRED_KEYS.join(", ")} and optionally ${OPTIONAL_KEYS.join(", ")}`;
+  }
+  if (!PROVIDER_IDS.includes(value.provider as ProviderId)) return "unknown provider";
+  if (typeof value.account !== "string" || !ACCOUNT_NAME.test(value.account)) return "account must be 1-32 lowercase letters, digits or -";
+  if (value.label !== undefined && (typeof value.label !== "string" || value.label.length > 100)) return "label must be a short string";
+  const permissions = value.permissions;
+  if (!Array.isArray(permissions) || new Set(permissions).size !== permissions.length || !permissions.every((p) => OPERATIONS.includes(p as Operation))) {
+    return `permissions must be distinct values of ${OPERATIONS.join(", ")}`;
+  }
+  if (!isStringList(value.sendTo)) return "sendTo must be a list of non-empty strings";
+  if (value.readFrom !== undefined && !isStringList(value.readFrom)) return "readFrom must be a list of non-empty strings";
+  return undefined;
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const isStringList = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.length <= MAX_LIST && value.every((s) => typeof s === "string" && s.trim() !== "" && s.length <= 320);

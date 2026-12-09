@@ -2,7 +2,7 @@
 
 *One safe messaging layer for Pi agents: WhatsApp, Telegram, Slack and Gmail.*
 
-> **Status: design proposal. Nothing is implemented yet.** This README describes the planned package.
+> **Status: in development.** The core (permissions, policy, tools) is in place; the providers are not yet. Not published.
 
 Read and search your work conversations from [Pi](https://pi.dev) through one set of tools, and send messages or emails only after you approve each one inside Pi's terminal.
 
@@ -27,6 +27,19 @@ Every provider is optional. Configure only the ones you use.
 ## Planned tools
 
 `messaging_status`, `messaging_list_conversations`, `messaging_get_messages`, `messaging_search`, `messaging_list_contacts`, `messaging_send`, `messaging_download_attachment`, `messaging_mark_read`. Each takes an explicit `provider` and, when you have more than one, an `account`.
+
+## Commands
+
+- `/messaging-status` lists the accounts, whether they are connected and what the model may do with them.
+- `/messaging-permissions` chooses, per account, what the model may do (read, send, drafts, mark as read, labels) and the conversations it may send to or read from. Only you can change this; no tool can.
+
+## Development
+
+```sh
+npm install --no-package-lock --ignore-scripts
+npm run typecheck
+npm test
+```
 
 ## Documentation
 
