@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { setup, connectVerifiedSocket, resolveBridgeEndpoint, verifyEstablishedPeer } from "../extensions/index.ts";
+import { setup, connectVerifiedSocket, probeBridgeLoopback, resolveBridgeEndpoint, verifyEstablishedPeer } from "../extensions/index.ts";
 import { configPath } from "../src/config.ts";
 import { BridgeConnectError } from "../src/notifications.ts";
 import type { BridgeAccounts, ConfigAccess } from "../src/types/bridges.ts";
@@ -524,13 +524,16 @@ test("connectVerifiedSocket binds OS executable image + args to the established 
   }
 });
 
-test("connectVerifiedSocket handles TCP reset during pending peer verification without unhandled error", async () => {
-  const { createServer: createNetServer } = await import("node:net");
+test("connectVerifiedSocket handles TCP reset during pending peer verification and probeBridgeLoopback times out silent peers", async () => {
+  const { createServer: createNetServer, connect: netConnect } = await import("node:net");
   const resetServer = createNetServer((sock) => {
     setTimeout(() => sock.resetAndDestroy(), 10);
   });
   await new Promise<void>((r) => resetServer.listen(0, "127.0.0.1", r));
   const port = (resetServer.address() as AddressInfo).port;
+  const silent = createServer(() => {}); // Never responds!
+  await new Promise<void>((r) => silent.listen(0, "127.0.0.1", r));
+  const silentPort = (silent.address() as AddressInfo).port;
   try {
     await assert.rejects(
       connectVerifiedSocket("/opt/whatsapp-mcp", "default", port, undefined, async () => {
@@ -539,8 +542,81 @@ test("connectVerifiedSocket handles TCP reset during pending peer verification w
       }),
       (err: unknown) => err instanceof BridgeConnectError && err.code === "not_running",
     );
+    const t0 = Date.now();
+    const ok = await probeBridgeLoopback(
+      silentPort,
+      () =>
+        new Promise((resolve, reject) => {
+          const s = netConnect({ host: "127.0.0.1", port: silentPort }, () => resolve(s));
+          s.once("error", reject);
+        }),
+      undefined,
+      40,
+    );
+    assert.equal(ok, false, "silent peer must fail preflight via explicit deadline");
+    assert.ok(Date.now() - t0 < 500, "preflight deadline fired promptly");
   } finally {
-    await new Promise<void>((r) => resetServer.close(() => r()));
+    silent.closeAllConnections?.();
+    await Promise.all([
+      new Promise<void>((r) => resetServer.close(() => r())),
+      new Promise<void>((r) => silent.close(() => r())),
+    ]);
+  }
+});
+
+test("external notification enable during paused registration is not undone by stale session snapshot", async () => {
+  const token = randomBytes(32);
+  let streamOpen = false;
+  const server = createServer((req, res) => {
+    if (req.url === "/api/events") {
+      streamOpen = true;
+      res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+      res.write('{"type":"state","state":"online","connected":true}\n');
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify([]));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    const agentDir = mkdtempSync(join(tmpdir(), "pmb-ext-paused-reg-"));
+    const file = configPath(agentDir);
+    writeFileSync(
+      file,
+      JSON.stringify({ version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read"] }], bridges: { whatsapp: "/opt/whatsapp-mcp" } }, null, 2) + "\n",
+    );
+    const fake = fakePi(["mcp__whatsapp__list_chats"]);
+    const bridges = fakeBridges();
+    let registerPaused!: () => void;
+    let releaseRegister!: () => void;
+    const paused = new Promise<void>((r) => (registerPaused = r));
+    bridges.bridge.register = async () => {
+      registerPaused();
+      await new Promise<void>((r) => (releaseRegister = r));
+    };
+    setup(fake.pi as never, {
+      agentDir,
+      providers: [fakeProvider],
+      bridges: () => [bridges.bridge],
+      connectEvents: async () => ({ port, token }),
+    });
+    fake.loaded();
+    const starting = fake.handlers.get("session_start")![0]({}, { ui: { notify: () => {} } });
+    await paused;
+    // External session enables notifications on disk while registration is paused!
+    writeFileSync(
+      file,
+      JSON.stringify({ version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read"], notifications: true }], bridges: { whatsapp: "/opt/whatsapp-mcp" } }, null, 2) + "\n",
+    );
+    releaseRegister();
+    await starting;
+    for (let i = 0; i < 100 && !streamOpen; i++) await new Promise((r) => setTimeout(r, 15));
+    assert.equal(streamOpen, true, "external notification enable during registration stays active");
+    await fake.handlers.get("session_shutdown")![0]({ reason: "quit" }, {});
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise<void>((r) => server.close(() => r()));
   }
 });
 
@@ -548,6 +624,7 @@ test("revoking notifications or narrowing readFrom in a second Pi session immedi
   const token = randomBytes(32);
   let streamRes: ServerResponse | undefined;
   let streamClosed = false;
+  let baselineDone = false;
   const fetchedChats: string[] = [];
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -561,7 +638,10 @@ test("revoking notifications or narrowing readFrom in a second Pi session immedi
         return;
       }
       res.writeHead(200, { "Content-Type": "application/json" });
-      if (req.url === "/api/read/list_chats") return void res.end(JSON.stringify([]));
+      if (req.url === "/api/read/list_chats") {
+        baselineDone = true;
+        return void res.end(JSON.stringify([]));
+      }
       const chatJid = (JSON.parse(Buffer.concat(chunks).toString("utf8")) as { chat_jid?: string }).chat_jid ?? "";
       fetchedChats.push(chatJid);
       res.end(JSON.stringify({ jid: chatJid, name: "Chat", last_message: { id: "m-ok", sender_name: "Ada", content: "Allowed", is_from_me: false } }));
@@ -597,8 +677,9 @@ test("revoking notifications or narrowing readFrom in a second Pi session immedi
     piB.loaded();
     await piA.handlers.get("session_start")![0]({}, { ui: { notify: () => {} } });
     await piB.handlers.get("session_start")![0]({}, { ui: { notify: () => {} } });
-    for (let i = 0; i < 100 && !streamRes; i++) await new Promise((r) => setTimeout(r, 15));
-    assert.ok(streamRes, "Session A stream opened");
+    // Wait for initial unrestricted baseline catch-up to finish before Session B narrows readFrom.
+    for (let i = 0; i < 100 && (!streamRes || !baselineDone); i++) await new Promise((r) => setTimeout(r, 15));
+    assert.ok(streamRes && baselineDone, "Session A stream opened and baseline completed");
 
     // 1. Session B narrows readFrom to keep@s.whatsapp.net (excluding drop@s.whatsapp.net).
     await accessB.save({

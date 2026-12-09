@@ -886,3 +886,194 @@ test("streamEvents and readBridge transmit HTTP requests on the exact connectSoc
     await new Promise<void>((r) => server.close(() => r()));
   }
 });
+
+test("verified-socket preview read honors explicit timeout against a silent peer", async () => {
+  const { connect: netConnect } = await import("node:net");
+  let streamRes: ServerResponse | undefined;
+  let getChatCalls = 0;
+
+  const server = createServer((req, res) => {
+    if (req.url === "/api/events") {
+      streamRes = res;
+      res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+      res.write('{"type":"state","state":"online","connected":true}\n');
+      return;
+    }
+    if (req.url === "/api/read/list_chats") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify([]));
+      return;
+    }
+    if (req.url === "/api/read/get_chat") {
+      getChatCalls++;
+      if (getChatCalls === 1) return; // Silent peer: never writes response headers!
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ jid: "b@s.whatsapp.net", name: "Bob", last_message: { id: "m2", sender_name: "Bob", content: "After timeout", is_from_me: false } }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as AddressInfo).port;
+
+  const emitted: Emitted[] = [];
+  const notifier = createNotifier({
+    connect: async () => ({
+      port,
+      token: TOKEN,
+      connectSocket: () =>
+        new Promise((resolve, reject) => {
+          const sock = netConnect({ host: "127.0.0.1", port }, () => resolve(sock));
+          sock.once("error", reject);
+        }),
+    }),
+    emit: (m) => emitted.push(m),
+    readTimeoutMs: 40,
+  });
+
+  try {
+    notifier.sync([{ provider: "whatsapp", account: "default" }]);
+    await waitFor(() => Boolean(streamRes));
+    streamRes!.write('{"type":"message","chat_jid":"a@s.whatsapp.net","id":"m1","timestamp":"2026-12-09T12:00:00Z","is_from_me":false}\n');
+    streamRes!.write('{"type":"message","chat_jid":"b@s.whatsapp.net","id":"m2","timestamp":"2026-12-09T12:00:01Z","is_from_me":false}\n');
+    // m1 times out in ~40ms (falling back to chat ID) so m2 is NOT stalled behind it!
+    await waitFor(() => emitted.length === 2, 1500);
+    assert.equal(emitted[1].details.messageId, "m2");
+    assert.match(emitted[1].content, /After timeout/);
+  } finally {
+    notifier.stop();
+    server.closeAllConnections?.();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+test("revocation during pending connectSocket prevents writing HTTP read bytes (without fs.watch)", async () => {
+  const { connect: netConnect } = await import("node:net");
+  let streamRes: ServerResponse | undefined;
+  let getChatHttpReceived = 0;
+  let socketCalls = 0;
+  let releaseSecondSocket!: () => void;
+  let waitingOnSocket = false;
+  let revoked = false;
+
+  const server = createServer((req, res) => {
+    if (req.url === "/api/events") {
+      streamRes = res;
+      res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+      res.write('{"type":"state","state":"online","connected":true}\n');
+      return;
+    }
+    if (req.url === "/api/read/get_chat") {
+      getChatHttpReceived++;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ jid: "drop@s.whatsapp.net", name: "Drop", last_message: { id: "m1", content: "secret", is_from_me: false } }));
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify([]));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as AddressInfo).port;
+
+  const emitted: Emitted[] = [];
+  const notifier = createNotifier({
+    connect: async () => ({
+      port,
+      token: TOKEN,
+      connectSocket: async () => {
+        const idx = ++socketCalls;
+        // 1 = /api/events, 2 = baseline list_chats, 3 = live get_chat (hold pending across revocation!)
+        if (idx === 3) {
+          waitingOnSocket = true;
+          await new Promise<void>((r) => (releaseSecondSocket = r));
+        }
+        return new Promise((resolve, reject) => {
+          const sock = netConnect({ host: "127.0.0.1", port }, () => resolve(sock));
+          sock.once("error", reject);
+        });
+      },
+    }),
+    emit: (m) => emitted.push(m),
+    beforeRead: async () => {
+      if (revoked) notifier.sync([{ provider: "whatsapp", account: "default", readFrom: ["other@s.whatsapp.net"] }]);
+    },
+  });
+
+  try {
+    notifier.sync([{ provider: "whatsapp", account: "default" }]);
+    await waitFor(() => Boolean(streamRes) && socketCalls >= 2);
+    streamRes!.write('{"type":"message","chat_jid":"drop@s.whatsapp.net","id":"m1","timestamp":"2026-12-09T12:00:00Z","is_from_me":false}\n');
+    await waitFor(() => waitingOnSocket);
+    // Simulate another session narrowing readFrom while connectSocket is pending (no fs.watch push!).
+    revoked = true;
+    releaseSecondSocket();
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(getChatHttpReceived, 0, "HTTP get_chat must never be written after revocation during connectSocket");
+    assert.equal(emitted.length, 0);
+  } finally {
+    notifier.stop();
+    server.closeAllConnections?.();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+test("restricted catch-up revalidates buffered results when a later chat read fails after revocation of an earlier chat", async () => {
+  let connections = 0;
+  let revokedA = false;
+  let chatACalls = 0;
+  const fixedNow = Date.parse("2026-12-09T12:00:05.000Z");
+
+  const bridge = await startFakeBridge((req, res, body) => {
+    if (req.url === "/api/events") {
+      connections++;
+      res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+      res.write('{"type":"state","state":"online","connected":true}\n');
+      if (connections === 1) setTimeout(() => res.end(), 60);
+      return;
+    }
+    if (req.url === "/api/read/get_chat") {
+      const chatJid = (JSON.parse(body) as { chat_jid: string }).chat_jid;
+      if (chatJid === "a@s.whatsapp.net") {
+        chatACalls++;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        const msgId = connections === 1 ? "old-a" : "new-a";
+        const ts = connections === 1 ? "2026-12-09T11:00:00Z" : "2026-12-09T12:00:06Z";
+        res.end(JSON.stringify({ jid: chatJid, name: "ChatA", last_message: { id: msgId, content: "Revoked during B", is_from_me: false, timestamp: ts } }));
+        return;
+      }
+      if (chatJid === "b@s.whatsapp.net") {
+        if (connections === 2) {
+          // On reconnect catch-up: A is revoked while B is fetched, and B fails!
+          revokedA = true;
+          res.writeHead(500).end("fail");
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ jid: chatJid, name: "ChatB", last_message: { id: "old-b", content: "old", is_from_me: false, timestamp: "2026-12-09T11:00:00Z" } }));
+        return;
+      }
+    }
+    res.writeHead(404).end();
+  });
+
+  const emitted: Emitted[] = [];
+  const notifier = createNotifier({
+    connect: async () => ({ port: bridge.port, token: TOKEN }),
+    emit: (m) => emitted.push(m),
+    beforeRead: async () => {
+      if (revokedA) notifier.sync([{ provider: "whatsapp", account: "default", readFrom: ["b@s.whatsapp.net"] }]);
+    },
+    reconnectMs: 25,
+    now: () => fixedNow,
+  });
+
+  try {
+    notifier.sync([{ provider: "whatsapp", account: "default", readFrom: ["a@s.whatsapp.net", "b@s.whatsapp.net"] }]);
+    await waitFor(() => connections >= 2 && revokedA && chatACalls >= 2);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(emitted.length, 0, "buffered chat A preview must not be emitted after A was revoked before B failed");
+  } finally {
+    notifier.stop();
+    await bridge.close();
+  }
+});

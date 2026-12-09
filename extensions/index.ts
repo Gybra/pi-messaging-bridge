@@ -303,6 +303,7 @@ async function probeRequest(
   headers: Record<string, string>,
   expectedStatus: number,
   signal?: AbortSignal,
+  timeoutMs = PROBE_TIMEOUT_MS,
 ): Promise<boolean> {
   const controller = new AbortController();
   const probeSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
@@ -317,6 +318,7 @@ async function probeRequest(
     const done = (ok: boolean) => {
       if (settled) return;
       settled = true;
+      clearTimeout(deadlineTimer);
       verifiedSocket.destroy();
       resolve(ok);
     };
@@ -330,7 +332,7 @@ async function probeRequest(
         agent: undefined,
         createConnection: () => verifiedSocket,
         signal: probeSignal,
-        timeout: PROBE_TIMEOUT_MS,
+        timeout: timeoutMs,
       },
       (res) => {
         const chunks: Buffer[] = [];
@@ -364,6 +366,12 @@ async function probeRequest(
         res.on("error", () => done(false));
       },
     );
+    // Explicit deadline: Node does not arm socket timeouts on preconnected createConnection sockets.
+    const deadlineTimer = setTimeout(() => {
+      req.destroy();
+      done(false);
+    }, timeoutMs);
+    deadlineTimer.unref?.();
     req.on("timeout", () => {
       req.destroy();
       done(false);
@@ -381,11 +389,12 @@ export async function probeBridgeLoopback(
   port: number,
   connectSocket: (signal: AbortSignal) => Promise<Socket>,
   signal?: AbortSignal,
+  timeoutMs = PROBE_TIMEOUT_MS,
 ): Promise<boolean> {
   if (signal?.aborted) return false;
-  if (!(await probeRequest(port, connectSocket, {}, 401, signal))) return false;
+  if (!(await probeRequest(port, connectSocket, {}, 401, signal, timeoutMs))) return false;
   if (signal?.aborted) return false;
-  return probeRequest(port, connectSocket, { Origin: "http://invalid.localhost" }, 403, signal);
+  return probeRequest(port, connectSocket, { Origin: "http://invalid.localhost" }, 403, signal, timeoutMs);
 }
 
 /**
@@ -545,18 +554,33 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   }
 
   /**
-   * Re-reads the settings file from disk to apply notification revocations or readFrom narrowing
-   * made in another Pi session without overwriting this session's /messaging CAS snapshot.
+   * Single-flight serialized disk sync for notifications: prevents out-of-order reads from
+   * applying an older snapshot over a newer one, without touching /messaging's CAS snapshot.
    */
-  async function syncNotificationsFromDisk(): Promise<void> {
-    if (!notifier || !session) return;
-    try {
-      const snap = await loadConfigSnapshot(file);
-      syncNotifications(snap.config);
-    } catch {
-      // Unreadable or corrupt settings file fails closed for notifications too.
-      syncNotifications(EMPTY_CONFIG);
+  let diskSyncInFlight: Promise<void> | undefined;
+  let diskSyncDirty = false;
+  function syncNotificationsFromDisk(): Promise<void> {
+    if (!notifier || !session) return Promise.resolve();
+    diskSyncDirty = true;
+    if (!diskSyncInFlight) {
+      diskSyncInFlight = (async () => {
+        try {
+          while (diskSyncDirty && notifier && session) {
+            diskSyncDirty = false;
+            try {
+              const snap = await loadConfigSnapshot(file);
+              syncNotifications(snap.config);
+            } catch {
+              // Unreadable or corrupt settings file fails closed for notifications too.
+              syncNotifications(EMPTY_CONFIG);
+            }
+          }
+        } finally {
+          diskSyncInFlight = undefined;
+        }
+      })();
     }
+    return diskSyncInFlight;
   }
 
   function startConfigWatcher(): void {
@@ -578,12 +602,12 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
 
   async function refresh(): Promise<void> {
     if (session) {
-      syncNotifications();
       for (const bridge of bridges) {
         const accounts = managedElsewhere.has(bridge.provider) ? [] : config.accounts.filter((a) => a.provider === bridge.provider).map((a) => a.account);
         await bridge.register(session, accounts);
       }
-      syncNotifications();
+      // Sync notifications from latest on-disk state so an external change during registration is never overwritten by a stale snapshot.
+      await syncNotificationsFromDisk();
     }
     registerTools(pi, registry, facadeCalls, registry.accounts());
   }
@@ -677,6 +701,8 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     for (const [provider, other] of Object.entries(OTHER_PACKAGES)) {
       if (commands.has(other.command)) managedElsewhere.set(provider, other.name);
     }
+    // Start watching before reading config so no external change between initial read and registration is missed.
+    startConfigWatcher();
     const problem = await readConfig();
     if (problem) ctx.ui.notify(`${problem}. Restore access to it or repair it: every messaging account is read-only until it is fixed.`, "warning");
     for (const [provider, name] of managedElsewhere) {
@@ -685,7 +711,6 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
       }
     }
     await refresh();
-    startConfigWatcher();
   });
 
   pi.on("tool_call", async (event, ctx) => {

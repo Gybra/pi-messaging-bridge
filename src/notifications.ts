@@ -112,10 +112,29 @@ export function formatNotification(target: NotificationTarget, preview: { chatNa
   ].join("\n");
 }
 
-async function readBridge(endpoint: BridgeEndpoint, tool: string, body: Record<string, unknown>, signal: AbortSignal, timeoutMs: number): Promise<unknown> {
+async function readBridge(
+  endpoint: BridgeEndpoint,
+  tool: string,
+  body: Record<string, unknown>,
+  signal: AbortSignal,
+  timeoutMs: number,
+  recheck?: () => Promise<boolean>,
+): Promise<unknown> {
   if (endpoint.token.length !== 32) throw new StreamError("invalid_token");
   if (signal.aborted) throw new StreamError("aborted");
   const verifiedSocket = endpoint.connectSocket ? await endpoint.connectSocket(signal) : undefined;
+  if (recheck) {
+    let ok = false;
+    try {
+      ok = await recheck();
+    } catch {
+      ok = false;
+    }
+    if (!ok || signal.aborted) {
+      verifiedSocket?.destroy();
+      throw new StreamError("aborted");
+    }
+  }
   const host = `127.0.0.1:${endpoint.port}`;
   const payload = Buffer.from(JSON.stringify(body));
   const agent = verifiedSocket ? undefined : new Agent({ keepAlive: false });
@@ -124,6 +143,7 @@ async function readBridge(endpoint: BridgeEndpoint, tool: string, body: Record<s
     const done = (err?: Error, value?: unknown) => {
       if (settled) return;
       settled = true;
+      clearTimeout(deadlineTimer);
       verifiedSocket?.destroy();
       agent?.destroy();
       if (err) reject(err);
@@ -168,6 +188,9 @@ async function readBridge(endpoint: BridgeEndpoint, tool: string, body: Record<s
         res.on("error", () => done(new StreamError(signal.aborted ? "aborted" : "unreachable")));
       },
     );
+    // Explicit request deadline: Node does not arm socket timeouts on preconnected createConnection sockets.
+    const deadlineTimer = setTimeout(() => req.destroy(new StreamError("timeout")), timeoutMs);
+    deadlineTimer.unref?.();
     req.on("timeout", () => req.destroy(new StreamError("timeout")));
     req.on("error", (err) => done(err instanceof StreamError ? err : new StreamError(signal.aborted ? "aborted" : "unreachable")));
     req.end(payload);
@@ -386,9 +409,19 @@ export function createNotifier(deps: NotifierDeps): Notifier {
   /** Message IDs announced on the live stream so initial baseline seeding never marks them pre-existing. */
   const liveSeen = new Set<string>();
 
-  async function fetchChatSummary(endpoint: BridgeEndpoint, provider: NotifyProvider, conversationId: string, signal: AbortSignal): Promise<PreviewData | undefined> {
+  async function fetchChatSummary(
+    endpoint: BridgeEndpoint,
+    watcher: Watcher,
+    conversationId: string,
+    signal: AbortSignal,
+  ): Promise<PreviewData | undefined> {
+    const provider = watcher.target.provider;
     const body = provider === "whatsapp" ? { chat_jid: conversationId, include_last_message: true } : { chat_id: conversationId, include_last_message: true };
-    const raw = await readBridge(endpoint, "get_chat", body, signal, readTimeoutMs);
+    const recheck = async () => {
+      if (deps.beforeRead) await deps.beforeRead();
+      return !signal.aborted && !watcher.controller.signal.aborted && allowed(watcher.target, conversationId);
+    };
+    const raw = await readBridge(endpoint, "get_chat", body, signal, readTimeoutMs, recheck);
     const chat = provider === "telegram" && isRecord(raw) ? (isRecord(raw.chat) ? raw.chat : undefined) : isRecord(raw) ? raw : undefined;
     return chat ? parseChatSummary(provider, chat) : undefined;
   }
@@ -404,7 +437,7 @@ export function createNotifier(deps: NotifierDeps): Notifier {
     const readSignal = AbortSignal.any([connSignal, watcher.readController.signal]);
     if (readSignal.aborted || !allowed(watcher.target, conversationId)) return undefined;
     try {
-      const summary = await fetchChatSummary(endpoint, watcher.target.provider, conversationId, readSignal);
+      const summary = await fetchChatSummary(endpoint, watcher, conversationId, readSignal);
       if (deps.beforeRead) await deps.beforeRead();
       if (readSignal.aborted || watcher.controller.signal.aborted || !allowed(watcher.target, conversationId)) return undefined;
       if (!summary) return { chatName: conversationId };
@@ -434,10 +467,11 @@ export function createNotifier(deps: NotifierDeps): Notifier {
         if (!allowed(watcher.target, id)) continue;
         if (++checked > MAX_CATCHUP_CHATS) break;
         try {
-          const summary = await fetchChatSummary(endpoint, target.provider, id, readSignal);
+          const summary = await fetchChatSummary(endpoint, watcher, id, readSignal);
           if (deps.beforeRead) await deps.beforeRead();
           if (summary && summary.conversationId === id && !watcher.controller.signal.aborted && allowed(watcher.target, id)) results.push(summary);
         } catch {
+          if (deps.beforeRead) await deps.beforeRead();
           if (readSignal.aborted || watcher.controller.signal.aborted) break;
           // One missing or unreadable chat in readFrom must not block the remaining allowed chats.
         }
@@ -445,7 +479,11 @@ export function createNotifier(deps: NotifierDeps): Notifier {
       return results;
     }
     const body = target.provider === "whatsapp" ? { limit: MAX_CATCHUP_CHATS, page: 0, include_last_message: true } : { limit: MAX_CATCHUP_CHATS, include_last_message: true };
-    const raw = await readBridge(endpoint, "list_chats", body, readSignal, readTimeoutMs);
+    const recheckList = async () => {
+      if (deps.beforeRead) await deps.beforeRead();
+      return !readSignal.aborted && !watcher.controller.signal.aborted && watcher.target.readFrom === undefined;
+    };
+    const raw = await readBridge(endpoint, "list_chats", body, readSignal, readTimeoutMs, recheckList);
     if (deps.beforeRead) await deps.beforeRead();
     if (readSignal.aborted || watcher.controller.signal.aborted || watcher.target.readFrom !== undefined) return [];
     const list = target.provider === "whatsapp" ? (Array.isArray(raw) ? raw : undefined) : isRecord(raw) && Array.isArray(raw.chats) ? raw.chats : undefined;
@@ -514,9 +552,12 @@ export function createNotifier(deps: NotifierDeps): Notifier {
         const runCatchUp = async (isReconnect: boolean) => {
           try {
             const chats = await readRecent(endpoint, watcher, connSignal);
-            if (connSignal.aborted) return;
+            // Revalidate after collecting the batch (including after error exits) before emitting buffered previews.
+            if (deps.beforeRead) await deps.beforeRead();
+            if (connSignal.aborted || watcher.controller.signal.aborted) return;
             for (const c of chats) {
               if (!c.conversationId || !c.messageId) continue;
+              if (!allowed(watcher.target, c.conversationId)) continue;
               const dedupKey = `${watcher.target.provider}\0${watcher.target.account}\0${c.conversationId}\0${c.messageId}`;
               if (!isReconnect) {
                 if (!liveSeen.has(dedupKey)) addBounded(baseline, dedupKey);
