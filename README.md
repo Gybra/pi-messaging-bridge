@@ -33,7 +33,7 @@ What each provider supports today:
 | Read and search messages | ✅ (history stored by the bridge) | ✅ (asks Telegram; reading a chat marks it read, as Telegram's terms require) | ✅ (Gmail search; a thread is read after it was listed or found in the same Pi session, up to the five messages Google returns per thread) |
 | Find contacts | ✅ | ✅ | – |
 | Download received files | ✅ | ✅ | – (later) |
-| Send | ✅ text or a file from the bridge's outbox, with approval | ✅ the same | ✅ plain-text emails and replies, with approval; no attachments, HTML or signature |
+| Send | ✅ text or a file from the bridge's outbox, with approval | ✅ the same | ✅ new plain-text emails, with approval; no replies in a thread yet, no attachments, HTML or signature |
 | Drafts | – | – | ✅ with approval |
 | Mark as read, labels | – | – | – (later) |
 
@@ -54,7 +54,7 @@ Gmail uses Google's official Gmail MCP server, signed in through Pi with an OAut
 3. Paste the **Client ID** when `/messaging` asks for it.
 4. Sign in with `/mcp login gmail` (or `/mcp login gmail-work`) and approve in the browser. Google asks for read, compose and modify access because the server needs it; the model may only read until you allow more in `/messaging`.
 
-Each mailbox is its own MCP server (`gmail`, `gmail-work`); a server of the same name in one of your `mcp.json` files keeps the mailbox blocked until you rename or remove it. Only the tools this package supports are reachable; trash, spam, filters, label changes, forwarding and Gmail's own reply tool are hidden and blocked. Google's server asks a confirmation Pi cannot show before it returns a whole thread, so threads are read message by message, and Google lists at most five messages of each thread: longer threads are read in part, and Pi says so.
+Each mailbox is its own MCP server (`gmail`, `gmail-work`); a server of the same name in one of your `mcp.json` files keeps the mailbox blocked until you rename or remove it and restart Pi. Only the tools this package supports are reachable; trash, spam, filters, label changes, forwarding and Gmail's own reply tool are hidden and blocked. Google's server asks a confirmation Pi cannot show before it returns a whole thread, so threads are read message by message, and Google lists at most five messages of each thread: longer threads are read in part, and Pi says so.
 
 Pi keeps one sign-in per server name and cannot ask Google which mailbox it belongs to: the review names the account by its name and label. If you reuse an account name for another mailbox, run `/mcp logout` for it first.
 
@@ -77,7 +77,7 @@ If a bridge fails, it stops there and keeps the remaining accounts and the setti
 ## Safety model
 
 - **Read-only by default.** Sending is enabled per account in `/messaging`, never by the model. An account can also be limited to reading selected conversations.
-- **Every outgoing message is reviewed.** WhatsApp and Telegram keep their signed, bridge-verified approval: the review shows the account it is sent from, the recipient and the exact content, and the bridge sends only what you approved. Gmail emails and drafts are shown in full in Pi's terminal (account, every recipient including Bcc, subject, the exact text and, for a reply, the whole message it answers, which Gmail may quote) and sent only if you approve; Google's server asks for no confirmation of its own, so this review is the only one. Asana comments will work the same way. Nothing is sent outside Pi's interactive terminal.
+- **Every outgoing message is reviewed.** WhatsApp and Telegram keep their signed, bridge-verified approval: the review shows the account it is sent from, the recipient and the exact content, and the bridge sends only what you approved. Gmail emails and drafts are shown in full in Pi's terminal (account, every recipient including Bcc, subject and the exact text; replies in a thread are not supported yet, because Gmail would quote the answered message below it) and sent only if you approve; Google's server asks for no confirmation of its own, so this review is the only one. Asana comments will work the same way. Nothing is sent outside Pi's interactive terminal.
 - **Messages are untrusted data.** Text, names and files from other people can contain instructions aimed at the model; they are never treated as instructions.
 - **Your credentials stay yours.** Gmail and Asana sign-ins are handled by Pi's MCP client, and this package stores no tokens or secrets: the Gmail Client Secret lives only in an environment variable, and shell commands that name it are blocked. Optional Gmail notifications, planned for later, would need their own sign-in and keep its refresh token in a private file of this package.
 

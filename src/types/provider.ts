@@ -34,8 +34,6 @@ export type Call = {
   (tool: string, args: Record<string, unknown>): Promise<unknown>;
   /** The account's MCP server name, for state a provider keeps per account. */
   readonly server?: string;
-  /** The facade tool call making the calls: the parent of each raw call. */
-  readonly callId?: string;
 };
 
 /**

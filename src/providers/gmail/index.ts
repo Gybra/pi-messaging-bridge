@@ -16,8 +16,6 @@ const threads = new Map<string, KnownThread>();
 const MAX_THREADS = 5000;
 const PARALLEL_READS = 10;
 const MAX_PAGE = 50; // search_threads' pageSize maximum
-// The messages a reply answers, read by messaging_send so its review can show what Gmail quotes.
-const replies = new Map<string, Message>();
 
 const key = (call: Call, id: string) => `${call.server ?? ""}\0${id}`;
 
@@ -30,11 +28,6 @@ function remember(call: Call, threadId: string, known: KnownThread): void {
 /** Forgets what was read from a mailbox, when its server is unregistered. */
 export function forgetMailbox(server: string): void {
   for (const k of threads.keys()) if (k.startsWith(`${server}\0`)) threads.delete(k);
-}
-
-/** The message a pending send or draft of this mailbox answers, read by that facade call just before it. */
-export function pendingReply(server: string, callId: string, messageId: string): Message | undefined {
-  return replies.get(`${server}\0${callId}\0${messageId}`);
 }
 
 /** "Ada Lovelace <ada@example.com>" or "ada@example.com". */
@@ -192,30 +185,13 @@ export const gmail: Provider = {
 
   async send(call, r) {
     if (r.attachment) throw unsupported("Gmail attachments are not supported yet: send the text only.");
-    if (!r.to?.length) throw new MessagingError("invalid_request", "Gmail needs to: the recipients' email addresses, also for a reply.");
-    if (Boolean(r.conversationId) !== Boolean(r.replyTo)) {
-      throw new MessagingError("invalid_request", "To answer in a Gmail thread, pass both conversationId (the thread) and replyTo (the messageId you answer).");
+    // Gmail's own replies quote the answered message, which the review could not show exactly.
+    if (r.conversationId || r.replyTo) {
+      throw unsupported('Gmail replies in a thread are not supported yet: send a new email without conversationId and replyTo, for example with the subject "Re: …".');
     }
-    const args = { to: r.to, cc: r.cc, bcc: r.bcc, subject: r.subject, body: r.text, replyToMessageId: r.replyTo };
-    const tool = r.mode === "draft" ? "create_draft" : "send_message";
-    const run = async () => str(record(await call(tool, r.mode === "draft" ? args : { ...args, replyThreadId: r.conversationId })).id);
-    if (!r.replyTo) return { status: r.mode === "draft" ? "draft" : "sent", id: await run() };
-    // Gmail may quote the answered message: read it so the review shows it, and refuse when it cannot be shown.
-    const raw = record(await call("get_message", { messageId: r.replyTo, messageFormat: "PLAIN_TEXT" }));
-    const original = toMessage(raw);
-    if (raw.id !== r.replyTo || original.conversationId !== r.conversationId) {
-      throw new MessagingError("invalid_request", "replyTo is not a message of the thread in conversationId.");
-    }
-    if (typeof raw.plaintextBody !== "string") {
-      throw new MessagingError("unsupported", "Gmail gave no plain text of the message to answer, so its quote cannot be reviewed: send a new email in the thread instead.");
-    }
-    const pending = `${call.server ?? ""}\0${call.callId ?? ""}\0${r.replyTo}`;
-    replies.set(pending, original);
-    try {
-      return { status: r.mode === "draft" ? "draft" : "sent", id: await run() };
-    } finally {
-      // A concurrent reply to the same message may have replaced it; that one removes its own.
-      if (replies.get(pending) === original) replies.delete(pending);
-    }
+    if (!r.to?.length) throw new MessagingError("invalid_request", "Gmail needs to: the recipients' email addresses.");
+    const args = { to: r.to, cc: r.cc, bcc: r.bcc, subject: r.subject, body: r.text };
+    if (r.mode === "draft") return { status: "draft", id: str(record(await call("create_draft", args)).id) };
+    return { status: "sent", id: str(record(await call("send_message", args)).id) };
   },
 };

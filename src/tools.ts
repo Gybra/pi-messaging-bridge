@@ -105,8 +105,6 @@ const SPECS: Spec[] = [
       mode: Type.Optional(Type.Union([Type.Literal("send"), Type.Literal("draft")], { description: "send (default) or draft" })),
     },
     async run(target, call, p) {
-      // A reply may quote the answered message: it must come from a conversation the account may read.
-      if (p.replyTo !== undefined && p.conversationId !== undefined) requireReadable(target, String(p.conversationId));
       const receipt = await target.provider.send!(call, {
         conversationId: str(p.conversationId),
         to: list(p.to),
@@ -183,7 +181,7 @@ export function registerTools(pi: ExtensionAPI, registry: Registry, facadeCalls:
           if (spec.capability && typeof target.provider[spec.capability] !== "function") {
             throw new MessagingError("unsupported", `${target.provider.id} does not support ${spec.name}.`);
           }
-          const text = await spec.run(target, callFor(ctx, target, signal, toolCallId), p);
+          const text = await spec.run(target, callFor(ctx, target, signal), p);
           return { content: [{ type: "text", text }], details: undefined };
         } catch (error) {
           return { content: [{ type: "text", text: errorText(error, sending) }], details: undefined, isError: true };
@@ -200,7 +198,7 @@ function usable(spec: Spec, accounts: AccountStatus[]): boolean {
 }
 
 /** Calls the account's raw MCP tools, checking the policy first so a blocked call never reaches an approval dialog. */
-function callFor(ctx: ExtensionToolContext, target: ResolvedAccount, signal: AbortSignal | undefined, callId: string): Call {
+function callFor(ctx: ExtensionToolContext, target: ResolvedAccount, signal: AbortSignal | undefined): Call {
   const call = async (tool: string, rawArgs: Record<string, unknown>) => {
     // Optional filters left undefined are not sent at all.
     const args = Object.fromEntries(Object.entries(rawArgs).filter(([, value]) => value !== undefined));
@@ -211,7 +209,7 @@ function callFor(ctx: ExtensionToolContext, target: ResolvedAccount, signal: Abo
     if (outcome.isError) throw new MessagingError("provider_error", text || `${target.provider.id} reported an error.`);
     return mcpOutput(outcome.result.structuredContent, text);
   };
-  return Object.assign(call, { server: target.server, callId });
+  return Object.assign(call, { server: target.server });
 }
 
 /** For MCP tools Pi passes the whole MCP result as structuredContent; the server's own structured output is inside it. */

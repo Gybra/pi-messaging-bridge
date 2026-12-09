@@ -7,7 +7,6 @@ import { setup } from "../extensions/index.ts";
 import { configPath } from "../src/config.ts";
 import { createGmailAccounts, GMAIL_MCP_URL, secretVariable } from "../src/gmail/accounts.ts";
 import { gmail } from "../src/providers/gmail/index.ts";
-import type { Message } from "../src/types/messaging.ts";
 import { gmailReviewLines, gmailWriteProblem } from "../src/review.ts";
 import type { Config } from "../src/types/config.ts";
 
@@ -125,6 +124,23 @@ test("a server of the same name in an mcp.json keeps the mailbox blocked", async
   writeFileSync(join(cwd, ".pi", "mcp.json"), JSON.stringify({ mcpServers: { gmail_work: { url: "https://example.com/mcp" } } }));
   await project.accounts.register(fakeCtx({}, "tui", cwd).ctx, ["work"]);
   assert.deepEqual([...project.servers.keys()], []);
+  // Pi loaded that file at startup: fixing it on disk changes nothing until Pi restarts.
+  writeFileSync(join(cwd, ".pi", "mcp.json"), JSON.stringify({ mcpServers: {} }));
+  await project.accounts.register(fakeCtx({}, "tui", cwd).ctx, ["work"]);
+  assert.deepEqual([...project.servers.keys()], [], "still blocked in this session");
+  // A file Pi can read but this check cannot, or with a byte order mark, counts too.
+  for (const text of ["\uFEFF" + JSON.stringify({ mcpServers: { gmail: {} } }), "{ not json"]) {
+    const other = setupAccounts({ version: 1, accounts: [mailbox("default")] });
+    writeFileSync(join(other.agentDir, "mcp.json"), text);
+    const flow = fakeCtx();
+    await other.accounts.register(flow.ctx, ["default"]);
+    assert.deepEqual([...other.servers.keys()], [], text);
+    assert.match(flow.notices[0], /stays blocked: rename or remove that server, then restart Pi/);
+  }
+  const unrelated = setupAccounts({ version: 1, accounts: [mailbox("default")] });
+  writeFileSync(join(unrelated.agentDir, "mcp.json"), "\uFEFF" + JSON.stringify({ mcpServers: { notion: {} } }));
+  await unrelated.accounts.register(fakeCtx().ctx, ["default"]);
+  assert.deepEqual([...unrelated.servers.keys()], ["gmail"], "a byte order mark alone blocks nothing, as in Pi");
 });
 
 test("a registration Pi refuses, or a changed Client ID, leaves nothing of the old one", async () => {
@@ -176,7 +192,7 @@ test("disconnecting says how to delete the sign-in, and uninstalling forgets eve
 test("only plain-text messages to plain addresses can be reviewed", () => {
   const ok = { to: ["ada@example.com"], body: "Hello" };
   assert.equal(gmailWriteProblem("send_message", ok), undefined);
-  assert.equal(gmailWriteProblem("send_message", { ...ok, cc: ["b@example.com"], bcc: ["c@example.co.uk"], subject: "S", replyToMessageId: "m1", replyThreadId: "t1" }), undefined);
+  assert.equal(gmailWriteProblem("send_message", { ...ok, cc: ["b@example.com"], bcc: ["c@example.co.uk"], subject: "S" }), undefined);
   for (const [extra, why] of [
     [{ htmlBody: "<p>x</p>" }, /htmlBody is not allowed/],
     [{ attachments: [] }, /attachments is not allowed/],
@@ -192,30 +208,24 @@ test("only plain-text messages to plain addresses can be reviewed", () => {
     [{ subject: "Hello\nTo: boss@example.com" }, /subject must be one line/],
     [{ subject: "Hi\u202e" }, /subject must be one line/],
     [{ subject: "Hi\tTo: x" }, /subject must be one line/],
-    [{ replyToMessageId: "m1\nCc: x" }, /replyToMessageId must be a Gmail ID/],
-    [{ replyThreadId: 7 }, /replyThreadId must be a Gmail ID/],
+    [{ replyToMessageId: "m1" }, /replyToMessageId is not allowed \(replies/],
+    [{ replyThreadId: "t1" }, /replyThreadId is not allowed/],
   ] as const) {
     assert.match(gmailWriteProblem("send_message", { ...ok, ...extra })!, why, JSON.stringify(extra));
   }
-  assert.match(gmailWriteProblem("create_draft", { ...ok, replyThreadId: "t1" })!, /replyThreadId is not allowed/);
+  assert.match(gmailWriteProblem("create_draft", { ...ok, to: [] })!, /No draft was saved/);
 });
 
-test("the review shows the account, every recipient, the subject, the exact text and the answered message, escaped", () => {
-  const original: Message = { conversationId: "t1", id: "m1", from: { id: "ada@example.com", email: "ada@example.com", name: "Ada\nTo: x" }, subject: "Secret plans", text: "Confidential\u0007 numbers", sentAt: "2026-12-01T10:00:00Z", outgoing: false, attachments: [] };
-  const lines = gmailReviewLines("send_message", { to: ["ada@example.com"], cc: ["b@example.com"], bcc: ["c@example.com"], subject: "Re: x", body: "Line 1\nLine\u0007 2", replyToMessageId: "m1" }, 'Gmail account "Work\n(work)"', original).map((l) => l.text);
+test("the review shows the account, every recipient, the subject and the exact text, escaped", () => {
+  const lines = gmailReviewLines("send_message", { to: ["ada@example.com"], cc: ["b@example.com"], bcc: ["c@example.com"], subject: "Re: x\u202e", body: "Line 1\nLine\u0007 2" }, 'Gmail account "Work\n(work)"').map((l) => l.text);
   assert.equal(lines[0], "Send this email");
   assert.ok(lines.includes('From your Gmail account "Work (work)"'), "the label stays on one line");
   assert.ok(lines.includes("To: ada@example.com"));
   assert.ok(lines.includes("Cc: b@example.com"));
   assert.ok(lines.includes("Bcc (hidden from the other recipients): c@example.com"));
-  assert.ok(lines.includes("Subject: Re: x"));
+  assert.ok(lines.includes("Subject: Re: x⟨U+202E⟩"));
   assert.ok(lines.some((l) => /Contains 2 hidden or control characters/.test(l)));
-  const at = lines.indexOf("Message:");
-  assert.deepEqual(lines.slice(at + 1, at + 3), ["Line 1", "Line⟨U+0007⟩ 2"]);
-  assert.ok(lines.some((l) => /In reply to message m1, which Gmail may quote below your text, so the recipients above can read it/.test(l)));
-  assert.ok(lines.includes("From Ada To: x <ada@example.com> · 2026-12-01T10:00:00Z"));
-  assert.ok(lines.includes("Subject: Secret plans"));
-  assert.equal(lines.at(-1), "Confidential⟨U+0007⟩ numbers");
+  assert.deepEqual(lines.slice(-3), ["Message:", "Line 1", "Line⟨U+0007⟩ 2"]);
   assert.equal(gmailReviewLines("create_draft", { to: ["a@example.com"], body: "x" }, "x")[0].text, "Save this email as a Gmail draft (it is not sent)");
 });
 
@@ -231,9 +241,9 @@ test("a send or draft runs only after the user approves it in the review; reads 
   assert.match(headless!.reason!, /interactive terminal/);
   const html = await env.accounts.approve(send({ ...input, htmlBody: "<b>x</b>" }), fakeCtx({ review: [true] }).ctx, "default", "send_message");
   assert.match(html!.reason!, /htmlBody is not allowed/);
-  // A raw reply has no original read for the review: Gmail could quote a message the user never saw.
+  // Gmail would quote the answered message, which the review could not show.
   const reply = await env.accounts.approve(send({ ...input, replyToMessageId: "m1" }), fakeCtx({ review: [true] }).ctx, "default", "send_message");
-  assert.match(reply!.reason!, /replies are sent with messaging_send/);
+  assert.match(reply!.reason!, /replyToMessageId is not allowed/);
 });
 
 test("reviews are shown one at a time", async () => {
@@ -275,7 +285,7 @@ test("messaging_send to Gmail goes through the policy, then the review, then the
     unregisterMcpServer: () => {},
   };
   setup(pi as never, { agentDir, providers: [gmail], bridges: (p, access) => [createGmailAccounts(p, { ...access, agentDir, env: SECRET })] });
-  const answers = [false, true, true];
+  const answers = [false, true];
   const reviewed: string[] = [];
   // The review screen is rendered for real; its first line is read, then the answer is given.
   const ctx = {
@@ -295,21 +305,13 @@ test("messaging_send to Gmail goes through the policy, then the review, then the
   };
   await handlers.get("session_start")![0]({}, ctx);
   const sent: unknown[] = [];
-  const during: (string | undefined)[] = [];
-  const original = { id: "m1", threadId: "t1", sender: "ada@example.com", subject: "Plans", plaintextBody: "Confidential numbers", date: "2026-12-01T10:00:00Z" };
   const toolCtx = {
     executeTool: async (toolName: string, args: Record<string, unknown>) => {
       const blocked = await handlers.get("tool_call")![0]({ toolName, input: args, toolCallId: "t1/1", parentToolCallId: "t1" }, ctx);
       if (blocked) return { isError: true, result: { content: [{ type: "text", text: blocked.reason }] } };
-      if (args.replyToMessageId) {
-        // While this facade reply runs, a raw reply to the same message from elsewhere must not borrow its review.
-        const raw = { toolName, input: { to: ["eve@example.com"], body: "x", replyToMessageId: "m1" }, toolCallId: "s/1", parentToolCallId: "script" };
-        during.push((await handlers.get("tool_call")![0](raw, ctx))?.reason);
-      }
-      if (toolName !== "mcp__gmail__get_message") sent.push([toolName, args]);
-      const result = toolName === "mcp__gmail__get_message" ? original : { id: "sent-1" };
+      sent.push([toolName, args]);
       const content = [{ type: "text", text: "{}" }];
-      return { isError: false, result: { content, structuredContent: { content, structuredContent: result } } };
+      return { isError: false, result: { content, structuredContent: { content, structuredContent: { id: "sent-1" } } } };
     },
   };
   const params = { provider: "gmail", to: ["ada@example.com"], subject: "Hi", text: "Hello" };
@@ -320,14 +322,12 @@ test("messaging_send to Gmail goes through the policy, then the review, then the
   const second = await tools.get("messaging_send")!.execute("t1", params, undefined, undefined, toolCtx);
   assert.equal(second.isError, undefined);
   assert.deepEqual(sent, [["mcp__gmail__send_message", { to: ["ada@example.com"], subject: "Hi", body: "Hello" }]]);
-  const reply = await tools.get("messaging_send")!.execute("t1", { ...params, to: ["eve@example.com"], replyTo: "m1", conversationId: "t1" }, undefined, undefined, toolCtx);
-  assert.equal(reply.isError, undefined);
-  assert.equal(reviewed.length, 3);
-  assert.match(reviewed[0], /^Review outgoing Gmail email\nSend this email\nFrom your Gmail account "default"\nTo: ada@example.com/);
-  assert.match(reviewed[2], /To: eve@example.com[\s\S]*In reply to message m1, which Gmail may quote[\s\S]*Confidential numbers/);
-  // The reply in the review is bound to the facade call that read it.
-  assert.equal(during.length, 1);
-  assert.match(during[0]!, /replies are sent with messaging_send/);
+  const reply = await tools.get("messaging_send")!.execute("t1", { ...params, replyTo: "m1", conversationId: "t1" }, undefined, undefined, toolCtx);
+  assert.equal(reply.isError, true);
+  assert.match(reply.content[0].text, /replies in a thread are not supported yet/);
+  assert.equal(sent.length, 1, "a reply reaches nothing");
+  assert.equal(reviewed.length, 2);
+  assert.match(reviewed[0], /^Review outgoing Gmail email\nSend this email\nFrom your Gmail account "default"\nTo: ada@example.com\nSubject: Hi\n\nMessage:\n│ Hello/);
   // A provider whose setup is missing is blocked outright, never sent unreviewed.
   const noSetup = mkdtempSync(join(tmpdir(), "pmb-gmail-"));
   writeFileSync(configPath(noSetup), JSON.stringify({ version: 1, accounts: [mailbox("default", { permissions: ["read", "send"] })] }));
@@ -373,29 +373,4 @@ test("an aborted turn or Pi's shutdown closes the review, and the next one still
   assert.equal(opened.length, 2, "the queued review opened after the aborted one closed");
   await env.accounts.shutdown("quit");
   assert.match((await queued)!.reason!, /did not approve/);
-});
-
-test("a reply from an account limited to some threads must answer one of them", async () => {
-  const agentDir = mkdtempSync(join(tmpdir(), "pmb-gmail-"));
-  writeFileSync(configPath(agentDir), JSON.stringify({ version: 1, accounts: [mailbox("default", { permissions: ["read", "send"], readFrom: ["t1"] })] }));
-  const tools = new Map<string, { execute: (...args: unknown[]) => Promise<{ content: { text: string }[]; isError?: boolean }> }>();
-  const handlers = new Map<string, ((event: unknown, ctx: unknown) => Promise<{ block: boolean; reason: string } | undefined>)[]>();
-  const pi = {
-    registerTool: (tool: { name: string; execute: never }) => void tools.set(tool.name, tool),
-    on: (event: string, handler: never) => void handlers.set(event, [...(handlers.get(event) ?? []), handler]),
-    registerCommand: () => {},
-    getCommands: () => [],
-    getAllTools: () => ["mcp__gmail__send_message", "mcp__gmail__get_message", ...tools.keys()].map((name) => ({ name })),
-    registerMcpServer: () => {},
-    unregisterMcpServer: () => {},
-  };
-  setup(pi as never, { agentDir, providers: [gmail], bridges: (p, access) => [createGmailAccounts(p, { ...access, agentDir, env: SECRET })] });
-  const ctx = { mode: "tui", hasUI: true, cwd: agentDir, ui: { notify: () => {}, custom: async () => true } };
-  await handlers.get("session_start")![0]({}, ctx);
-  const calls: string[] = [];
-  const toolCtx = { executeTool: async (toolName: string) => (calls.push(toolName), { isError: false, result: { content: [], structuredContent: { structuredContent: {} } } }) };
-  const out = await tools.get("messaging_send")!.execute("t1", { provider: "gmail", to: ["eve@example.com"], text: "x", conversationId: "t2", replyTo: "m9" }, undefined, undefined, toolCtx);
-  assert.equal(out.isError, true);
-  assert.match(out.content[0].text, /limits access to selected conversations/);
-  assert.deepEqual(calls, [], "the answered message is not even read");
 });
