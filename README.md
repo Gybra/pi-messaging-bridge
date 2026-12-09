@@ -1,8 +1,8 @@
 # pi-messaging-bridge
 
-*One safe messaging layer for Pi agents: WhatsApp, Telegram, Slack and Gmail.*
+*One safe messaging layer for Pi agents: WhatsApp and Telegram today, Gmail and Asana next.*
 
-> **Status: 0.1.** WhatsApp and Telegram work, with several accounts each. Slack and Gmail are planned.
+> **Status: 0.1.** WhatsApp and Telegram work, with several accounts each. Gmail and Asana are planned.
 
 Read and search your work conversations from [Pi](https://pi.dev) through one set of tools, and send messages or emails only after you approve each one inside Pi's terminal.
 
@@ -20,8 +20,8 @@ Restart Pi, then open `/messaging` to connect an account. If you use pi-whatsapp
 |---|---|---|
 | WhatsApp | The [whatsapp-mcp](https://github.com/Gybra/whatsapp-mcp) bridge, one per account (an unofficial WhatsApp client: WhatsApp may restrict or ban accounts that use it) | `/messaging` › WhatsApp |
 | Telegram | The [tg-mcp](https://github.com/Gybra/tg-mcp) bridge (your own account and API credentials), one per account | `/messaging` › Telegram |
-| Slack | Slack's official MCP server, with your own internal Slack app | planned |
 | Gmail | Google's official Gmail MCP server, with your own Google OAuth client | planned |
+| Asana | Asana's official MCP server, with your own Asana app: read tasks, reply with comments; every other Asana change is blocked | planned |
 
 Every provider is optional. Connect only the accounts you use.
 
@@ -51,9 +51,9 @@ pi-messaging-bridge does the same job for WhatsApp and Telegram, with the same b
 ## Safety model
 
 - **Read-only by default.** Sending is enabled per account in `/messaging`, never by the model. An account can also be limited to reading selected conversations.
-- **Every outgoing message is reviewed.** WhatsApp and Telegram keep their signed, bridge-verified approval: the review shows the account it is sent from, the recipient and the exact content, and the bridge sends only what you approved. Slack and Gmail messages are shown in full in Pi's terminal before they are sent. Nothing is sent outside Pi's interactive terminal.
+- **Every outgoing message is reviewed.** WhatsApp and Telegram keep their signed, bridge-verified approval: the review shows the account it is sent from, the recipient and the exact content, and the bridge sends only what you approved. Gmail messages and Asana comments are shown in full in Pi's terminal before they are sent. Nothing is sent outside Pi's interactive terminal.
 - **Messages are untrusted data.** Text, names and files from other people can contain instructions aimed at the model; they are never treated as instructions.
-- **Your credentials stay yours.** Slack and Gmail sign-ins are handled by Pi's MCP client, and this package stores no tokens or secrets. Optional Gmail notifications, planned for later, would need their own sign-in and keep its refresh token in a private file of this package.
+- **Your credentials stay yours.** Gmail and Asana sign-ins are handled by Pi's MCP client, and this package stores no tokens or secrets. Optional Gmail notifications, planned for later, would need their own sign-in and keep its refresh token in a private file of this package.
 
 ## Tools
 

@@ -8,7 +8,7 @@ npm run typecheck
 npm test
 ```
 
-Tests never use a real WhatsApp, Telegram, Slack or Gmail account (see AGENTS.md).
+Tests never use a real WhatsApp, Telegram, Gmail or Asana account (see AGENTS.md).
 
 ## Code shared with pi-whatsapp and pi-tg
 
