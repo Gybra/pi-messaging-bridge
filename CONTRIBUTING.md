@@ -18,7 +18,7 @@ The WhatsApp and Telegram setup, approval and uninstall code is copied from [pi-
 |---|---|---|---|
 | `src/bridges/<p>/approval.ts` | `src/approval.ts` | `src/approval.ts` | raw tool names (the account prefix is stripped by the caller) |
 | `src/bridges/<p>/protocol.ts` | `src/protocol.ts` | `src/protocol.ts` | unchanged |
-| `src/bridges/<p>/review.ts` | `src/review.ts` | `src/review.ts` | the sending account in the review |
+| `src/bridges/<p>/review.ts` | `src/review.ts` | `src/review.ts` | the sending account in the review; Telegram's screen also takes a title and an approve label, for the Gmail review (`src/review.ts`) |
 | `src/bridges/<p>/bridge-cli.ts` | `src/bridge-cli.ts` | `src/bridge-cli.ts` | `--instance`, `api_port` |
 | `src/bridges/<p>/bridge-client.ts` | `src/bridge-client.ts` | `src/bridge-client.ts` | WhatsApp: the account's port as `Host`; Telegram: previews up to tg-mcp's 50 MiB attachment limit |
 | `src/bridges/<p>/paths.ts` | `src/config.ts` | `src/config.ts` | settings read only to reuse an installed bridge |

@@ -46,6 +46,9 @@ test("rejects anything unexpected", async () => {
     { version: 1, accounts: [], bridges: { whatsapp: "relative/whatsapp-mcp" } },
     { version: 1, accounts: [], bridges: { signal: "/opt/signal" } },
     { version: 1, accounts: [], bridges: [] },
+    { version: 1, accounts: [{ ...account, clientId: "1234567890-abc.apps.googleusercontent.com" }] },
+    { version: 1, accounts: [{ provider: "gmail", account: "default", permissions: ["read"], clientId: "GOCSPX-not-an-id" }] },
+    { version: 1, accounts: [{ provider: "gmail", account: "default", permissions: ["read"], clientId: 12 }] },
   ];
   for (const value of bad) {
     const path = join(dir(), "pi-messaging-bridge.json");
@@ -53,6 +56,13 @@ test("rejects anything unexpected", async () => {
     await assert.rejects(loadConfig(path), /not a valid pi-messaging-bridge config/, JSON.stringify(value));
   }
   await assert.rejects(saveConfig(join(dir(), "x.json"), { version: 1, accounts: [{ ...account, permissions: ["delete" as never] }] }), /invalid config/);
+});
+
+test("a Gmail account keeps its Client ID", async () => {
+  const path = join(dir(), "pi-messaging-bridge.json");
+  const gmail: Config = { version: 1, accounts: [{ provider: "gmail", account: "work", permissions: ["read"], clientId: "1234567890-abc123.apps.googleusercontent.com" }] };
+  await saveConfig(path, gmail);
+  assert.deepEqual(await loadConfig(path), gmail);
 });
 
 test("account names follow the bridges' instance names", () => {

@@ -3,12 +3,13 @@
 // accounts or permissions.
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { isAccountName, OPERATIONS, withAccount } from "./config.ts";
-import { DEFAULT_ACCOUNT } from "./bridges/instance.ts";
-import type { BridgeAccounts, BridgeProviderId, MenuDeps } from "./types/bridges.ts";
+import { DEFAULT_ACCOUNT, serverName } from "./bridges/instance.ts";
+import type { BridgeAccounts, MenuDeps } from "./types/bridges.ts";
 import type { AccountConfig, AccountStatus } from "./types/config.ts";
-import type { Operation } from "./types/provider.ts";
+import type { Operation, ProviderId } from "./types/provider.ts";
 
-const TITLES: Record<BridgeProviderId, string> = { whatsapp: "WhatsApp", telegram: "Telegram" };
+const TITLES: Record<ProviderId, string> = { whatsapp: "WhatsApp", telegram: "Telegram", gmail: "Gmail", asana: "Asana" };
+const BRIDGED = (provider: string) => provider === "whatsapp" || provider === "telegram";
 const LABELS: Record<Operation, string> = { read: "Read and search", send: "Send (each message reviewed)", draft: "Create drafts", mark_read: "Mark as read", labels: "Change labels" };
 const BACK = "← Back";
 const UNINSTALL = "Uninstall pi-messaging-bridge…";
@@ -123,7 +124,7 @@ async function accountMenu(ctx: MenuContext, bridge: BridgeAccounts, account: Ac
   const title = `${TITLES[bridge.provider]} account "${accountName(account)}"`;
   const actions = {
     permissions: "Permissions: what the model may do",
-    reconnect: "Check the setup and repeat missing steps (link, login, autostart)",
+    reconnect: BRIDGED(bridge.provider) ? "Check the setup and repeat missing steps (link, login, autostart)" : "Check the setup and repeat missing steps",
     disconnect: "Disconnect…",
   };
   for (;;) {
@@ -158,20 +159,25 @@ async function uninstallPackage(ctx: MenuContext, deps: MenuDeps): Promise<boole
   const bridges = deps.bridges.filter((b) => !others.has(b.provider));
   const ours = () => deps.config().accounts.filter((a) => bridges.some((b) => b.provider === a.provider));
   const accounts = ours();
+  const bridged = accounts.filter((a) => BRIDGED(a.provider));
+  const mailboxes = accounts.filter((a) => a.provider === "gmail");
+  // Only for servers this package registered: another server of that name would be signed out instead.
+  const gmail = bridges.find((b) => b.provider === "gmail");
+  const logouts = mailboxes.filter((a) => gmail?.usable?.(a.account) !== false).map((a) => `/mcp logout ${serverName("gmail", a.account)}`);
   const plan = [
-    accounts.length
-      ? `• Disconnect ${accounts.map((a) => `${TITLES[a.provider as BridgeProviderId]} "${a.account}"`).join(", ")}: stop each bridge and remove its start at login.`
-      : "• No account is connected.",
+    accounts.length ? `• Disconnect ${accounts.map((a) => `${TITLES[a.provider]} "${a.account}"`).join(", ")}.` : "• No account is connected.",
+    ...(bridged.length ? ["• Stop each WhatsApp and Telegram bridge and remove its start at login."] : []),
+    ...(mailboxes.length ? [`• Forget the Gmail mailboxes.${logouts.length ? ` Pi keeps their sign-in: to delete it, cancel and run ${logouts.join(", ")} first.` : ""}`] : []),
     "• Delete the WhatsApp and Telegram bridges Pi downloaded, also those pi-whatsapp or pi-tg downloaded. A bridge you installed yourself is kept.",
     "• Delete this package's settings: accounts and permissions.",
     "• Leave your mcp.json files unchanged.",
-    ...[...others].map(([provider, owner]) => `• Leave ${TITLES[provider as BridgeProviderId]} to ${owner}, which manages it.`),
+    ...[...others].map(([provider, owner]) => `• Leave ${TITLES[provider as ProviderId]} to ${owner}, which manages it.`),
     "Then you remove the extension itself with one command.",
   ];
   const cancelled = () => (ctx.ui.notify("Nothing was changed.", "info"), false);
   if (!(await ctx.ui.confirm("Uninstall pi-messaging-bridge?", plan.join("\n")))) return cancelled();
   let purge = false;
-  if (accounts.length) {
+  if (bridged.length) {
     const choice = await ctx.ui.select("What should happen to the accounts' data on this computer?", [KEEP_DATA, PURGE_DATA]);
     if (choice !== KEEP_DATA && choice !== PURGE_DATA) return cancelled();
     if (choice === PURGE_DATA) {

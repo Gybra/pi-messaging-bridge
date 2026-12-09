@@ -19,7 +19,6 @@ export function policyBlock(target: ResolvedAccount & { tool: string }, args: Re
   }
   if (operation === "send" || operation === "draft") {
     // Any recipient: the user reviews each message, with its recipient, before it is sent.
-    if (operation === "send" && provider.approval === "review") return `Sending on ${provider.id} needs the review screen, which is not available yet.`;
     return undefined;
   }
   if (settings.readFrom && !viaFacade) {

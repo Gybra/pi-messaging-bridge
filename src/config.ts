@@ -11,7 +11,7 @@ export const OPERATIONS = ["read", "send", "draft", "mark_read", "labels"] as co
 const ACCOUNT_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const BRIDGE_PROVIDERS = ["whatsapp", "telegram"];
 const REQUIRED_KEYS = ["account", "permissions", "provider"];
-const OPTIONAL_KEYS = ["label", "readFrom"];
+const OPTIONAL_KEYS = ["label", "readFrom", "clientId"];
 // Configs written before the send allowlist was removed; the field is dropped on load.
 const LEGACY_KEYS = ["sendTo"];
 const MAX_LIST = 500;
@@ -80,6 +80,11 @@ export function withBridge(config: Config, provider: keyof BridgePaths, path: st
   return Object.keys(bridges).length ? { ...rest, bridges } : rest;
 }
 
+/** Whether value looks like a Google OAuth Client ID. */
+export function isGoogleClientId(value: string): boolean {
+  return value.length <= 200 && /^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/.test(value);
+}
+
 /** Whether name can be an account name (and so a bridge instance name). */
 export function isAccountName(name: string): boolean {
   return name.length <= 32 && ACCOUNT_NAME.test(name);
@@ -121,6 +126,9 @@ function accountProblem(value: unknown): string | undefined {
     return `permissions must be distinct values of ${OPERATIONS.join(", ")}`;
   }
   if (value.readFrom !== undefined && !isStringList(value.readFrom)) return "readFrom must be a list of non-empty strings";
+  if (value.clientId !== undefined && (value.provider !== "gmail" || typeof value.clientId !== "string" || !isGoogleClientId(value.clientId))) {
+    return "clientId must be a Google OAuth Client ID, for Gmail accounts only";
+  }
   return undefined;
 }
 

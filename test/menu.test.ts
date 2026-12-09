@@ -11,10 +11,12 @@ function ui(selects: (string | undefined)[], inputs: (string | undefined)[] = []
   const shown: string[][] = [];
   const titles: string[] = [];
   const notices: string[] = [];
+  const asked: string[] = [];
   return {
     shown,
     titles,
     notices,
+    asked,
     ctx: {
       mode: "tui",
       hasUI: true,
@@ -26,7 +28,7 @@ function ui(selects: (string | undefined)[], inputs: (string | undefined)[] = []
           return answer === undefined ? undefined : options.find((o) => o.startsWith(answer));
         },
         input: async () => inputs.shift(),
-        confirm: async () => confirms.shift() ?? false,
+        confirm: async (title: string, message = "") => (asked.push(`${title}\n${message}`), confirms.shift() ?? false),
         notify: (message: string) => notices.push(message),
       },
     } as never,
@@ -37,7 +39,7 @@ function env(config: Config, managedElsewhere = new Map<string, string>(), faili
   let current = config;
   let onReload: (() => void) | undefined;
   const calls: string[] = [];
-  const bridge = (provider: "whatsapp" | "telegram"): BridgeAccounts => ({
+  const bridge = (provider: "whatsapp" | "telegram" | "gmail"): BridgeAccounts => ({
     provider,
     register: async () => {},
     approve: async () => undefined,
@@ -71,7 +73,7 @@ function env(config: Config, managedElsewhere = new Map<string, string>(), faili
     removeConfig: async () => void (calls.push("removeConfig"), (current = { version: 1, accounts: [] })),
     reloadConfig: async () => (onReload?.(), configProblem),
   };
-  return { deps, calls, config: () => current, onReload: (f: () => void) => void (onReload = f) };
+  return { deps, calls, bridge, config: () => current, onReload: (f: () => void) => void (onReload = f) };
 }
 
 test("the first account is default without asking a name; only its label is asked", async () => {
@@ -184,6 +186,20 @@ test("a settings file that cannot be deleted still shows what was kept", async (
   const u = ui(["Uninstall", "Keep local data", undefined], [], [true]);
   await messagingMenu(u.ctx, e.deps);
   assert.match(u.notices.at(-1)!, /^Data kept\.\nThe accounts and bridges were removed, but the uninstall did not finish \(EACCES\)/);
+});
+
+test("uninstalling only Gmail mailboxes asks nothing about local data and names their logout", async () => {
+  const e = env({ version: 1, accounts: [{ provider: "gmail", account: "default", permissions: ["read"] }, { provider: "gmail", account: "work", permissions: ["read"] }] });
+  // "work" is blocked by another server of that name: signing it out would sign out that server.
+  e.deps.bridges = [...e.deps.bridges, { ...e.bridge("gmail"), usable: (account: string) => account !== "work" }];
+  const u = ui(["Uninstall", undefined], [], [true]);
+  await messagingMenu(u.ctx, e.deps);
+  assert.match(u.asked[0], /Disconnect Gmail "default", Gmail "work"\.\n.*cancel and run \/mcp logout gmail first/s);
+  assert.doesNotMatch(u.asked[0], /gmail-work/);
+  assert.doesNotMatch(u.asked[0], /Stop each WhatsApp/);
+  assert.equal(u.shown.length, 1, "no data choice");
+  assert.ok(e.calls.includes('uninstall gmail {"purge":false,"logout":false}'));
+  assert.ok(e.calls.includes("removeConfig"));
 });
 
 test("an unreadable settings file stops the uninstall before anything is removed", async () => {
