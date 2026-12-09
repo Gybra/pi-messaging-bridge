@@ -30,7 +30,7 @@ export function bridgeToolClasses(chatArg: string): Record<string, ToolClass> {
 /** Sends a text, or a file from the bridge's outbox. The bridge's approval flow shows it to the user first. */
 export async function bridgeSend(call: Call, request: SendRequest, name: string): Promise<SendReceipt> {
   if (request.mode === "draft") throw unsupported(`${name} has no drafts.`);
-  if (request.replyTo || request.threadId) throw unsupported(`${name} replies are sent as normal messages to the chat; leave out replyTo and threadId.`);
+  if (request.replyTo) throw unsupported(`${name} replies are sent as normal messages to the chat; leave out replyTo.`);
   if (request.to?.length || request.cc?.length || request.bcc?.length || request.subject) throw unsupported(`${name} messages go to one conversationId; to, cc, bcc and subject are for email.`);
   const recipient = request.conversationId;
   if (!recipient) throw new MessagingError("invalid_request", `${name} needs conversationId: the chat to send to.`);

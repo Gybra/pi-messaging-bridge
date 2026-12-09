@@ -11,7 +11,7 @@ import { PROVIDER_IDS } from "./config.ts";
 
 const NAMESPACE = {
   name: "messaging",
-  description: "Read and search the user's WhatsApp, Telegram, Slack and Gmail conversations; send only with the user's approval.",
+  description: "Read and search the user's WhatsApp, Telegram and Gmail conversations and Asana tasks; send only with the user's approval.",
   instructions: [
     "Every tool takes provider and, when the user has several accounts of that provider, account. messaging_status lists them.",
     "Identifiers are the provider's own: pass back conversationId, messageId and threadId exactly as returned.",
@@ -20,7 +20,7 @@ const NAMESPACE = {
   ].join("\n"),
 };
 
-const provider = Type.Union(PROVIDER_IDS.map((id) => Type.Literal(id)), { description: "whatsapp, telegram, slack or gmail" });
+const provider = Type.Union(PROVIDER_IDS.map((id) => Type.Literal(id)), { description: "whatsapp, telegram, gmail or asana" });
 const account = Type.Optional(Type.String({ description: "account name from messaging_status; needed only when the provider has several" }));
 const limit = Type.Optional(Type.Integer({ minimum: 1, maximum: 100, description: "maximum results, default 20" }));
 const cursor = Type.Optional(Type.String({ description: "nextCursor of the previous page, with the same filters" }));
@@ -94,14 +94,13 @@ const SPECS: Spec[] = [
     parameters: {
       provider,
       account,
-      conversationId: Type.Optional(Type.String({ description: "chat or channel; for email, the thread to reply in" })),
+      conversationId: Type.Optional(Type.String({ description: "chat; for email, the thread to reply in; for Asana, the task to comment on" })),
       to: recipients("recipients"),
       cc: recipients("copy recipients"),
       bcc: recipients("hidden copy recipients"),
       subject: Type.Optional(Type.String({ description: "email subject" })),
       text: Type.String({ description: "the exact text to send" }),
       replyTo: Type.Optional(Type.String({ description: "messageId to reply to" })),
-      threadId: Type.Optional(Type.String({ description: "thread to post in (Slack)" })),
       attachment: Type.Optional(Type.String({ description: "file name in the provider's outbox folder" })),
       mode: Type.Optional(Type.Union([Type.Literal("send"), Type.Literal("draft")], { description: "send (default) or draft" })),
     },
@@ -114,7 +113,6 @@ const SPECS: Spec[] = [
         subject: str(p.subject),
         text: String(p.text),
         replyTo: str(p.replyTo),
-        threadId: str(p.threadId),
         attachment: str(p.attachment),
         mode: p.mode === "draft" ? "draft" : "send",
       });
