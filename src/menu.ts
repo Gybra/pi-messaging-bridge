@@ -150,7 +150,7 @@ async function uninstallPackage(ctx: MenuContext, deps: MenuDeps): Promise<boole
   // Another Pi session may have changed the accounts since this one started.
   const unreadable = await deps.reloadConfig();
   if (unreadable) {
-    ctx.ui.notify(`${unreadable}. Uninstalling needs it to find your accounts: restore or fix it, then choose Uninstall again.`, "error");
+    ctx.ui.notify(`${unreadable}. Do not delete it now: uninstalling needs it to find your accounts. Restore or fix it, then choose Uninstall again.`, "error");
     return false;
   }
   const snapshot = JSON.stringify(deps.config());
@@ -208,7 +208,12 @@ async function uninstallPackage(ctx: MenuContext, deps: MenuDeps): Promise<boole
     ctx.ui.notify([...left, "Uninstalling stopped there; nothing else was removed. Fix the problem and choose Uninstall again."].join("\n"), "error");
     return false;
   }
-  await deps.removeConfig();
+  try {
+    await deps.removeConfig();
+  } catch (error) {
+    ctx.ui.notify([...left, `The accounts and bridges were removed, but deleting the settings file failed (${(error as Error).message}): choose Uninstall again to finish.`].join("\n"), "error");
+    return false;
+  }
   ctx.ui.notify(
     [
       "pi-messaging-bridge's accounts, bridges and settings were removed.",
