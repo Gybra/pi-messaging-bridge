@@ -13,7 +13,10 @@ export function policyBlock(target: ResolvedAccount & { tool: string }, args: Re
   const where = `${provider.id} account "${account}"`;
   const toolClass = provider.toolClasses[tool];
   if (!toolClass) return `${tool} is not supported by pi-messaging-bridge for ${provider.id}, so it is blocked.`;
-  const { operation, conversationArg } = toolClass;
+  const blocked = toolClass.block?.(args);
+  if (blocked) return blocked;
+  const operation = toolClass.operationFor ? toolClass.operationFor(args) : toolClass.operation;
+  const { conversationArg } = toolClass;
   if (!settings.permissions.includes(operation)) {
     return `${PERMISSION_NAMES[operation]} is not enabled for the ${where}. Only the user can enable it, with /messaging.`;
   }

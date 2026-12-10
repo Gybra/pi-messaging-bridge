@@ -28,6 +28,8 @@ function fakeCall(server = "gmail", searchResult: unknown = THREADS, messages = 
     if (tool === "get_message") return messages[String(args.messageId)];
     if (tool === "send_message") return { id: "sent-1", threadId: "t9" };
     if (tool === "create_draft") return { id: "draft-1", ...(args.replyToMessageId ? { viewUrl: "https://mail.google.com/d" } : {}) };
+    if (tool === "unlabel_thread") return { threadId: args.threadId };
+    if (tool === "update_message_labels") return { messageId: args.messageId, labelIds: [] };
     throw new Error(`unexpected ${tool}`);
   };
   const call: Call = Object.assign(fn, { server });
@@ -36,10 +38,10 @@ function fakeCall(server = "gmail", searchResult: unknown = THREADS, messages = 
 
 const code = async (promise: Promise<unknown>) => promise.then(() => "none", (e: MessagingError) => e.code);
 
-test("only reads, one draft tool and one send tool are supported; replies, labels and trash are not", () => {
+test("only supported reads, drafts, sends and label tools are exposed; trash, spam, replies and filters stay blocked", () => {
   const writes = Object.entries(gmail.toolClasses).filter(([, c]) => c.operation !== "read").map(([name, c]) => `${name}:${c.operation}`);
-  assert.deepEqual(writes.sort(), ["create_draft:draft", "send_message:send"]);
-  for (const blocked of ["get_thread", "reply", "forward", "update_draft", "trash_thread", "mark_thread_spam", "label_thread", "create_filter"]) {
+  assert.deepEqual(writes.sort(), ["create_draft:draft", "label_thread:labels", "send_message:send", "unlabel_thread:labels", "update_message_labels:labels"]);
+  for (const blocked of ["get_thread", "reply", "forward", "update_draft", "trash_thread", "mark_thread_spam", "create_filter", "create_label", "delete_label"]) {
     assert.equal(gmail.toolClasses[blocked], undefined, blocked);
   }
   assert.equal(gmail.server("default"), "gmail");
@@ -270,4 +272,39 @@ test("threads omitted by Google's security/DLP filters are surfaced in notes for
   assert.equal(nonArray.items.length, 1);
   assert.equal(nonArray.nextCursor, "1:");
   assert.equal(nonArray.notes?.some((n) => /omitted/.test(n)), false);
+});
+
+test("markRead removes UNREAD on a thread or a verified message of that thread, and reports elicitation refusals", async () => {
+  const { call, calls } = fakeCall();
+  await gmail.markRead!(call, { conversationId: "t1" });
+  assert.deepEqual(calls, [["unlabel_thread", { threadId: "t1", labelIds: ["UNREAD"] }]]);
+
+  calls.length = 0;
+  await gmail.markRead!(call, { conversationId: "t1", messageId: "m3" });
+  assert.deepEqual(calls, [
+    ["get_message", { messageId: "m3", messageFormat: "METADATA_ONLY" }],
+    ["update_message_labels", { messageId: "m3", removeLabelIds: ["UNREAD"] }],
+  ]);
+
+  // Refuses a messageId belonging to another thread before touching labels.
+  calls.length = 0;
+  assert.equal(await code(gmail.markRead!(call, { conversationId: "t1", messageId: "m4" })), "invalid_request");
+  assert.deepEqual(calls, [["get_message", { messageId: "m4", messageFormat: "METADATA_ONLY" }]]);
+
+  // Refuses blank conversationId or messageId.
+  assert.equal(await code(gmail.markRead!(call, { conversationId: "   " })), "invalid_request");
+  assert.equal(await code(gmail.markRead!(call, { conversationId: "t1", messageId: "  " })), "invalid_request");
+
+  // Translates Google elicitation refusal (-32021) to unsupported.
+  const { MessagingError } = await import("../src/errors.ts");
+  const refused: Call = Object.assign(
+    async () => {
+      throw new MessagingError(
+        "provider_error",
+        'MCP HTTP request failed: {"error":{"code":-32021,"data":{"requiredCapabilities":{"elicitation":{"form":{}}}}}}',
+      );
+    },
+    { server: "gmail" },
+  );
+  assert.equal(await code(gmail.markRead!(refused, { conversationId: "t1" })), "unsupported");
 });

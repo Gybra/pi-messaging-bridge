@@ -24,6 +24,10 @@ export type Operation = (typeof OPERATIONS)[number];
 /** How the policy treats one raw MCP tool of a provider. */
 export type ToolClass = {
   operation: Operation;
+  /** Optional override when one raw tool maps to a narrower operation for specific arguments (e.g. removing only UNREAD). */
+  operationFor?: (args: Record<string, unknown>) => Operation;
+  /** Optional argument-level block reason (e.g. refusing TRASH/SPAM label additions). */
+  block?: (args: Record<string, unknown>) => string | undefined;
   /** Argument naming the one conversation the call touches, when there is one. */
   conversationArg?: string;
   /** Argument naming an existing message whose content a write copies (a quoted reply); outside the facade it is blocked when the read allowlist is set. */

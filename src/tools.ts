@@ -146,10 +146,14 @@ const SPECS: Spec[] = [
     capability: "markRead",
     permissions: ["mark_read"],
     parameters: { provider, account, conversationId: Type.String(), messageId: Type.Optional(Type.String()) },
-    async run(target, call, p) {
+    async run(target, call, p, current) {
       const conversationId = requireReadable(target, String(p.conversationId));
-      await target.provider.markRead!(call, { conversationId, messageId: str(p.messageId) });
-      return JSON.stringify({ provider: target.provider.id, account: target.account, conversationId, marked: true });
+      const checked =
+        p.messageId !== undefined
+          ? Object.assign(async (tool: string, args: Record<string, unknown>) => (requireReadable(current(), conversationId), call(tool, args)), { server: call.server, restricted: call.restricted })
+          : call;
+      await target.provider.markRead!(checked, { conversationId, messageId: str(p.messageId) });
+      return JSON.stringify({ provider: target.provider.id, account: target.account, conversationId, ...(p.messageId !== undefined ? { messageId: String(p.messageId) } : {}), marked: true });
     },
   },
 ];

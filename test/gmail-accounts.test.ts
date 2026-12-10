@@ -807,6 +807,51 @@ test("Gmail omission details are suppressed when readFrom restricts access, whil
   assert.doesNotMatch(searched.content[0].text, /DATA_PROTECTION_POLICY|ENCRYPTED|omitted/);
 });
 
+test("messaging_mark_read works for a thread with mark_read alone and stops if readFrom narrows mid-flight", async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), "pmb-gmail-"));
+  const cfg = (permissions: string[], readFrom?: string[]) => ({ version: 1, accounts: [mailbox("default", { permissions, ...(readFrom ? { readFrom } : {}) })] });
+  writeFileSync(configPath(agentDir), JSON.stringify(cfg(["mark_read"])));
+  const tools = new Map<string, { execute: (...args: unknown[]) => Promise<{ content: { text: string }[]; isError?: boolean }> }>();
+  const handlers = new Map<string, ((event: unknown, ctx: unknown) => Promise<{ block: boolean; reason: string } | undefined>)[]>();
+  const pi = {
+    registerTool: (tool: { name: string; execute: never }) => void tools.set(tool.name, tool),
+    on: (event: string, handler: never) => void handlers.set(event, [...(handlers.get(event) ?? []), handler]),
+    registerCommand: () => {},
+    getCommands: () => [],
+    getAllTools: () => ["mcp__gmail__get_message", "mcp__gmail__unlabel_thread", "mcp__gmail__update_message_labels", ...tools.keys()].map((name) => ({ name })),
+    registerMcpServer: () => {},
+    unregisterMcpServer: () => {},
+  };
+  let access!: ConfigAccess;
+  setup(pi as never, { agentDir, providers: [gmail], bridges: (p, a) => ((access = a), [createGmailAccounts(p, { ...a, agentDir, downloads: agentDir, env: SECRET })]) });
+  const ctx = { mode: "tui", hasUI: true, cwd: agentDir, ui: { notify: () => {} } };
+  await handlers.get("session_start")![0]({}, ctx);
+  const called: string[] = [];
+  const toolCtx = {
+    executeTool: async (toolName: string, args: Record<string, unknown>) => {
+      const blocked = await handlers.get("tool_call")![0]({ toolName, input: args, toolCallId: "m1/1", parentToolCallId: "m1" }, ctx);
+      if (blocked) return { isError: true, result: { content: [{ type: "text", text: blocked.reason }] } };
+      called.push(toolName);
+      if (toolName === "mcp__gmail__get_message") await access.save(cfg(["read", "mark_read"], ["t2"]) as never);
+      const data = toolName === "mcp__gmail__get_message" ? { id: "m1", threadId: "t1" } : { ok: true };
+      const content = [{ type: "text", text: "{}" }];
+      return { isError: false, result: { content, structuredContent: { content, structuredContent: data } } };
+    },
+  };
+  // Thread mark_read succeeds with mark_read permission alone (no read or labels needed).
+  const ok = await tools.get("messaging_mark_read")!.execute("m1", { provider: "gmail", conversationId: "t1" }, undefined, undefined, toolCtx);
+  assert.equal(ok.isError, undefined);
+  assert.deepEqual(called, ["mcp__gmail__unlabel_thread"]);
+
+  // Message mark_read with readFrom narrowed mid-flight refuses before calling update_message_labels.
+  called.length = 0;
+  await access.save(cfg(["read", "mark_read"], ["t1"]) as never);
+  const narrowed = await tools.get("messaging_mark_read")!.execute("m1", { provider: "gmail", conversationId: "t1", messageId: "m1" }, undefined, undefined, toolCtx);
+  assert.equal(narrowed.isError, true);
+  assert.match(narrowed.content[0].text, /limits access to selected conversations/);
+  assert.deepEqual(called, ["mcp__gmail__get_message"], "update_message_labels was never called");
+});
+
 test("an aborted turn or Pi's shutdown closes the review, and the next one still opens", async () => {
   const env = await registered({ version: 1, accounts: [mailbox("default")] });
   const input = { to: ["ada@example.com"], body: "Hello" };

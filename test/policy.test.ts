@@ -41,3 +41,32 @@ test("a quoted Gmail reply draft needs reading and the facade; a new draft needs
   assert.match(policyBlock(target(draftOnly), reply, true)!, /Reading is not enabled.*quotes/);
   assert.equal(policyBlock(target(draftOnly), { to: ["ada@example.com"], body: "x" }, false), undefined, "a new email quotes nothing");
 });
+
+test("Gmail mark_read only allows removing UNREAD; other label edits need labels; TRASH/SPAM are always blocked", () => {
+  const gm = (tool: string, s = settings({ permissions: ["mark_read"] })) => ({ provider: gmail, account: "default", server: "gmail", settings: s, tool });
+
+  // mark_read alone allows removing UNREAD only.
+  assert.equal(policyBlock(gm("unlabel_thread"), { threadId: "t1", labelIds: ["UNREAD"] }, false), undefined);
+  assert.equal(policyBlock(gm("update_message_labels"), { messageId: "m1", removeLabelIds: ["UNREAD"] }, false), undefined);
+  assert.equal(policyBlock(gm("update_message_labels"), { messageId: "m1", addLabelIds: [], removeLabelIds: ["UNREAD"] }, false), undefined);
+  assert.match(policyBlock(gm("unlabel_thread"), { threadId: "t1", labelIds: ["INBOX"] }, false)!, /Changing labels is not enabled/);
+  assert.match(policyBlock(gm("update_message_labels"), { messageId: "m1", addLabelIds: ["STARRED"], removeLabelIds: ["UNREAD"] }, false)!, /Changing labels is not enabled/);
+  assert.match(policyBlock(gm("label_thread"), { threadId: "t1", labelIds: ["STARRED"] }, false)!, /Changing labels is not enabled/);
+
+  // labels permission allows non-TRASH/SPAM label edits, and respects readFrom on raw calls.
+  const withLabels = settings({ permissions: ["labels"] });
+  assert.equal(policyBlock(gm("label_thread", withLabels), { threadId: "t1", labelIds: ["STARRED"] }, false), undefined);
+  assert.equal(policyBlock(gm("unlabel_thread", withLabels), { threadId: "t1", labelIds: ["INBOX"] }, false), undefined);
+  assert.equal(policyBlock(gm("update_message_labels", withLabels), { messageId: "m1", addLabelIds: ["Label_1"] }, false), undefined);
+
+  // TRASH and SPAM are always blocked, even with labels enabled.
+  assert.match(policyBlock(gm("label_thread", withLabels), { threadId: "t1", labelIds: ["TRASH"] }, false)!, /TRASH or SPAM/);
+  assert.match(policyBlock(gm("update_message_labels", withLabels), { messageId: "m1", addLabelIds: [" spam "] }, false)!, /TRASH or SPAM/);
+
+  // readFrom limits raw thread label calls and blocks raw message-level label calls.
+  const restricted = settings({ permissions: ["mark_read", "labels"], readFrom: ["t1"] });
+  assert.equal(policyBlock(gm("label_thread", restricted), { threadId: "t1", labelIds: ["STARRED"] }, false), undefined);
+  assert.match(policyBlock(gm("label_thread", restricted), { threadId: "t2", labelIds: ["STARRED"] }, false)!, /limits access/);
+  assert.match(policyBlock(gm("update_message_labels", restricted), { messageId: "m1", removeLabelIds: ["UNREAD"] }, false)!, /limits access/);
+  assert.equal(policyBlock(gm("update_message_labels", restricted), { messageId: "m1", removeLabelIds: ["UNREAD"] }, true), undefined);
+});

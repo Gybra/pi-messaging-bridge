@@ -31,11 +31,11 @@ What each provider supports today:
 |---|---|---|---|---|
 | List conversations | ✅ | ✅ (with unread counts) | ✅ threads, with Gmail search operators and unread only | ✅ incomplete assigned tasks, object search, and unread Inbox notifications |
 | Read and search messages | ✅ (history stored by the bridge) | ✅ (asks Telegram; reading a chat marks it read, as Telegram's terms require) | ✅ (Gmail search; a thread is read after it was listed or found in the same Pi session, up to the five messages Google returns per thread) | ✅ task description + human comments; full-text `search_tasks` (Premium) with `search_objects` fallback |
-| Find contacts | ✅ | ✅ | – | ✅ workspace users (`search_objects`) |
-| Download received files | ✅ | ✅ | – (later) | – (later) |
+| Find contacts | ✅ | ✅ | Not supported | ✅ workspace users (`search_objects`) |
+| Download received files | ✅ | ✅ | Planned (requires Gmail REST API; not in Gmail MCP) | Planned |
 | Send | ✅ text or a file from the bridge's outbox, with approval | ✅ the same | 🟡 plain-text emails, with approval; in our test Google sent only to the sender's own address and held every other send for a confirmation Pi cannot show (then nothing is sent: create a draft and send it from Gmail). No attachments, HTML or signature | ✅ plain-text comments on a task, with approval (live `add_comment` delivery not yet manually verified); every other Asana write is blocked |
-| Drafts | – | – | ✅ new emails and replies in a thread (Gmail quotes the answered message), with approval; you send them from Gmail | – |
-| Mark as read, labels | – | – | – (later) | – (later) |
+| Drafts | Not supported | Not supported | ✅ new emails and replies in a thread (Gmail quotes the answered message), with approval; you send them from Gmail | Not supported |
+| Mark as read, labels | Not supported | Not supported | ✅ mark threads or messages read (`messaging_mark_read`); add/remove labels via raw Gmail tools (`label_thread`, `unlabel_thread`, `update_message_labels`; `TRASH`/`SPAM` blocked) | Planned (`mark_read` for Inbox notifications; Asana has no labels) |
 
 ## Accounts
 

@@ -149,11 +149,19 @@ const pageCursor = (page: string | undefined) => {
   return Number(page);
 };
 
+const onlyUnread = (value: unknown) => Array.isArray(value) && value.length === 1 && value[0] === "UNREAD";
+const noLabels = (value: unknown) => value === undefined || (Array.isArray(value) && value.length === 0);
+const FORBIDDEN_LABELS = new Set(["TRASH", "SPAM"]);
+const blockForbiddenLabels = (value: unknown) =>
+  Array.isArray(value) && value.some((id) => typeof id === "string" && FORBIDDEN_LABELS.has(id.trim().toUpperCase()))
+    ? "Adding TRASH or SPAM labels is blocked by pi-messaging-bridge."
+    : undefined;
+
 export const gmail: Provider = {
   id: "gmail",
   server: (account) => serverName("gmail", account),
   approval: "review",
-  // Everything else (reply, forward, update_draft, labels, trash, spam, filters, get_thread) is blocked.
+  // Everything else (reply, forward, update_draft, trash, spam, filters, get_thread, create/delete label) is blocked.
   toolClasses: {
     search_threads: { operation: "read" },
     get_message: { operation: "read" },
@@ -162,6 +170,13 @@ export const gmail: Provider = {
     get_draft: { operation: "read" },
     create_draft: { operation: "draft", quotesArg: "replyToMessageId" },
     send_message: { operation: "send" },
+    label_thread: { operation: "labels", conversationArg: "threadId", block: (args) => blockForbiddenLabels(args.labelIds) },
+    unlabel_thread: { operation: "labels", conversationArg: "threadId", operationFor: (args) => (onlyUnread(args.labelIds) ? "mark_read" : "labels") },
+    update_message_labels: {
+      operation: "labels",
+      block: (args) => blockForbiddenLabels(args.addLabelIds),
+      operationFor: (args) => (noLabels(args.addLabelIds) && onlyUnread(args.removeLabelIds) ? "mark_read" : "labels"),
+    },
   },
 
   async listConversations(call, q) {
@@ -263,6 +278,29 @@ export const gmail: Provider = {
           "unsupported",
           "Gmail asks for a confirmation Pi cannot show before sending this email, so nothing was sent. Create it as a draft instead (mode: draft); the user sends it from Gmail.",
         );
+      }
+      throw error;
+    }
+  },
+
+  async markRead(call, ref) {
+    if (!ref.conversationId.trim()) throw new MessagingError("invalid_request", "Gmail needs conversationId: the thread to mark as read.");
+    if (ref.messageId !== undefined) {
+      if (!ref.messageId.trim()) throw new MessagingError("invalid_request", "messageId must be a non-empty Gmail message ID.");
+      const meta = record(await call("get_message", { messageId: ref.messageId, messageFormat: "METADATA_ONLY" }));
+      if (str(meta.threadId) !== ref.conversationId) {
+        throw new MessagingError("invalid_request", "messageId does not belong to this Gmail thread.");
+      }
+    }
+    try {
+      if (ref.messageId !== undefined) {
+        await call("update_message_labels", { messageId: ref.messageId, removeLabelIds: ["UNREAD"] });
+      } else {
+        await call("unlabel_thread", { threadId: ref.conversationId, labelIds: ["UNREAD"] });
+      }
+    } catch (error) {
+      if (error instanceof MessagingError && isElicitationRefusal(error.message)) {
+        throw new MessagingError("unsupported", "Gmail asks for a confirmation Pi cannot show before marking this as read, so nothing was changed.");
       }
       throw error;
     }
