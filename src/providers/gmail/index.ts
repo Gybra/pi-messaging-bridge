@@ -42,6 +42,11 @@ export function isElicitationRefusal(text: string): boolean {
   }
 }
 
+/** Returns true when `messageId` was listed for `threadId` in this mailbox during the current session. */
+export function isKnownThreadMessage(server: string, threadId: string, messageId: string): boolean {
+  return threads.get(`${server}\0${threadId}`)?.ids.includes(messageId) ?? false;
+}
+
 /** Forgets what was read from a mailbox, when its server is unregistered. */
 export function forgetMailbox(server: string): void {
   for (const k of threads.keys()) if (k.startsWith(`${server}\0`)) threads.delete(k);

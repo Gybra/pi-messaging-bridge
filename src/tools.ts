@@ -2,7 +2,8 @@ import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-codi
 import { Type, type TSchema } from "typebox";
 import { MAX_SINGLE_TEXT_CHARS, truncateText, untrusted } from "./envelope.ts";
 import { errorText, MessagingError } from "./errors.ts";
-import { policyBlock } from "./policy.ts";
+import { policyBlock, type FacadeCallContext } from "./policy.ts";
+import { isKnownThreadMessage } from "./providers/gmail/index.ts";
 import { toolPrefix } from "./registry.ts";
 import type { AccountStatus } from "./types/config.ts";
 import type { Message, Page } from "./types/messaging.ts";
@@ -162,7 +163,7 @@ const SPECS: Spec[] = [
  * Registers the messaging_* tools. Tools that none of `accounts` can use are registered hidden;
  * call it again after the accounts or permissions change.
  */
-export function registerTools(pi: ExtensionAPI, registry: Registry, facadeCalls: Map<string, string | undefined>, accounts: AccountStatus[]): void {
+export function registerTools(pi: ExtensionAPI, registry: Registry, facadeCalls: Map<string, FacadeCallContext>, accounts: AccountStatus[]): void {
   pi.registerTool({
     name: "messaging_status",
     label: "Messaging status",
@@ -185,12 +186,18 @@ export function registerTools(pi: ExtensionAPI, registry: Registry, facadeCalls:
       async execute(toolCallId, params, signal, _onUpdate, ctx) {
         const sending = spec.capability === "send";
         const p = params as Params;
-        facadeCalls.set(toolCallId, spec.capability === "markRead" && p.conversationId !== undefined ? String(p.conversationId) : undefined);
+        facadeCalls.set(toolCallId, {});
         try {
           // Dropping an argument could change the destination (a send meant for a thread would reach the chat).
           const unknown = Object.keys(p).filter((key) => !Object.hasOwn(spec.parameters, key));
           if (unknown.length) throw new MessagingError("invalid_request", `${spec.name} does not take ${unknown.join(", ")}.`);
           const target = registry.resolve(p.provider, p.account);
+          if (spec.capability === "markRead" && p.conversationId !== undefined) {
+            const conversationId = String(p.conversationId);
+            const unverifiedMessage =
+              target.provider.id === "gmail" && p.messageId !== undefined && !isKnownThreadMessage(target.server, conversationId, String(p.messageId));
+            facadeCalls.set(toolCallId, { conversationId, unverifiedMessage });
+          }
           if (spec.capability && typeof target.provider[spec.capability] !== "function") {
             throw new MessagingError("unsupported", `${target.provider.id} does not support ${spec.name}.`);
           }

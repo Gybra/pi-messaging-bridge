@@ -827,22 +827,20 @@ test("messaging_mark_read works for a thread with mark_read alone, stops if read
   setup(pi as never, { agentDir, providers: [gmail], bridges: (p, a) => ((access = a), [createGmailAccounts(p, { ...a, agentDir, downloads: agentDir, env: SECRET })]) });
   const ctx = { mode: "tui", hasUI: true, cwd: agentDir, ui: { notify: () => {} } };
   await handlers.get("session_start")![0]({}, ctx);
-  // Disconnected mailbox must not expose messaging_mark_read even with mark_read permission.
+  // Disconnected mailbox must not expose messaging_mark_read or messaging_get_messages.
   assert.equal(tools.get("messaging_mark_read")!.exposure, "hidden");
+  assert.equal(tools.get("messaging_get_messages")!.exposure, "hidden");
 
+  // Background MCP discovery finishes without any settings save or menu visit: before_agent_start refreshes exposure.
   connected = true;
-  await access.save(cfg(["mark_read"]) as never);
+  await handlers.get("before_agent_start")![0]({}, ctx);
   assert.equal(tools.get("messaging_mark_read")!.exposure, "codemode");
 
   const called: string[] = [];
-  let narrowBeforeHook: (() => Promise<void>) | undefined;
+  let narrowBeforeHook: ((toolName: string) => Promise<void>) | undefined;
   const toolCtx = {
     executeTool: async (toolName: string, args: Record<string, unknown>) => {
-      if (narrowBeforeHook && (toolName === "mcp__gmail__unlabel_thread" || toolName === "mcp__gmail__update_message_labels")) {
-        const fn = narrowBeforeHook;
-        narrowBeforeHook = undefined;
-        await fn();
-      }
+      if (narrowBeforeHook) await narrowBeforeHook(toolName);
       const blocked = await handlers.get("tool_call")![0]({ toolName, input: args, toolCallId: "m1/1", parentToolCallId: "m1" }, ctx);
       if (blocked) return { isError: true, result: { content: [{ type: "text", text: blocked.reason }] } };
       called.push(toolName);
@@ -864,21 +862,41 @@ test("messaging_mark_read works for a thread with mark_read alone, stops if read
   // Thread mark_read narrowed AFTER executeTool queues the nested call and BEFORE the raw tool_call hook runs is blocked.
   called.length = 0;
   await access.save(cfg(["mark_read"], ["t1"]) as never);
-  narrowBeforeHook = async () => {
-    await access.save(cfg(["mark_read"], ["t2"]) as never);
+  narrowBeforeHook = async (toolName) => {
+    if (toolName === "mcp__gmail__unlabel_thread") {
+      narrowBeforeHook = undefined;
+      await access.save(cfg(["mark_read"], ["t2"]) as never);
+    }
   };
   const queuedThread = await tools.get("messaging_mark_read")!.execute("m1", { provider: "gmail", conversationId: "t1" }, undefined, undefined, toolCtx);
   assert.equal(queuedThread.isError, true);
   assert.match(queuedThread.content[0].text, /limits access to selected conversations/);
   assert.deepEqual(called, [], "queued unlabel_thread was blocked by tool_call hook");
 
+  // Unrestricted -> restricted transition AFTER get_message is queued and BEFORE its tool_call hook runs blocks unverified lookup.
+  await access.save(cfg(["read", "mark_read"]) as never);
+  called.length = 0;
+  narrowBeforeHook = async (toolName) => {
+    if (toolName === "mcp__gmail__get_message") {
+      narrowBeforeHook = undefined;
+      await access.save(cfg(["read", "mark_read"], ["t1"]) as never);
+    }
+  };
+  const queuedLookup = await tools.get("messaging_mark_read")!.execute("m1", { provider: "gmail", conversationId: "t1", messageId: "m-unknown" }, undefined, undefined, toolCtx);
+  assert.equal(queuedLookup.isError, true);
+  assert.match(queuedLookup.content[0].text, /find this thread/i);
+  assert.deepEqual(called, [], "queued unverified get_message was blocked before dispatch");
+
   // Single-message mark_read narrowed AFTER get_message succeeds and BEFORE update_message_labels hook runs is also blocked.
   await access.save(cfg(["read", "mark_read"], ["t1"]) as never);
   const listed = await tools.get("messaging_list_conversations")!.execute("m1", { provider: "gmail" }, undefined, undefined, toolCtx);
   assert.equal(listed.isError, undefined);
   called.length = 0;
-  narrowBeforeHook = async () => {
-    await access.save(cfg(["read", "mark_read"], ["t2"]) as never);
+  narrowBeforeHook = async (toolName) => {
+    if (toolName === "mcp__gmail__update_message_labels") {
+      narrowBeforeHook = undefined;
+      await access.save(cfg(["read", "mark_read"], ["t2"]) as never);
+    }
   };
   const queuedMsg = await tools.get("messaging_mark_read")!.execute("m1", { provider: "gmail", conversationId: "t1", messageId: "m1" }, undefined, undefined, toolCtx);
   assert.equal(queuedMsg.isError, true);

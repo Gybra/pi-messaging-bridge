@@ -2,17 +2,20 @@ import type { ResolvedAccount } from "./types/provider.ts";
 
 const PERMISSION_NAMES = { read: "Reading", send: "Sending", draft: "Creating drafts", mark_read: "Marking as read", labels: "Changing labels" } as const;
 
+export type FacadeCallContext = { conversationId?: string; unverifiedMessage?: boolean };
+
 /**
  * Decides whether one raw provider tool call may run; returns why not, or undefined.
  * Every provider tool call passes here, whether a facade tool, a codemode script or a
  * subagent made it. Calls made by the facade skip the read allowlist, which the facade
- * applies to its own results.
+ * applies to its own results, except when `facadeContext` carries a conversation/message
+ * check that must hold against fresh settings at dispatch time.
  */
 export function policyBlock(
   target: ResolvedAccount & { tool: string },
   args: Record<string, unknown>,
   viaFacade: boolean,
-  facadeConversation?: string,
+  facadeContext?: FacadeCallContext,
 ): string | undefined {
   const { provider, account, settings, tool } = target;
   const where = `${provider.id} account "${account}"`;
@@ -39,8 +42,11 @@ export function policyBlock(
   }
   if (settings.readFrom) {
     if (viaFacade) {
-      if (facadeConversation !== undefined && !settings.readFrom.includes(facadeConversation)) {
+      if (facadeContext?.conversationId !== undefined && !settings.readFrom.includes(facadeContext.conversationId)) {
         return `The ${where} limits access to selected conversations, and this is not one of them.`;
+      }
+      if (facadeContext?.unverifiedMessage) {
+        return `The ${where} limits access to selected conversations: find this thread with messaging_list_conversations or messaging_search first, and pass a messageId listed for it.`;
       }
     } else {
       const conversation = conversationArg ? args[conversationArg] : undefined;

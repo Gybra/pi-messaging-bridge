@@ -35,7 +35,7 @@ import {
 import { protectedToolCall } from "../src/guard.ts";
 import { messagingMenu } from "../src/menu.ts";
 import { BridgeConnectError, createNotifier, listRecentChats } from "../src/notifications.ts";
-import { policyBlock } from "../src/policy.ts";
+import { policyBlock, type FacadeCallContext } from "../src/policy.ts";
 import { asana } from "../src/providers/asana/index.ts";
 import { gmail } from "../src/providers/gmail/index.ts";
 import { telegram } from "../src/providers/telegram/index.ts";
@@ -534,8 +534,16 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
         beforeRead: () => syncNotificationsFromDisk(),
       })
     : undefined;
-  // Calls made by the messaging_* tools (mapping toolCallId -> authorized conversationId when single-conversation write).
-  const facadeCalls = new Map<string, string | undefined>();
+  // Calls made by the messaging_* tools (carrying dispatch-time readFrom context for single-conversation writes).
+  const facadeCalls = new Map<string, FacadeCallContext>();
+  let lastToolSignature = "";
+  const syncTools = () => {
+    const accounts = registry.accounts();
+    const sig = JSON.stringify(accounts.map((a) => [a.provider, a.account, a.available, a.permissions, a.capabilities]));
+    if (sig === lastToolSignature) return;
+    lastToolSignature = sig;
+    registerTools(pi, registry, facadeCalls, accounts);
+  };
   const registry = createRegistry(deps.providers, {
     toolNames: () => pi.getAllTools().map((t) => t.name),
     config: () => config,
@@ -622,7 +630,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
       // Sync notifications from latest on-disk state so an external change during registration is never overwritten by a stale snapshot.
       await syncNotificationsFromDisk();
     }
-    registerTools(pi, registry, facadeCalls, registry.accounts());
+    syncTools();
   }
 
   function requireWritable(): string | null {
@@ -726,6 +734,10 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     await refresh();
   });
 
+  pi.on("before_agent_start", () => {
+    syncTools();
+  });
+
   pi.on("tool_call", async (event, ctx) => {
     const input = event.input as Record<string, unknown>;
     const call = { toolName: event.toolName, input };
@@ -734,8 +746,8 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     const target = registry.byTool(event.toolName);
     if (!target) return unmanagedServer(event.toolName);
     const inFacade = event.parentToolCallId !== undefined && facadeCalls.has(event.parentToolCallId);
-    const facadeConversation = event.parentToolCallId !== undefined ? facadeCalls.get(event.parentToolCallId) : undefined;
-    const reason = policyBlock(target, input, inFacade, facadeConversation);
+    const facadeContext = event.parentToolCallId !== undefined ? facadeCalls.get(event.parentToolCallId) : undefined;
+    const reason = policyBlock(target, input, inFacade, facadeContext);
     if (reason) return { block: true, reason };
     // Allowed by the policy: a send still needs the user's approval, verified by the bridge or
     // given in this package's review. A provider without its setup here is never called.

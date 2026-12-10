@@ -83,10 +83,11 @@ test("Gmail mark_read only allows removing UNREAD; mixed edits need both; malfor
   assert.match(policyBlock(gm("update_message_labels", both), { messageId: "m1", removeLabelIds: [""] }, false)!, /removeLabelIds/);
 
   // readFrom limits raw thread label calls and blocks raw message-level label calls.
-  const restricted = settings({ permissions: ["mark_read", "labels"], readFrom: ["t1"] });
+  const restricted = settings({ permissions: ["read", "mark_read", "labels"], readFrom: ["t1"] });
   assert.equal(policyBlock(gm("label_thread", restricted), { threadId: "t1", labelIds: ["STARRED"] }, false), undefined);
   assert.match(policyBlock(gm("label_thread", restricted), { threadId: "t2", labelIds: ["STARRED"] }, false)!, /limits access/);
   assert.match(policyBlock(gm("update_message_labels", restricted), { messageId: "m1", removeLabelIds: ["UNREAD"] }, false)!, /limits access/);
-  assert.equal(policyBlock(gm("update_message_labels", restricted), { messageId: "m1", removeLabelIds: ["UNREAD"] }, true, "t1"), undefined);
-  assert.match(policyBlock(gm("update_message_labels", restricted), { messageId: "m1", removeLabelIds: ["UNREAD"] }, true, "t2")!, /limits access/);
+  assert.equal(policyBlock(gm("update_message_labels", restricted), { messageId: "m1", removeLabelIds: ["UNREAD"] }, true, { conversationId: "t1" }), undefined);
+  assert.match(policyBlock(gm("update_message_labels", restricted), { messageId: "m1", removeLabelIds: ["UNREAD"] }, true, { conversationId: "t2" })!, /limits access/);
+  assert.match(policyBlock(gm("get_message", restricted), { messageId: "m9" }, true, { conversationId: "t1", unverifiedMessage: true })!, /find this thread/i);
 });
