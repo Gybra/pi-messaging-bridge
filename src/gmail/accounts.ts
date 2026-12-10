@@ -3,7 +3,7 @@
 // private 0600 files inside pi-messaging-bridge-gmail/ (or the Client Secret from ${VAR}).
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { DEFAULT_ACCOUNT } from "../bridges/instance.ts";
@@ -42,13 +42,27 @@ const interactive = (ctx: ExtensionContext) => ctx.mode === "tui" && ctx.hasUI;
 export const SECRETS_DIR = "pi-messaging-bridge-gmail";
 export const DOWNLOADS_DIR = "pi-messaging-bridge-downloads";
 const MAX_ATTACHMENT_BYTES = 35 * 1024 * 1024;
+const MAX_FILENAME_BYTES = 120;
+const BIDI_AND_CONTROL = /[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069/\\:*?"<>|]/g;
+
+function truncateUtf8(value: string, maxBytes: number): string {
+  let out = "";
+  let bytes = 0;
+  for (const ch of value) {
+    const len = Buffer.byteLength(ch, "utf8");
+    if (bytes + len > maxBytes) break;
+    out += ch;
+    bytes += len;
+  }
+  return out;
+}
 
 function safeAttachmentName(raw: string | undefined, messageId: string, attachmentId: string): string {
-  const base = basename(String(raw ?? "").replace(/\\/g, "/"))
-    .replace(/[\x00-\x1f\x7f/\\:*?"<>|]/g, "_")
+  const cleaned = basename(String(raw ?? "").replace(/\\/g, "/"))
+    .replace(BIDI_AND_CONTROL, "_")
     .replace(/^\.+/, "")
-    .trim()
-    .slice(0, 120);
+    .trim();
+  const base = truncateUtf8(cleaned, MAX_FILENAME_BYTES);
   const prefix = createHash("sha256").update(`${messageId}\0${attachmentId}`).digest("hex").slice(0, 12);
   return `${prefix}-${base || "attachment"}`;
 }
@@ -162,10 +176,16 @@ export function createGmailAccounts(deps: GmailDeps): BridgeAccounts {
           if (!(await isSafeDir(dir))) throw new MessagingError("provider_error", `${dir} is not a folder.`);
         }
         await mkdir(accountDir, { recursive: true, mode: 0o700 });
+        if (process.platform !== "win32") await chmod(accountDir, 0o700);
         const filePath = join(accountDir, safeAttachmentName(name, messageId, attachmentId));
         const tmp = `${filePath}.${randomBytes(6).toString("hex")}.tmp`;
-        await writeFile(tmp, bytes, { mode: 0o600 });
-        await rename(tmp, filePath);
+        try {
+          await writeFile(tmp, bytes, { mode: 0o600 });
+          await rename(tmp, filePath);
+        } catch (error) {
+          await unlink(tmp).catch(() => {});
+          throw error;
+        }
         return { path: filePath, ...(name ? { name } : {}), ...(mime ? { mime } : {}), size: bytes.length };
       }
       if (isGmailWrite(tool)) {
@@ -373,7 +393,7 @@ export function createGmailAccounts(deps: GmailDeps): BridgeAccounts {
       for (const token of savedTokens) {
         if (token?.refreshToken) await revokeToken(token.refreshToken, deps.fetch);
       }
-      await rm(join(deps.agentDir, DOWNLOADS_DIR, "gmail"), { recursive: true, force: true }).catch(() => {});
+      // Downloaded Gmail attachments are kept on disk (never deleted automatically on uninstall).
       if (secretError) {
         return { notes: [...notes, `The saved Gmail secrets could not be deleted (${(secretError as Error).message}): choose Uninstall again.`], complete: false };
       }

@@ -15,7 +15,7 @@ Legend: ✅ supported and reliable today · 🟡 technically possible, not suppo
 | Session persistence | Bridge SQLite (0600) | Bridge SQLite (0600) | `~/.pi/agent/pi-messaging-bridge-gmail/<account>.token.json` (0600), auto-refresh | Pi `mcp-auth.json` (0600), auto-refresh |
 | Multi-account | ✅ one bridge instance per account (`--instance`) | ✅ one bridge instance per account (`--instance`) | ✅ one OAuth token + REST client per mailbox | ✅ one MCP server per workspace |
 | History | ✅ local store, from link time + WhatsApp history sync | ✅ full server history | ✅ full mailbox (full threads via `threads.get`) | ✅ task description and comments |
-| New-message notifications | ✅ opt-in in-session push (`GET /api/events`, notify-only, no polling) | ✅ opt-in in-session push (`GET /api/events`, notify-only, no polling; previews via `get_chat` never mark chats read) | ✅ opt-in in-session polling every 5 min (unread Inbox, `format=metadata`, notify-only) | None |
+| New-message notifications | ✅ opt-in in-session push (`GET /api/events`, notify-only, no polling) | ✅ opt-in in-session push (`GET /api/events`, notify-only, no polling; previews via `get_chat` never mark chats read) | ✅ opt-in in-session polling every 5 min (unread Inbox: sender, subject and snippet via `format=metadata`, notify-only) | None |
 | Search | ✅ substring over local store | ✅ server-side, per chat or global | ✅ Gmail query syntax (`messages.list`) | ✅ `search_tasks` (Premium) or `search_objects` |
 | Unread | ❌ not tracked | ✅ `unread_count` per chat | ✅ `is:unread` / `UNREAD` label | ✅ Inbox notifications (`get_notifications`, `is_read`) |
 | Mark as read | ❌ | 🟡 implicit when reading latest messages (Telegram ToS) | ✅ remove `UNREAD` via `threads.modify` / `messages.modify` | ❌ |

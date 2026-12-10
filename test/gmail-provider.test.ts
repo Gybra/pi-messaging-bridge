@@ -239,9 +239,11 @@ test("markRead modifies thread or verified message labels", async () => {
   await assert.rejects(() => gmail.markRead!(call, { conversationId: "t1", messageId: "m-wrong" }), /does not belong/);
 });
 
-test("downloadAttachment verifies thread membership, resolves attachment metadata, and calls download_attachment", async () => {
+test("downloadAttachment verifies thread membership, resolves stable partId even when Gmail rotates attachmentId, and calls download_attachment", async () => {
+  let getCount = 0;
   const { call, calls } = recorder((tool, args) => {
     if (tool === "get_message") {
+      getCount++;
       if (args.messageId === "m-other-thread") return { id: "m-other-thread", threadId: "t-other", payload: {} };
       if (args.messageId === "m-multi") {
         return {
@@ -250,8 +252,8 @@ test("downloadAttachment verifies thread membership, resolves attachment metadat
           payload: {
             mimeType: "multipart/mixed",
             parts: [
-              { filename: "a.pdf", mimeType: "application/pdf", body: { attachmentId: "att-1", size: 100 } },
-              { filename: "b.png", mimeType: "image/png", body: { attachmentId: "att-2", size: 200 } },
+              { partId: "1", filename: "a.pdf", mimeType: "application/pdf", body: { attachmentId: `att-1-v${getCount}`, size: 100 } },
+              { partId: "2", filename: "b.png", mimeType: "image/png", body: { attachmentId: `att-2-v${getCount}`, size: 200 } },
             ],
           },
         };
@@ -261,7 +263,7 @@ test("downloadAttachment verifies thread membership, resolves attachment metadat
         threadId: "t1",
         payload: {
           mimeType: "multipart/mixed",
-          parts: [{ filename: "report.pdf", mimeType: "application/pdf", body: { attachmentId: "att-only", size: 42 } }],
+          parts: [{ partId: "1", filename: "report.pdf", mimeType: "application/pdf", body: { attachmentId: "att-only", size: 42 } }],
         },
       };
     }
@@ -276,10 +278,11 @@ test("downloadAttachment verifies thread membership, resolves attachment metadat
     args: { threadId: "t1", messageId: "m-one", attachmentId: "att-only", filename: "report.pdf", mime: "application/pdf" },
   });
 
-  // Multiple attachments require attachmentId
+  // Multiple attachments require attachmentId; stable partId ("2") resolves to the fresh rotated attachmentId
   await assert.rejects(() => gmail.downloadAttachment!(call, { conversationId: "t1", messageId: "m-multi" }), /multiple attachments/);
-  const second = await gmail.downloadAttachment!(call, { conversationId: "t1", messageId: "m-multi", attachmentId: "att-2" });
+  const second = await gmail.downloadAttachment!(call, { conversationId: "t1", messageId: "m-multi", attachmentId: "2" });
   assert.equal(second.name, "b.png");
+  assert.equal(calls.at(-1)!.args.attachmentId, `att-2-v${getCount}`, "uses fresh attachmentId from get_message");
 
   // Unknown attachmentId rejected
   await assert.rejects(() => gmail.downloadAttachment!(call, { conversationId: "t1", messageId: "m-multi", attachmentId: "att-missing" }), /not found/);

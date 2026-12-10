@@ -1,7 +1,7 @@
 // Gmail through the Gmail REST API v1 directly (no MCP server).
 // A conversation is a thread and a message is an email.
 import { MessagingError } from "../../errors.ts";
-import { mimeHeader, parseGmailMessage } from "../../gmail/mime.ts";
+import { gmailAttachments, mimeHeader, parseGmailMessage } from "../../gmail/mime.ts";
 import { serverName } from "../../bridges/instance.ts";
 import type { Conversation, Message } from "../../types/messaging.ts";
 import type { Call, Operation, Provider } from "../../types/provider.ts";
@@ -209,18 +209,19 @@ export const gmail: Provider = {
     if (String(raw.threadId ?? "") !== r.conversationId) {
       throw new MessagingError("invalid_request", "messageId does not belong to this Gmail thread.");
     }
-    const parsed = parseGmailMessage(raw);
+    const attachments = gmailAttachments(raw.payload);
+    // Match by stable partId first, then fresh attachmentId (Gmail can rotate attachmentId between messages.get calls).
     const chosen = r.attachmentId
-      ? parsed.attachments.find((a) => a.id === r.attachmentId)
-      : parsed.attachments.length === 1
-        ? parsed.attachments[0]
+      ? attachments.find((a) => a.partId === r.attachmentId || a.attachmentId === r.attachmentId)
+      : attachments.length === 1
+        ? attachments[0]
         : undefined;
-    if (!chosen?.id) {
+    if (!chosen) {
       throw new MessagingError(
         "invalid_request",
         r.attachmentId
           ? "That attachmentId was not found on this Gmail message."
-          : parsed.attachments.length === 0
+          : attachments.length === 0
             ? "This Gmail message has no downloadable attachments."
             : "This Gmail message has multiple attachments: pass attachmentId.",
       );
@@ -229,7 +230,7 @@ export const gmail: Provider = {
       await call("download_attachment", {
         threadId: r.conversationId,
         messageId: r.messageId,
-        attachmentId: chosen.id,
+        attachmentId: chosen.attachmentId,
         filename: chosen.name,
         mime: chosen.mime,
       }),

@@ -6,6 +6,7 @@ import type { AttachmentRef, Message, Participant } from "../types/messaging.ts"
 type MimeHeader = { name?: unknown; value?: unknown };
 type MimeBody = { data?: unknown; size?: unknown; attachmentId?: unknown };
 type MimePart = {
+  partId?: unknown;
   mimeType?: unknown;
   filename?: unknown;
   headers?: unknown;
@@ -103,7 +104,9 @@ function walkPayload(part: MimePart, out: { plain?: string; html?: string; attac
   const attachmentId = body ? str(body.attachmentId) : undefined;
 
   if (filename && attachmentId) {
-    out.attachments.push({ id: attachmentId, name: filename, mime: mimeType || undefined, size: body ? num(body.size) : undefined });
+    // Prefer Gmail's stable partId as the attachment handle because attachmentId can rotate between messages.get calls.
+    const partId = str(part.partId);
+    out.attachments.push({ id: partId ?? attachmentId, name: filename, mime: mimeType || undefined, size: body ? num(body.size) : undefined });
   } else if (body && typeof body.data === "string" && body.data.length > 0) {
     const charset = partCharset(part);
     if (mimeType === "text/plain" && out.plain === undefined) out.plain = decodeBase64Url(body.data, charset);
@@ -115,6 +118,30 @@ function walkPayload(part: MimePart, out: { plain?: string; html?: string; attac
       if (isRecord(child)) walkPayload(child as MimePart, out);
     }
   }
+}
+
+/** Walks a Gmail message payload and returns every downloadable attachment with both its stable partId and fresh attachmentId. */
+export function gmailAttachments(payload: unknown): { partId?: string; attachmentId: string; name: string; mime?: string; size?: number }[] {
+  const out: { partId?: string; attachmentId: string; name: string; mime?: string; size?: number }[] = [];
+  const visit = (part: unknown) => {
+    if (!isRecord(part)) return;
+    const filename = str(part.filename);
+    const body = isRecord(part.body) ? (part.body as MimeBody) : undefined;
+    const attachmentId = body ? str(body.attachmentId) : undefined;
+    if (filename && attachmentId) {
+      const mimeType = typeof part.mimeType === "string" ? part.mimeType.toLowerCase() : "";
+      out.push({
+        partId: str(part.partId),
+        attachmentId,
+        name: filename,
+        mime: mimeType || undefined,
+        size: body ? num(body.size) : undefined,
+      });
+    }
+    if (Array.isArray(part.parts)) for (const child of part.parts) visit(child);
+  };
+  visit(payload);
+  return out;
 }
 
 function parseSentAt(payload: unknown, internalDate: unknown): string {

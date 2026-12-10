@@ -36,7 +36,7 @@ What each provider supports today:
 | Send | ✅ text or a file from the bridge's outbox, with approval | ✅ the same | ✅ plain-text new emails and thread replies (`In-Reply-To`/`References`), with approval. No attachments, HTML or signature | ✅ plain-text comments on a task, with approval (live `add_comment` delivery not yet manually verified); every other Asana write is blocked |
 | Drafts | Not supported | Not supported | ✅ new emails and thread replies, with approval; you send them from Gmail | Not supported |
 | Mark as read, labels | Not supported | Not supported | ✅ mark threads or messages read (`messaging_mark_read`; marking a single message also needs `read` for the thread check; adding `TRASH`/`SPAM` is blocked) | Planned (`mark_read` for Inbox notifications; Asana has no labels) |
-| In-session notifications | ✅ opt-in push from local bridge (macOS/Linux, no polling) | ✅ opt-in push from local bridge (macOS/Linux, no polling) | ✅ opt-in polling every 5 minutes (unread Inbox, metadata only) | Not supported |
+| In-session notifications | ✅ opt-in push from local bridge (macOS/Linux, no polling) | ✅ opt-in push from local bridge (macOS/Linux, no polling) | ✅ opt-in polling every 5 minutes (unread Inbox: sender, subject and snippet) | Not supported |
 
 ## Accounts
 

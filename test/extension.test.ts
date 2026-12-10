@@ -1153,4 +1153,7 @@ test("Gmail notifications poll in-session with triggerTurn: false and stop on se
   assert.equal(sent.customType, NOTIFICATION_CUSTOM_TYPE);
   assert.match(sent.content ?? "", /New Gmail message on default/);
   await fake.handlers.get("session_shutdown")![0]({ reason: "quit" }, {});
+  const pollsAtShutdown = polls;
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(polls, pollsAtShutdown, "polling stops completely after session_shutdown");
 });

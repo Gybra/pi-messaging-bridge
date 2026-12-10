@@ -540,8 +540,8 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   const gmailPoller: GmailPoller = createGmailPoller({
     call: (account, tool, args, signal) => {
       const manager = bridges.find((b) => b.provider === "gmail");
-      if (!manager?.call) return Promise.reject(new Error("Gmail is not configured."));
-      return manager.call({} as ExtensionContext, account, tool, args, signal);
+      if (!manager?.call || !session) return Promise.reject(new Error("Gmail is not configured."));
+      return manager.call(session, account, tool, args, signal);
     },
     emit: (message) => {
       // Notify-only: never starts a turn, never calls a tool.
