@@ -1018,6 +1018,17 @@ test("direct Gmail calls enforce policy before review, re-check narrowed readFro
           ],
         };
       }
+      if (tool === "get_message") {
+        await onGetThread?.();
+        return {
+          id: "1a25b4aef756dcf1",
+          threadId: "1a25b4aef756dcf2",
+          payload: {
+            mimeType: "multipart/mixed",
+            parts: [{ partId: "1", filename: "a.pdf", mimeType: "application/pdf", body: { attachmentId: "att-1", size: 10 } }],
+          },
+        };
+      }
       return { id: "ok-1" };
     },
     async connect() {},
@@ -1086,6 +1097,28 @@ test("direct Gmail calls enforce policy before review, re-check narrowed readFro
   assert.equal(narrowed.isError, true);
   assert.match(narrowed.content[0].text, /limits access/);
   assert.deepEqual(directCalls.map((c) => c.tool), ["get_thread"], "create_draft must never run after readFrom is narrowed");
+
+  // Restore readFrom and verify narrowing readFrom during get_message blocks download_attachment.
+  writeFileSync(
+    cfgFile,
+    JSON.stringify({
+      version: 1,
+      accounts: [{ provider: "gmail", account: "default", permissions: ["read", "draft"], readFrom: ["1a25b4aef756dcf2"] }],
+    }),
+  );
+  await reloadConfig();
+  directCalls.length = 0;
+  const downloadTool = fake.tools.get("messaging_download_attachment")!;
+  const narrowedDl = await downloadTool.execute(
+    "t-dl",
+    { provider: "gmail", conversationId: "1a25b4aef756dcf2", messageId: "1a25b4aef756dcf1" },
+    undefined,
+    undefined,
+    {} as never,
+  );
+  assert.equal(narrowedDl.isError, true);
+  assert.match(narrowedDl.content[0].text, /limits access/);
+  assert.deepEqual(directCalls.map((c) => c.tool), ["get_message"], "download_attachment must never run after readFrom is narrowed");
 });
 
 test("Gmail notifications poll in-session with triggerTurn: false and stop on session_shutdown", async () => {

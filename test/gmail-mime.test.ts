@@ -42,6 +42,12 @@ test("parseGmailMessage decodes multipart plain text, headers, labels and attach
           filename: "report.pdf",
           body: { attachmentId: "att-1", size: 4096 },
         },
+        {
+          partId: "2",
+          mimeType: "image/png",
+          filename: "chart.png",
+          body: { attachmentId: "att-rotating-2", size: 512 },
+        },
       ],
     },
   });
@@ -57,7 +63,10 @@ test("parseGmailMessage decodes multipart plain text, headers, labels and attach
   assert.equal(msg.sentAt, "2025-01-10T10:00:00.000Z");
   assert.equal(msg.outgoing, false);
   assert.deepEqual(msg.labels, ["INBOX", "UNREAD"]);
-  assert.deepEqual(msg.attachments, [{ id: "att-1", name: "report.pdf", mime: "application/pdf", size: 4096 }]);
+  assert.deepEqual(msg.attachments, [
+    { id: "att-1", name: "report.pdf", mime: "application/pdf", size: 4096 },
+    { id: "2", name: "chart.png", mime: "image/png", size: 512 },
+  ]);
   assert.equal(mimeHeader({ headers: [{ name: "message-id", value: "<x@y>" }] }, "Message-ID"), "<x@y>");
 });
 
