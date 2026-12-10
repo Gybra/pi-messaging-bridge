@@ -149,13 +149,47 @@ const pageCursor = (page: string | undefined) => {
   return Number(page);
 };
 
-const onlyUnread = (value: unknown) => Array.isArray(value) && value.length === 1 && value[0] === "UNREAD";
-const noLabels = (value: unknown) => value === undefined || (Array.isArray(value) && value.length === 0);
 const FORBIDDEN_LABELS = new Set(["TRASH", "SPAM"]);
-const blockForbiddenLabels = (value: unknown) =>
-  Array.isArray(value) && value.some((id) => typeof id === "string" && FORBIDDEN_LABELS.has(id.trim().toUpperCase()))
-    ? "Adding TRASH or SPAM labels is blocked by pi-messaging-bridge."
-    : undefined;
+const isNonEmptyString = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
+const isLabelList = (value: unknown): value is string[] => Array.isArray(value) && value.every(isNonEmptyString);
+const isUnreadLabel = (id: string) => id.trim().toUpperCase() === "UNREAD";
+const hasForbiddenLabel = (ids: string[]) => ids.some((id) => FORBIDDEN_LABELS.has(id.trim().toUpperCase()));
+
+function unknownKey(args: Record<string, unknown>, allowed: readonly string[]): string | undefined {
+  const extra = Object.keys(args).filter((k) => !allowed.includes(k));
+  return extra.length ? `Unsupported field(s) for Gmail label tool: ${extra.join(", ")}.` : undefined;
+}
+
+function validateThreadLabelArgs(args: Record<string, unknown>, adding: boolean): string | undefined {
+  const extra = unknownKey(args, ["threadId", "labelIds"]);
+  if (extra) return extra;
+  if (!isNonEmptyString(args.threadId)) return "threadId must be a non-empty string.";
+  if (!isLabelList(args.labelIds) || !args.labelIds.length) return "labelIds must be a non-empty array of non-empty label IDs.";
+  if (adding && hasForbiddenLabel(args.labelIds)) return "Adding TRASH or SPAM labels is blocked by pi-messaging-bridge.";
+  return undefined;
+}
+
+function validateMessageLabelArgs(args: Record<string, unknown>): string | undefined {
+  const extra = unknownKey(args, ["messageId", "addLabelIds", "removeLabelIds"]);
+  if (extra) return extra;
+  if (!isNonEmptyString(args.messageId)) return "messageId must be a non-empty string.";
+  const add = args.addLabelIds;
+  const remove = args.removeLabelIds;
+  if (add !== undefined && !isLabelList(add)) return "addLabelIds must be an array of non-empty label IDs.";
+  if (remove !== undefined && !isLabelList(remove)) return "removeLabelIds must be an array of non-empty label IDs.";
+  if (!(add?.length || remove?.length)) return "update_message_labels requires at least one label in addLabelIds or removeLabelIds.";
+  if (add && hasForbiddenLabel(add)) return "Adding TRASH or SPAM labels is blocked by pi-messaging-bridge.";
+  return undefined;
+}
+
+function removeLabelOps(remove: unknown, add?: unknown): ("mark_read" | "labels")[] {
+  const removed = isLabelList(remove) ? remove : [];
+  const added = isLabelList(add) ? add : [];
+  const ops: ("mark_read" | "labels")[] = [];
+  if (removed.some(isUnreadLabel)) ops.push("mark_read");
+  if (added.length > 0 || removed.some((id) => !isUnreadLabel(id))) ops.push("labels");
+  return ops.length ? ops : ["labels"];
+}
 
 export const gmail: Provider = {
   id: "gmail",
@@ -170,12 +204,17 @@ export const gmail: Provider = {
     get_draft: { operation: "read" },
     create_draft: { operation: "draft", quotesArg: "replyToMessageId" },
     send_message: { operation: "send" },
-    label_thread: { operation: "labels", conversationArg: "threadId", block: (args) => blockForbiddenLabels(args.labelIds) },
-    unlabel_thread: { operation: "labels", conversationArg: "threadId", operationFor: (args) => (onlyUnread(args.labelIds) ? "mark_read" : "labels") },
+    label_thread: { operation: "labels", conversationArg: "threadId", block: (args) => validateThreadLabelArgs(args, true) },
+    unlabel_thread: {
+      operation: "labels",
+      conversationArg: "threadId",
+      block: (args) => validateThreadLabelArgs(args, false),
+      operationsFor: (args) => removeLabelOps(args.labelIds),
+    },
     update_message_labels: {
       operation: "labels",
-      block: (args) => blockForbiddenLabels(args.addLabelIds),
-      operationFor: (args) => (noLabels(args.addLabelIds) && onlyUnread(args.removeLabelIds) ? "mark_read" : "labels"),
+      block: (args) => validateMessageLabelArgs(args),
+      operationsFor: (args) => removeLabelOps(args.removeLabelIds, args.addLabelIds),
     },
   },
 
@@ -287,8 +326,15 @@ export const gmail: Provider = {
     if (!ref.conversationId.trim()) throw new MessagingError("invalid_request", "Gmail needs conversationId: the thread to mark as read.");
     if (ref.messageId !== undefined) {
       if (!ref.messageId.trim()) throw new MessagingError("invalid_request", "messageId must be a non-empty Gmail message ID.");
+      if (call.restricted) {
+        const known = threads.get(key(call, ref.conversationId));
+        if (!known?.ids.includes(ref.messageId)) {
+          throw new MessagingError("invalid_request", "Find this Gmail thread with messaging_list_conversations or messaging_search first, and pass a messageId listed for it.");
+        }
+      }
       const meta = record(await call("get_message", { messageId: ref.messageId, messageFormat: "METADATA_ONLY" }));
       if (str(meta.threadId) !== ref.conversationId) {
+        threads.delete(key(call, ref.conversationId));
         throw new MessagingError("invalid_request", "messageId does not belong to this Gmail thread.");
       }
     }

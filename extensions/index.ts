@@ -534,8 +534,8 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
         beforeRead: () => syncNotificationsFromDisk(),
       })
     : undefined;
-  // Calls made by the messaging_* tools; their provider calls skip the read allowlist, which the tools apply themselves.
-  const facadeCalls = new Set<string>();
+  // Calls made by the messaging_* tools (mapping toolCallId -> authorized conversationId when single-conversation write).
+  const facadeCalls = new Map<string, string | undefined>();
   const registry = createRegistry(deps.providers, {
     toolNames: () => pi.getAllTools().map((t) => t.name),
     config: () => config,
@@ -733,7 +733,9 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     if (guarded) return { block: true, reason: guarded };
     const target = registry.byTool(event.toolName);
     if (!target) return unmanagedServer(event.toolName);
-    const reason = policyBlock(target, input, event.parentToolCallId !== undefined && facadeCalls.has(event.parentToolCallId));
+    const inFacade = event.parentToolCallId !== undefined && facadeCalls.has(event.parentToolCallId);
+    const facadeConversation = event.parentToolCallId !== undefined ? facadeCalls.get(event.parentToolCallId) : undefined;
+    const reason = policyBlock(target, input, inFacade, facadeConversation);
     if (reason) return { block: true, reason };
     // Allowed by the policy: a send still needs the user's approval, verified by the bridge or
     // given in this package's review. A provider without its setup here is never called.

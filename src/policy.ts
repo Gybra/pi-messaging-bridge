@@ -8,19 +8,26 @@ const PERMISSION_NAMES = { read: "Reading", send: "Sending", draft: "Creating dr
  * subagent made it. Calls made by the facade skip the read allowlist, which the facade
  * applies to its own results.
  */
-export function policyBlock(target: ResolvedAccount & { tool: string }, args: Record<string, unknown>, viaFacade: boolean): string | undefined {
+export function policyBlock(
+  target: ResolvedAccount & { tool: string },
+  args: Record<string, unknown>,
+  viaFacade: boolean,
+  facadeConversation?: string,
+): string | undefined {
   const { provider, account, settings, tool } = target;
   const where = `${provider.id} account "${account}"`;
   const toolClass = provider.toolClasses[tool];
   if (!toolClass) return `${tool} is not supported by pi-messaging-bridge for ${provider.id}, so it is blocked.`;
   const blocked = toolClass.block?.(args);
   if (blocked) return blocked;
-  const operation = toolClass.operationFor ? toolClass.operationFor(args) : toolClass.operation;
+  const operations = toolClass.operationsFor ? toolClass.operationsFor(args) : [toolClass.operation];
   const { conversationArg } = toolClass;
-  if (!settings.permissions.includes(operation)) {
-    return `${PERMISSION_NAMES[operation]} is not enabled for the ${where}. Only the user can enable it, with /messaging.`;
+  for (const operation of operations) {
+    if (!settings.permissions.includes(operation)) {
+      return `${PERMISSION_NAMES[operation]} is not enabled for the ${where}. Only the user can enable it, with /messaging.`;
+    }
   }
-  if (operation === "send" || operation === "draft") {
+  if (operations.some((op) => op === "send" || op === "draft")) {
     // A quoted reply copies a message's content: it needs reading, and only the facade checks that the message
     // belongs to a thread found in this session and allowed by the read allowlist.
     if (toolClass.quotesArg && args[toolClass.quotesArg] !== undefined) {
@@ -30,10 +37,16 @@ export function policyBlock(target: ResolvedAccount & { tool: string }, args: Re
     // Any recipient: the user reviews each message, with its recipient, before it is sent.
     return undefined;
   }
-  if (settings.readFrom && !viaFacade) {
-    const conversation = conversationArg ? args[conversationArg] : undefined;
-    if (typeof conversation !== "string" || !settings.readFrom.includes(conversation)) {
-      return `The ${where} limits access to selected conversations: use the messaging_* tools, which apply that limit.`;
+  if (settings.readFrom) {
+    if (viaFacade) {
+      if (facadeConversation !== undefined && !settings.readFrom.includes(facadeConversation)) {
+        return `The ${where} limits access to selected conversations, and this is not one of them.`;
+      }
+    } else {
+      const conversation = conversationArg ? args[conversationArg] : undefined;
+      if (typeof conversation !== "string" || !settings.readFrom.includes(conversation)) {
+        return `The ${where} limits access to selected conversations: use the messaging_* tools, which apply that limit.`;
+      }
     }
   }
   return undefined;

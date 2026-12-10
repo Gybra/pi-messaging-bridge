@@ -291,6 +291,16 @@ test("markRead removes UNREAD on a thread or a verified message of that thread, 
   assert.equal(await code(gmail.markRead!(call, { conversationId: "t1", messageId: "m4" })), "invalid_request");
   assert.deepEqual(calls, [["get_message", { messageId: "m4", messageFormat: "METADATA_ONLY" }]]);
 
+  // Restricted account refuses an unknown/out-of-scope messageId with zero get_message calls (no existence oracle).
+  const restricted = fakeCall();
+  const restrictedCall: Call = Object.assign(restricted.call, { restricted: true });
+  await gmail.listConversations!(restrictedCall, { limit: 10 });
+  restricted.calls.length = 0;
+  assert.equal(await code(gmail.markRead!(restrictedCall, { conversationId: "t1", messageId: "m4" })), "invalid_request");
+  assert.equal(restricted.calls.length, 0, "no metadata lookup for out-of-scope messageId under readFrom");
+  await gmail.markRead!(restrictedCall, { conversationId: "t1", messageId: "m3" });
+  assert.deepEqual(restricted.calls.map(([t]) => t), ["get_message", "update_message_labels"]);
+
   // Refuses blank conversationId or messageId.
   assert.equal(await code(gmail.markRead!(call, { conversationId: "   " })), "invalid_request");
   assert.equal(await code(gmail.markRead!(call, { conversationId: "t1", messageId: "  " })), "invalid_request");

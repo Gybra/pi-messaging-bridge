@@ -35,7 +35,7 @@ What each provider supports today:
 | Download received files | ✅ | ✅ | Planned (requires Gmail REST API; not in Gmail MCP) | Planned |
 | Send | ✅ text or a file from the bridge's outbox, with approval | ✅ the same | 🟡 plain-text emails, with approval; in our test Google sent only to the sender's own address and held every other send for a confirmation Pi cannot show (then nothing is sent: create a draft and send it from Gmail). No attachments, HTML or signature | ✅ plain-text comments on a task, with approval (live `add_comment` delivery not yet manually verified); every other Asana write is blocked |
 | Drafts | Not supported | Not supported | ✅ new emails and replies in a thread (Gmail quotes the answered message), with approval; you send them from Gmail | Not supported |
-| Mark as read, labels | Not supported | Not supported | ✅ mark threads or messages read (`messaging_mark_read`); add/remove labels via raw Gmail tools (`label_thread`, `unlabel_thread`, `update_message_labels`; `TRASH`/`SPAM` blocked) | Planned (`mark_read` for Inbox notifications; Asana has no labels) |
+| Mark as read, labels | Not supported | Not supported | ✅ mark threads or messages read (`messaging_mark_read`; marking a single message also needs `read` for the thread check); add/remove labels via raw Gmail tools (`label_thread`, `unlabel_thread`, `update_message_labels`; adding `TRASH`/`SPAM` is blocked) | Planned (`mark_read` for Inbox notifications; Asana has no labels) |
 
 ## Accounts
 
@@ -64,7 +64,7 @@ Gmail uses Google's official Gmail MCP server, signed in through Pi with an OAut
 
 If you prefer an environment variable, set `PI_MESSAGING_GMAIL_CLIENT_SECRET` (or `PI_MESSAGING_GMAIL_WORK_CLIENT_SECRET` for `work`) in your shell profile, start Pi from a new terminal and type the Client ID instead of a file path: the variable wins over the private file.
 
-Each mailbox is its own MCP server (`gmail`, `gmail-work`); a server of the same name in one of your `mcp.json` files keeps the mailbox blocked until you rename or remove it and restart Pi. Only the tools this package supports are reachable; trash, spam, filters, label changes, forwarding and Gmail's own reply tool are hidden and blocked. Google's server asks a confirmation Pi cannot show before it returns a whole thread, so threads are read message by message, and Google lists at most five messages of each thread: longer threads are read in part, and Pi says so.
+Each mailbox is its own MCP server (`gmail`, `gmail-work`); a server of the same name in one of your `mcp.json` files keeps the mailbox blocked until you rename or remove it and restart Pi. Only the tools this package supports are reachable (`label_thread`, `unlabel_thread`, and `update_message_labels` are opt-in via `mark_read`/`labels`, and adding `TRASH`/`SPAM` is blocked); trash, spam, filters, creating/deleting labels, forwarding and Gmail's own reply tool are hidden and blocked. Google's server asks a confirmation Pi cannot show before it returns a whole thread, so threads are read message by message, and Google lists at most five messages of each thread: longer threads are read in part, and Pi says so.
 
 Pi keeps one sign-in per server name and cannot ask Google which mailbox it belongs to: the review names the account by its name and label. If you reuse an account name for another mailbox, run `/mcp logout` for it first.
 

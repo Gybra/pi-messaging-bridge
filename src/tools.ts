@@ -162,7 +162,7 @@ const SPECS: Spec[] = [
  * Registers the messaging_* tools. Tools that none of `accounts` can use are registered hidden;
  * call it again after the accounts or permissions change.
  */
-export function registerTools(pi: ExtensionAPI, registry: Registry, facadeCalls: Set<string>, accounts: AccountStatus[]): void {
+export function registerTools(pi: ExtensionAPI, registry: Registry, facadeCalls: Map<string, string | undefined>, accounts: AccountStatus[]): void {
   pi.registerTool({
     name: "messaging_status",
     label: "Messaging status",
@@ -184,9 +184,9 @@ export function registerTools(pi: ExtensionAPI, registry: Registry, facadeCalls:
       namespace: NAMESPACE,
       async execute(toolCallId, params, signal, _onUpdate, ctx) {
         const sending = spec.capability === "send";
-        facadeCalls.add(toolCallId);
+        const p = params as Params;
+        facadeCalls.set(toolCallId, spec.capability === "markRead" && p.conversationId !== undefined ? String(p.conversationId) : undefined);
         try {
-          const p = params as Params;
           // Dropping an argument could change the destination (a send meant for a thread would reach the chat).
           const unknown = Object.keys(p).filter((key) => !Object.hasOwn(spec.parameters, key));
           if (unknown.length) throw new MessagingError("invalid_request", `${spec.name} does not take ${unknown.join(", ")}.`);
@@ -207,7 +207,7 @@ export function registerTools(pi: ExtensionAPI, registry: Registry, facadeCalls:
 }
 
 function usable(spec: Spec, accounts: AccountStatus[]): boolean {
-  return accounts.some((a) => (!spec.capability || a.capabilities.includes(spec.capability)) && spec.permissions.some((p) => a.permissions.includes(p)));
+  return accounts.some((a) => a.available && (!spec.capability || a.capabilities.includes(spec.capability)) && spec.permissions.some((p) => a.permissions.includes(p)));
 }
 
 /** Calls the account's raw MCP tools, checking the policy first so a blocked call never reaches an approval dialog. */
