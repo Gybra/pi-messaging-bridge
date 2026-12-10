@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { buildRawEmail, mimeHeader, parseAddressList, parseGmailMessage } from "../src/gmail/mime.ts";
+
+const b64u = (text: string) => Buffer.from(text, "utf8").toString("base64url");
+
+test("parseAddressList respects commas inside quoted display names", () => {
+  const list = parseAddressList('"Lovelace, Ada" <ada@example.com>, bob@example.com, "Grace" <grace@example.com>');
+  assert.deepEqual(list, [
+    { id: "ada@example.com", email: "ada@example.com", name: "Lovelace, Ada" },
+    { id: "bob@example.com", email: "bob@example.com", name: undefined },
+    { id: "grace@example.com", email: "grace@example.com", name: "Grace" },
+  ]);
+});
+
+test("parseGmailMessage decodes multipart plain text, headers, labels and attachments", () => {
+  const msg = parseGmailMessage({
+    id: "m100",
+    threadId: "t100",
+    labelIds: ["INBOX", "UNREAD"],
+    internalDate: "1736500000000",
+    payload: {
+      mimeType: "multipart/mixed",
+      headers: [
+        { name: "From", value: "Ada <ada@example.com>" },
+        { name: "To", value: "bob@example.com" },
+        { name: "Cc", value: "carol@example.com" },
+        { name: "Subject", value: "Quarterly update" },
+        { name: "Date", value: "Fri, 10 Jan 2025 10:00:00 +0000" },
+        { name: "Message-ID", value: "<m100@example.com>" },
+      ],
+      parts: [
+        {
+          mimeType: "multipart/alternative",
+          parts: [
+            { mimeType: "text/plain", body: { data: b64u("Hello team,\nAll good.") } },
+            { mimeType: "text/html", body: { data: b64u("<p>Hello team,<br>All good.</p>") } },
+          ],
+        },
+        {
+          mimeType: "application/pdf",
+          filename: "report.pdf",
+          body: { attachmentId: "att-1", size: 4096 },
+        },
+      ],
+    },
+  });
+
+  assert.equal(msg.id, "m100");
+  assert.equal(msg.conversationId, "t100");
+  assert.equal(msg.from.email, "ada@example.com");
+  assert.equal(msg.from.name, "Ada");
+  assert.deepEqual(msg.to?.map((p) => p.email), ["bob@example.com"]);
+  assert.deepEqual(msg.cc?.map((p) => p.email), ["carol@example.com"]);
+  assert.equal(msg.subject, "Quarterly update");
+  assert.equal(msg.text, "Hello team,\nAll good.");
+  assert.equal(msg.sentAt, "2025-01-10T10:00:00.000Z");
+  assert.equal(msg.outgoing, false);
+  assert.deepEqual(msg.labels, ["INBOX", "UNREAD"]);
+  assert.deepEqual(msg.attachments, [{ id: "att-1", name: "report.pdf", mime: "application/pdf", size: 4096 }]);
+  assert.equal(mimeHeader({ headers: [{ name: "message-id", value: "<x@y>" }] }, "Message-ID"), "<x@y>");
+});
+
+test("parseGmailMessage falls back to stripped HTML when text/plain is absent", () => {
+  const msg = parseGmailMessage({
+    id: "m101",
+    threadId: "t101",
+    labelIds: ["SENT"],
+    internalDate: "1736500000000",
+    payload: {
+      mimeType: "text/html",
+      headers: [{ name: "From", value: "me@example.com" }],
+      body: { data: b64u("<style>p{color:red}</style><p>Hello &amp; welcome!<br/>Line 2</p>") },
+    },
+  });
+  assert.equal(msg.outgoing, true);
+  assert.equal(msg.text, "Hello & welcome!\nLine 2");
+  assert.equal(msg.sentAt, new Date(1736500000000).toISOString());
+});
+
+test("buildRawEmail encodes UTF-8 subject, threading headers and rejects header injection", () => {
+  const raw = buildRawEmail({
+    to: ["ada@example.com"],
+    cc: ["bob@example.com"],
+    bcc: ["secret@example.com"],
+    subject: "Caffè ☕",
+    body: "Ciao Ada,\nCi vediamo alle 15!",
+    inReplyTo: "<prev@example.com>",
+    references: "<root@example.com> <prev@example.com>",
+  });
+  const decoded = Buffer.from(raw, "base64url").toString("utf8");
+  assert.match(decoded, /^To: ada@example\.com\r\n/);
+  assert.match(decoded, /\r\nCc: bob@example\.com\r\n/);
+  assert.match(decoded, /\r\nBcc: secret@example\.com\r\n/);
+  assert.match(decoded, /\r\nSubject: =\?UTF-8\?B\?[A-Za-z0-9+/=]+\?=\r\n/);
+  assert.match(decoded, /\r\nIn-Reply-To: <prev@example\.com>\r\n/);
+  assert.match(decoded, /\r\nReferences: <root@example\.com> <prev@example\.com>\r\n/);
+  assert.match(decoded, /\r\nContent-Type: text\/plain; charset="UTF-8"\r\n/);
+  const bodyB64 = decoded.split("\r\n\r\n")[1].replace(/\r\n/g, "");
+  assert.equal(Buffer.from(bodyB64, "base64").toString("utf8"), "Ciao Ada,\nCi vediamo alle 15!");
+
+  assert.throws(() => buildRawEmail({ to: ["ada@example.com\r\nBcc: evil@example.com"], body: "hi" }), /must not contain line breaks/);
+  assert.throws(() => buildRawEmail({ to: ["ada@example.com"], subject: "ok\nInjected: yes", body: "hi" }), /must not contain line breaks/);
+});

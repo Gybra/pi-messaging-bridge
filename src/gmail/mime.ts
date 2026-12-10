@@ -1,0 +1,179 @@
+// Gmail REST API v1 MIME parsing and RFC 2822 plain-text email building.
+import { MessagingError } from "../errors.ts";
+import type { RawEmailInput } from "../types/gmail.ts";
+import type { AttachmentRef, Message, Participant } from "../types/messaging.ts";
+
+type MimeHeader = { name?: unknown; value?: unknown };
+type MimeBody = { data?: unknown; size?: unknown; attachmentId?: unknown };
+type MimePart = {
+  mimeType?: unknown;
+  filename?: unknown;
+  headers?: unknown;
+  body?: unknown;
+  parts?: unknown;
+};
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const str = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
+const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+
+/** Case-insensitive lookup of a MIME header from a Gmail message payload. */
+export function mimeHeader(payload: unknown, name: string): string | undefined {
+  if (!isRecord(payload) || !Array.isArray(payload.headers)) return undefined;
+  const target = name.toLowerCase();
+  for (const h of payload.headers as MimeHeader[]) {
+    if (isRecord(h) && typeof h.name === "string" && h.name.toLowerCase() === target && typeof h.value === "string") {
+      return h.value;
+    }
+  }
+  return undefined;
+}
+
+/** Parses one "Ada Lovelace <ada@example.com>" or "ada@example.com" address. */
+export function parseParticipant(value: string): Participant {
+  const trimmed = value.trim();
+  const match = /^\s*"?([^"<]*?)"?\s*<([^<>]+)>\s*$/.exec(trimmed);
+  const email = match ? match[2].trim() : trimmed;
+  return { id: email, email: email || undefined, name: match?.[1].trim() || undefined };
+}
+
+/** Splits a comma-separated RFC 2822 address list while ignoring commas inside quoted display names. */
+export function parseAddressList(header: string | undefined): Participant[] {
+  if (!header?.trim()) return [];
+  const entries: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  let escaped = false;
+  for (const ch of header) {
+    if (escaped) {
+      current += ch;
+      escaped = false;
+    } else if (ch === "\\" && inQuotes) {
+      current += ch;
+      escaped = true;
+    } else if (ch === '"') {
+      inQuotes = !inQuotes;
+      current += ch;
+    } else if (ch === "," && !inQuotes) {
+      if (current.trim()) entries.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim()) entries.push(current.trim());
+  return entries.map(parseParticipant);
+}
+
+function decodeBase64Url(data: string): string {
+  return Buffer.from(data, "base64url").toString("utf8");
+}
+
+function stripHtml(html: string): string {
+  return html
+    .replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|tr|h[1-6])>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function walkPayload(part: MimePart, out: { plain?: string; html?: string; attachments: AttachmentRef[] }): void {
+  const mimeType = typeof part.mimeType === "string" ? part.mimeType.toLowerCase() : "";
+  const filename = str(part.filename);
+  const body = isRecord(part.body) ? (part.body as MimeBody) : undefined;
+  const attachmentId = body ? str(body.attachmentId) : undefined;
+
+  if (filename && attachmentId) {
+    out.attachments.push({ id: attachmentId, name: filename, mime: mimeType || undefined, size: body ? num(body.size) : undefined });
+  } else if (body && typeof body.data === "string" && body.data.length > 0) {
+    if (mimeType === "text/plain" && out.plain === undefined) out.plain = decodeBase64Url(body.data);
+    else if (mimeType === "text/html" && out.html === undefined) out.html = decodeBase64Url(body.data);
+  }
+
+  if (Array.isArray(part.parts)) {
+    for (const child of part.parts) {
+      if (isRecord(child)) walkPayload(child as MimePart, out);
+    }
+  }
+}
+
+function parseSentAt(payload: unknown, internalDate: unknown): string {
+  const dateHeader = mimeHeader(payload, "Date");
+  if (dateHeader) {
+    const parsed = Date.parse(dateHeader);
+    if (!Number.isNaN(parsed)) return new Date(parsed).toISOString();
+  }
+  if (typeof internalDate === "string" && /^\d+$/.test(internalDate)) {
+    return new Date(Number(internalDate)).toISOString();
+  }
+  return "";
+}
+
+/** Converts a Gmail REST API v1 Message resource into the unified Message shape. */
+export function parseGmailMessage(raw: Record<string, unknown>): Message {
+  const payload = isRecord(raw.payload) ? (raw.payload as MimePart) : {};
+  const walked: { plain?: string; html?: string; attachments: AttachmentRef[] } = { attachments: [] };
+  walkPayload(payload, walked);
+
+  const labels = Array.isArray(raw.labelIds) ? raw.labelIds.filter((v): v is string => typeof v === "string") : [];
+  const bcc = parseAddressList(mimeHeader(payload, "Bcc"));
+  const text = walked.plain ?? (walked.html ? stripHtml(walked.html) : undefined) ?? str(raw.snippet) ?? "";
+  const extra = bcc.length ? { bcc } : undefined;
+
+  return {
+    conversationId: String(raw.threadId ?? ""),
+    id: String(raw.id ?? ""),
+    from: parseParticipant(mimeHeader(payload, "From") ?? ""),
+    to: parseAddressList(mimeHeader(payload, "To")),
+    cc: parseAddressList(mimeHeader(payload, "Cc")),
+    subject: mimeHeader(payload, "Subject"),
+    text,
+    sentAt: parseSentAt(payload, raw.internalDate),
+    outgoing: labels.includes("SENT"),
+    attachments: walked.attachments,
+    labels,
+    extra,
+  };
+}
+
+function assertCleanHeader(name: string, value: string): string {
+  if (/[\r\n\0]/.test(value)) throw new MessagingError("invalid_request", `${name} header must not contain line breaks or NUL characters.`);
+  return value;
+}
+
+/** Encodes a header value using RFC 2047 UTF-8 Base64 when it contains non-ASCII characters. */
+function encodeHeader(value: string): string {
+  return /^[\x20-\x7e]*$/.test(value) ? value : `=?UTF-8?B?${Buffer.from(value, "utf8").toString("base64")}?=`;
+}
+
+function foldBase64(b64: string): string {
+  const lines: string[] = [];
+  for (let i = 0; i < b64.length; i += 76) lines.push(b64.slice(i, i + 76));
+  return lines.join("\r\n");
+}
+
+/** Builds a plain-text RFC 2822 email encoded as base64url for Gmail's `raw` field. */
+export function buildRawEmail(input: RawEmailInput): string {
+  const headers: string[] = [];
+  headers.push(`To: ${input.to.map((a) => assertCleanHeader("To", a)).join(", ")}`);
+  if (input.cc?.length) headers.push(`Cc: ${input.cc.map((a) => assertCleanHeader("Cc", a)).join(", ")}`);
+  if (input.bcc?.length) headers.push(`Bcc: ${input.bcc.map((a) => assertCleanHeader("Bcc", a)).join(", ")}`);
+  if (input.subject !== undefined) headers.push(`Subject: ${encodeHeader(assertCleanHeader("Subject", input.subject))}`);
+  if (input.inReplyTo) headers.push(`In-Reply-To: ${assertCleanHeader("In-Reply-To", input.inReplyTo)}`);
+  if (input.references) headers.push(`References: ${assertCleanHeader("References", input.references)}`);
+  headers.push("MIME-Version: 1.0");
+  headers.push('Content-Type: text/plain; charset="UTF-8"');
+  headers.push("Content-Transfer-Encoding: base64");
+
+  const body = foldBase64(Buffer.from(input.body, "utf8").toString("base64"));
+  const mime = `${headers.join("\r\n")}\r\n\r\n${body}`;
+  return Buffer.from(mime, "utf8").toString("base64url");
+}

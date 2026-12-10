@@ -49,7 +49,9 @@ export type Call = {
  */
 export type Provider = {
   id: ProviderId;
-  /** MCP server name of an account. */
+  /** True when the provider talks to its backend API directly instead of via a Pi MCP server. */
+  direct?: boolean;
+  /** MCP server name of an account (or logical identifier for direct providers). */
   server(account: string): string;
   /** Who approves sends: the bridge with signed approvals, or this package's review screen. */
   approval: "bridge" | "review";

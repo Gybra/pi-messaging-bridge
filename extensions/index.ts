@@ -503,7 +503,7 @@ function defaultDeps(): Deps {
         },
         ...access,
       }),
-      createGmailAccounts(pi, { agentDir, ...access, env: process.env }),
+      createGmailAccounts({ agentDir, ...access, env: process.env }),
       createAsanaAccounts(pi, { agentDir, ...access, env: process.env }),
     ],
     connectEvents: (provider, account, cfg, signal) => resolveBridgeEndpoint(provider, account, cfg, signal),
@@ -623,7 +623,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
       // Sync notifications from latest on-disk state so an external change during registration is never overwritten by a stale snapshot.
       await syncNotificationsFromDisk();
     }
-    registerTools(pi, registry, facadeCalls, registry.accounts());
+    registerTools(pi, registry, facadeCalls, registry.accounts(), directCall);
   }
 
   function requireWritable(): string | null {
@@ -689,8 +689,20 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     if (!provider) return undefined;
     return { block: true, reason: `${toolName} belongs to a ${provider.id} server that is not a connected account of pi-messaging-bridge, so it is blocked. The user can connect or check the account with /messaging.` };
   }
+  const directCall = async (
+    ctx: ExtensionContext,
+    target: { provider: Provider; account: string },
+    tool: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) => {
+    const manager = bridges.find((b) => b.provider === target.provider.id);
+    if (!manager?.call) throw new Error(`${target.provider.id} does not support direct calls.`);
+    return manager.call(ctx, target.account, tool, args, signal);
+  };
+
   // Pi lists tools only after loading, so the accounts are known from session_start on.
-  registerTools(pi, registry, facadeCalls, []);
+  registerTools(pi, registry, facadeCalls, [], directCall);
 
   /** Reads the settings file; an unreadable one never grants anything and blocks writes until reloaded cleanly. */
   async function readConfig(): Promise<string | undefined> {

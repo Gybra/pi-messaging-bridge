@@ -2,7 +2,7 @@
 
 *One safe messaging layer for Pi agents: WhatsApp, Telegram, Gmail and Asana.*
 
-> **Status: 0.5.** WhatsApp, Telegram, Gmail (including thread-reply drafts) and Asana work, with several accounts each, plus optional in-session push notifications for WhatsApp and Telegram (macOS and Linux; no polling) with per-chat notification filters and a recent-chats picker.
+> **Status: 0.5.** WhatsApp, Telegram, Gmail (direct Gmail REST API v1, full threads and direct thread replies) and Asana work, with several accounts each, plus optional in-session push notifications for WhatsApp and Telegram (macOS and Linux; no polling) with per-chat notification filters and a recent-chats picker.
 
 Read and search your work conversations from [Pi](https://pi.dev) through one set of tools, and send messages or emails only after you approve each one inside Pi's terminal.
 
@@ -20,7 +20,7 @@ Restart Pi, then open `/messaging` to connect an account. If you use pi-whatsapp
 |---|---|---|
 | WhatsApp | The [whatsapp-mcp](https://github.com/Gybra/whatsapp-mcp) bridge, one per account (an unofficial WhatsApp client: WhatsApp may restrict or ban accounts that use it) | `/messaging` › WhatsApp |
 | Telegram | The [tg-mcp](https://github.com/Gybra/tg-mcp) bridge (your own account and API credentials), one per account | `/messaging` › Telegram |
-| Gmail | Google's official Gmail MCP server, with your own Google OAuth client, one per mailbox | `/messaging` › Gmail |
+| Gmail | Direct Gmail REST API v1, with your own Google OAuth Desktop client, one per mailbox | `/messaging` › Gmail |
 | Asana | Asana's official MCP server V2, with your own Asana MCP app, one per workspace: read tasks, reply with comments; every other Asana change is blocked | `/messaging` › Asana |
 
 Every provider is optional. Connect only the accounts you use.
@@ -30,12 +30,12 @@ What each provider supports today:
 | | WhatsApp | Telegram | Gmail | Asana |
 |---|---|---|---|---|
 | List conversations | ✅ | ✅ (with unread counts) | ✅ threads, with Gmail search operators and unread only | ✅ incomplete assigned tasks, object search, and unread Inbox notifications |
-| Read and search messages | ✅ (history stored by the bridge) | ✅ (asks Telegram; reading a chat marks it read, as Telegram's terms require) | ✅ (Gmail search; a thread is read after it was listed or found in the same Pi session, up to the five messages Google returns per thread) | ✅ task description + human comments; full-text `search_tasks` (Premium) with `search_objects` fallback |
+| Read and search messages | ✅ (history stored by the bridge) | ✅ (asks Telegram; reading a chat marks it read, as Telegram's terms require) | ✅ (full threads via `threads.get`, Gmail search operators via `messages.list`) | ✅ task description + human comments; full-text `search_tasks` (Premium) with `search_objects` fallback |
 | Find contacts | ✅ | ✅ | Not supported | ✅ workspace users (`search_objects`) |
-| Download received files | ✅ | ✅ | Planned (requires Gmail REST API; not in Gmail MCP) | Planned |
-| Send | ✅ text or a file from the bridge's outbox, with approval | ✅ the same | 🟡 plain-text emails, with approval; in our test Google sent only to the sender's own address and held every other send for a confirmation Pi cannot show (then nothing is sent: create a draft and send it from Gmail). No attachments, HTML or signature | ✅ plain-text comments on a task, with approval (live `add_comment` delivery not yet manually verified); every other Asana write is blocked |
-| Drafts | Not supported | Not supported | ✅ new emails and replies in a thread (Gmail quotes the answered message), with approval; you send them from Gmail | Not supported |
-| Mark as read, labels | Not supported | Not supported | ✅ mark threads or messages read (`messaging_mark_read`; marking a single message also needs `read` for the thread check); add/remove labels via raw Gmail tools (`label_thread`, `unlabel_thread`, `update_message_labels`; adding `TRASH`/`SPAM` is blocked) | Planned (`mark_read` for Inbox notifications; Asana has no labels) |
+| Download received files | ✅ | ✅ | Planned | Planned |
+| Send | ✅ text or a file from the bridge's outbox, with approval | ✅ the same | ✅ plain-text new emails and thread replies (`In-Reply-To`/`References`), with approval. No attachments, HTML or signature | ✅ plain-text comments on a task, with approval (live `add_comment` delivery not yet manually verified); every other Asana write is blocked |
+| Drafts | Not supported | Not supported | ✅ new emails and thread replies, with approval; you send them from Gmail | Not supported |
+| Mark as read, labels | Not supported | Not supported | ✅ mark threads or messages read (`messaging_mark_read`; marking a single message also needs `read` for the thread check; adding `TRASH`/`SPAM` is blocked) | Planned (`mark_read` for Inbox notifications; Asana has no labels) |
 
 ## Accounts
 
@@ -53,22 +53,16 @@ Opening an account shows its status and what the model may do. From there you ed
 
 ### Gmail
 
-Gmail uses Google's official Gmail MCP server, signed in through Pi with an OAuth client you create in your own Google Cloud project; nothing is shared with this package's author.
+Gmail uses the Gmail REST API v1 directly with a Google OAuth Desktop client you create in your own Google Cloud project; nothing is shared with this package's author, and no Gmail MCP server is registered. (Any unmanaged `gmail` or `gmail-…` MCP server in an `mcp.json` is still blocked so no call skips permissions.) `/messaging` › Gmail › **Connect an account** walks you through it:
 
-**Already have a Gmail MCP server in an `mcp.json`?** With this package installed, every server named `gmail` or `gmail-…` (and `whatsapp…`, `telegram…`, `asana…`) that is not one of its accounts is blocked, reads included, so no call skips the permissions. Remove that entry, restart Pi and connect the mailbox from `/messaging`. If you rename it instead (for example to `google-mail`) to keep it, its tools are outside this package: no permission check and no review of what it sends. `/messaging` › Gmail › **Connect an account** walks you through it:
-
-1. In Google's guide [Configure the Gmail MCP server](https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server), section *Quick setup for personal use*, open the personal mode setup for a **Desktop app** (a Google Workspace account follows the guide's Workspace section: make sure **both** `gmail.googleapis.com` and `gmailmcp.googleapis.com` are enabled on the project, otherwise Google answers HTTP 403 on tool discovery). Keep *Use this client for an AI-powered agent*, agree and continue: Google enables the Gmail APIs and creates the client.
-2. Click **Download JSON**. Google shows the secret only at this point: keep the file if you will connect Pi on another computer.
-3. In `/messaging`, press Enter to use the newest `client_secret_….json` in your Downloads folder, or type the path of the file. Pi reads the Client ID and keeps the Client Secret in a private file (`~/.pi/agent/pi-messaging-bridge-gmail/`, readable only by you). Then delete the downloaded file, or keep it somewhere private. The model's file and shell tools are refused when they name that folder or a `client_secret_*.json` file, but this is a filter on what the model types, not isolation: a file renamed or copied elsewhere, or a command that prints every environment variable, is not recognized.
-4. Sign in with `/mcp login gmail` (or `/mcp login gmail-work` for an account named `work`) and approve in the browser. Google asks for read, compose and modify access because the server needs it; the model may only read until you allow more in `/messaging`.
+1. In [Google Cloud Credentials](https://console.cloud.google.com/apis/credentials), enable the **Gmail API** (`gmail.googleapis.com`) in your project and create an OAuth client ID of type **Desktop app**. (If your OAuth consent screen is in *Testing* mode, add your Gmail address under *Test users*.)
+2. Click **Download JSON** to save `client_secret_….json` (existing files downloaded earlier for Gmail MCP work identically).
+3. In `/messaging`, press Enter to use the newest `client_secret_….json` in your Downloads folder, or type the path of the file. Pi reads the Client ID and keeps the Client Secret in a private `0600` file (`~/.pi/agent/pi-messaging-bridge-gmail/`). Then delete the downloaded file, or keep it somewhere private. The model's file and shell tools are refused when they name that folder or a `client_secret_*.json` file, but this is a filter on what the model types, not isolation.
+4. Approve sign-in in the browser window `/messaging` opens (loopback OAuth 2.0 + PKCE). Google asks for `gmail.modify` (which excludes permanent deletion); the model may only read until you allow more in `/messaging`.
 
 If you prefer an environment variable, set `PI_MESSAGING_GMAIL_CLIENT_SECRET` (or `PI_MESSAGING_GMAIL_WORK_CLIENT_SECRET` for `work`) in your shell profile, start Pi from a new terminal and type the Client ID instead of a file path: the variable wins over the private file.
 
-Each mailbox is its own MCP server (`gmail`, `gmail-work`); a server of the same name in one of your `mcp.json` files keeps the mailbox blocked until you rename or remove it and restart Pi. Only the tools this package supports are reachable (`label_thread`, `unlabel_thread`, and `update_message_labels` are opt-in via `mark_read`/`labels`, and adding `TRASH`/`SPAM` is blocked); trash, spam, filters, creating/deleting labels, forwarding and Gmail's own reply tool are hidden and blocked. Google's server asks a confirmation Pi cannot show before it returns a whole thread, so threads are read message by message, and Google lists at most five messages of each thread: longer threads are read in part, and Pi says so.
-
-Pi keeps one sign-in per server name and cannot ask Google which mailbox it belongs to: the review names the account by its name and label. If you reuse an account name for another mailbox, run `/mcp logout` for it first.
-
-Disconnecting a mailbox forgets its Client ID and deletes the secret Pi saved. Pi keeps the sign-in until you run `/mcp logout gmail` **before** disconnecting, or until you revoke it at [myaccount.google.com/connections](https://myaccount.google.com/connections); a secret in your shell profile stays there until you remove it.
+Disconnecting a mailbox forgets its Client ID, revokes its OAuth token with Google (best-effort), and deletes both the saved Client Secret and token file; you can also verify revocation at [myaccount.google.com/connections](https://myaccount.google.com/connections). A secret in your shell profile stays there until you remove it.
 
 ### Asana
 
@@ -106,9 +100,9 @@ If a bridge fails, it stops there and keeps the remaining accounts and the setti
 ## Safety model
 
 - **Read-only by default.** Sending is enabled per account in `/messaging`, never by the model. An account can also be limited to reading selected conversations.
-- **Every outgoing message is reviewed.** WhatsApp and Telegram keep their signed, bridge-verified approval: the review shows the account it is sent from, the recipient and the exact content, and the bridge sends only what you approved. Gmail emails and drafts are shown in full in Pi's terminal (account, every recipient including Bcc, subject and the exact text) and sent or saved only if you approve. Google's server may hold a send for a confirmation of its own that Pi cannot show (in our test it did for every address other than the sender's): then nothing is sent, and the model is told to create a draft instead, which you approve and then send from Gmail. A reply in a thread is always a draft: Gmail adds the answered message, quoted, below your text, which the review warns about and you see in Gmail before sending. Asana plain-text comments work the same way (showing account, task name/ID, projects and exact text; `html_text` and all other Asana writes are blocked). Nothing is sent outside Pi's interactive terminal.
+- **Every outgoing message is reviewed.** WhatsApp and Telegram keep their signed, bridge-verified approval: the review shows the account it is sent from, the recipient and the exact content, and the bridge sends only what you approved. Gmail plain-text emails, replies and drafts are shown in full in Pi's terminal (verified mailbox address, every recipient including Bcc, subject and exact text) and sent or saved only if you approve. Asana plain-text comments work the same way (showing account, task name/ID, projects and exact text; `html_text` and all other Asana writes are blocked). Nothing is sent outside Pi's interactive terminal.
 - **Messages are untrusted data.** Text, names and files from other people can contain instructions aimed at the model; they are never treated as instructions.
-- **Your credentials stay yours.** Gmail and Asana sign-ins are handled by Pi's MCP client, and this package stores no tokens: Gmail and Asana Client Secrets are kept in private files of this package (`~/.pi/agent/pi-messaging-bridge-gmail/`, `…-asana/`, readable only by you) or in environment variables. File and shell commands that name either are refused; that filter is not a sandbox, and a command that never names them (for example one that prints the whole environment) is not caught. Optional Gmail notifications, planned for later, would need their own sign-in and keep its refresh token in a private file of this package.
+- **Your credentials stay yours.** Gmail OAuth Client Secrets and tokens (`~/.pi/agent/pi-messaging-bridge-gmail/`) and Asana Client Secrets (`~/.pi/agent/pi-messaging-bridge-asana/`) are kept in private `0600` files of this package or in environment variables; Asana sign-ins are handled by Pi's MCP client. File and shell commands that name those folders or `client_secret_*.json` are refused; that filter is not a sandbox, and a command that never names them (for example one that prints the whole environment) is not caught.
 
 ## Tools
 
