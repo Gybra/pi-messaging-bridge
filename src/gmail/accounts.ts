@@ -2,8 +2,10 @@
 // The Client ID is in this package's settings; the Client Secret and OAuth tokens are kept in
 // private 0600 files inside pi-messaging-bridge-gmail/ (or the Client Secret from ${VAR}).
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { DEFAULT_ACCOUNT } from "../bridges/instance.ts";
 import { isGoogleClientId, withAccount, withoutAccount } from "../config.ts";
 import { MessagingError } from "../errors.ts";
@@ -12,7 +14,7 @@ import type { BridgeAccounts, SaveHooks } from "../types/bridges.ts";
 import type { Config } from "../types/config.ts";
 import type { GmailClient, GmailFetch, GmailOAuthOptions, GmailToken } from "../types/gmail.ts";
 import { createGmailApi } from "./api.ts";
-import { NAMES_CLIENT_FILE, newestClientFile, readClientFile, secretStore, shownPath } from "./client-file.ts";
+import { isSafeDir, NAMES_CLIENT_FILE, newestClientFile, readClientFile, secretStore, shownPath } from "./client-file.ts";
 import { authorizeGmail, revokeToken, tokenStore } from "./oauth.ts";
 
 const SETUP_GUIDE = "https://console.cloud.google.com/apis/credentials";
@@ -38,6 +40,18 @@ export function secretVariable(account: string): string {
 
 const interactive = (ctx: ExtensionContext) => ctx.mode === "tui" && ctx.hasUI;
 export const SECRETS_DIR = "pi-messaging-bridge-gmail";
+export const DOWNLOADS_DIR = "pi-messaging-bridge-downloads";
+const MAX_ATTACHMENT_BYTES = 35 * 1024 * 1024;
+
+function safeAttachmentName(raw: string | undefined, messageId: string, attachmentId: string): string {
+  const base = basename(String(raw ?? "").replace(/\\/g, "/"))
+    .replace(/[\x00-\x1f\x7f/\\:*?"<>|]/g, "_")
+    .replace(/^\.+/, "")
+    .trim()
+    .slice(0, 120);
+  const prefix = createHash("sha256").update(`${messageId}\0${attachmentId}`).digest("hex").slice(0, 12);
+  return `${prefix}-${base || "attachment"}`;
+}
 const PATH_TOOLS = new Set(["read", "write", "edit", "ls", "find", "grep"]);
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
 
@@ -128,6 +142,32 @@ export function createGmailAccounts(deps: GmailDeps): BridgeAccounts {
     },
 
     async call(ctx, account, tool, args, signal) {
+      if (tool === "download_attachment") {
+        const messageId = String(args.messageId ?? "");
+        const attachmentId = String(args.attachmentId ?? "");
+        const name = typeof args.filename === "string" && args.filename ? args.filename : undefined;
+        const mime = typeof args.mime === "string" && args.mime ? args.mime : undefined;
+        const raw = (await api.call(account, "get_attachment", { messageId, attachmentId }, signal)) as { data?: unknown; size?: unknown };
+        if (typeof raw?.data !== "string") {
+          throw new MessagingError("provider_error", "Gmail did not return attachment data.");
+        }
+        const bytes = Buffer.from(raw.data, "base64url");
+        if (bytes.length > MAX_ATTACHMENT_BYTES) {
+          throw new MessagingError("provider_error", "Gmail attachment exceeds the 35 MB safety limit.");
+        }
+        const rootDir = join(deps.agentDir, DOWNLOADS_DIR);
+        const gmailDir = join(rootDir, "gmail");
+        const accountDir = join(gmailDir, account);
+        for (const dir of [rootDir, gmailDir, accountDir]) {
+          if (!(await isSafeDir(dir))) throw new MessagingError("provider_error", `${dir} is not a folder.`);
+        }
+        await mkdir(accountDir, { recursive: true, mode: 0o700 });
+        const filePath = join(accountDir, safeAttachmentName(name, messageId, attachmentId));
+        const tmp = `${filePath}.${randomBytes(6).toString("hex")}.tmp`;
+        await writeFile(tmp, bytes, { mode: 0o600 });
+        await rename(tmp, filePath);
+        return { path: filePath, ...(name ? { name } : {}), ...(mime ? { mime } : {}), size: bytes.length };
+      }
       if (isGmailWrite(tool)) {
         const blocked = await approveWrite(ctx, account, tool, args, signal ?? ctx.signal);
         if (blocked) throw new MessagingError("not_permitted", blocked.reason);
@@ -333,6 +373,7 @@ export function createGmailAccounts(deps: GmailDeps): BridgeAccounts {
       for (const token of savedTokens) {
         if (token?.refreshToken) await revokeToken(token.refreshToken, deps.fetch);
       }
+      await rm(join(deps.agentDir, DOWNLOADS_DIR, "gmail"), { recursive: true, force: true }).catch(() => {});
       if (secretError) {
         return { notes: [...notes, `The saved Gmail secrets could not be deleted (${(secretError as Error).message}): choose Uninstall again.`], complete: false };
       }

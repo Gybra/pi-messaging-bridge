@@ -17,9 +17,9 @@ export type AccountConfig = {
   readFrom?: string[];
   /** Gmail / Asana: the account's OAuth Client ID (not a secret; the secret is in a private file or environment variable). */
   clientId?: string;
-  /** WhatsApp / Telegram: show in-session notifications when new messages arrive (opt-in, off by default). */
+  /** WhatsApp / Telegram / Gmail: show in-session notifications when new messages arrive (opt-in, off by default). */
   notifications?: boolean;
-  /** WhatsApp / Telegram: when set, notifications come only from these conversations (reads are not limited by it). */
+  /** WhatsApp / Telegram / Gmail: when set, notifications come only from these conversations (reads are not limited by it). */
   notifyFrom?: string[];
 };
 

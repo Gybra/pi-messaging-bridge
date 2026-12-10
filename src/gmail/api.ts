@@ -155,6 +155,11 @@ export function createGmailApi(deps: GmailApiDeps) {
         }
         return request(account, "GET", `/messages/${encodeURIComponent(messageId)}`, { query, signal });
       }
+      case "get_attachment": {
+        const messageId = String(args.messageId ?? "");
+        const attachmentId = String(args.attachmentId ?? "");
+        return request(account, "GET", `/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`, { signal });
+      }
       case "send_message": {
         const body: Record<string, unknown> = { raw: buildMessageRaw(args) };
         if (typeof args.threadId === "string" && args.threadId) body.threadId = args.threadId;

@@ -1,6 +1,7 @@
 import type { Socket } from "node:net";
 
 export type NotifyProvider = "whatsapp" | "telegram";
+export type NotificationProvider = NotifyProvider | "gmail";
 
 export type ConnectErrorCode = "not_configured" | "not_running" | "no_port" | "token_unavailable" | "status_unavailable" | "unsupported_platform";
 
@@ -21,7 +22,7 @@ export type BridgeEvent =
   | { type: "ping" };
 
 export type NotificationDetails = {
-  provider: NotifyProvider;
+  provider: NotificationProvider;
   account: string;
   label?: string;
   conversationId: string;
@@ -62,3 +63,26 @@ export type Notifier = {
 
 /** A chat the user can pick in /messaging: its stable ID, its name and, when known, its kind. */
 export type ChatChoice = { id: string; name: string; kind?: "contact" | "group" | "channel" | "saved" };
+
+export type GmailNotificationTarget = {
+  provider: "gmail";
+  account: string;
+  label?: string;
+  readFrom?: string[];
+};
+
+export type GmailPollerDeps = {
+  call(account: string, tool: "list_messages" | "get_message", args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
+  emit(message: { customType: string; content: string; display: true; details: NotificationDetails }): void;
+  /** Called before Gmail reads and emissions so revocations made in another session take effect immediately. */
+  beforeRead?(): Promise<void>;
+  /** Poll interval in milliseconds (defaults to 5 minutes). */
+  intervalMs?: number;
+  now?: () => number;
+};
+
+export type GmailPoller = {
+  sync(targets: GmailNotificationTarget[]): void;
+  status(account: string): string | undefined;
+  stop(): void;
+};

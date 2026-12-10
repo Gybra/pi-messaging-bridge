@@ -1087,3 +1087,70 @@ test("direct Gmail calls enforce policy before review, re-check narrowed readFro
   assert.match(narrowed.content[0].text, /limits access/);
   assert.deepEqual(directCalls.map((c) => c.tool), ["get_thread"], "create_draft must never run after readFrom is narrowed");
 });
+
+test("Gmail notifications poll in-session with triggerTurn: false and stop on session_shutdown", async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), "pmb-ext-gmail-notify-"));
+  writeFileSync(
+    configPath(agentDir),
+    JSON.stringify({
+      version: 1,
+      accounts: [{ provider: "gmail", account: "default", permissions: ["read"], notifications: true, notifyFrom: ["t-allowed"] }],
+    }),
+  );
+
+  let polls = 0;
+  const gmailBridge: BridgeAccounts = {
+    provider: "gmail",
+    async register() {},
+    async approve() {
+      return undefined;
+    },
+    async call(_ctx, _account, tool, args) {
+      if (tool === "list_messages") {
+        polls++;
+        if (polls === 1) return { messages: [] };
+        return {
+          messages: [
+            { id: "m-drop", threadId: "t-drop" },
+            { id: "m-ok", threadId: "t-allowed" },
+          ],
+        };
+      }
+      return {
+        id: String(args.messageId),
+        threadId: "t-allowed",
+        internalDate: String(Date.now() + 5000),
+        snippet: "Hello from Gmail",
+        payload: { headers: [{ name: "From", value: "Ada <ada@example.com>" }, { name: "Subject", value: "Ping" }] },
+      };
+    },
+    async connect() {},
+    async disconnect() {},
+    async uninstall() {
+      return { notes: [], complete: true };
+    },
+    usable: () => true,
+    async status() {
+      return "ok";
+    },
+    async shutdown() {},
+    guard: () => undefined,
+  };
+
+  const fake = fakePi([]);
+  setup(fake.pi as never, {
+    agentDir,
+    providers: [gmail],
+    bridges: () => [gmailBridge],
+    gmailPollIntervalMs: 25,
+  });
+  fake.loaded();
+  await fake.handlers.get("session_start")![0]({}, { ui: { notify: () => {} } });
+  for (let i = 0; i < 40 && fake.sentMessages.length === 0; i++) await new Promise((r) => setTimeout(r, 15));
+  assert.equal(fake.sentMessages.length, 1);
+  assert.deepEqual(fake.sentMessages[0].options, { triggerTurn: false });
+  const sent = fake.sentMessages[0].message as { customType?: string; content?: string };
+  assert.equal(sent.customType, NOTIFICATION_CUSTOM_TYPE);
+  assert.match(sent.content ?? "", /New Gmail message on default/);
+  await fake.handlers.get("session_shutdown")![0]({ reason: "quit" }, {});
+});

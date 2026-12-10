@@ -10,11 +10,11 @@ import { BRIDGE_STATES as WA_STATES } from "./bridges/whatsapp/bridge-client.ts"
 import { STATES as TG_STATES } from "./bridges/telegram/bridge-cli.ts";
 import { escapeReviewText } from "./bridges/telegram/review.ts";
 import { untrusted } from "./envelope.ts";
-import type { BridgeEndpoint, BridgeEvent, ChatChoice, ConnectErrorCode, NotificationDetails, NotificationTarget, Notifier, NotifierDeps, NotifyProvider } from "./types/notifications.ts";
+import type { BridgeEndpoint, BridgeEvent, ChatChoice, ConnectErrorCode, NotificationDetails, NotificationProvider, NotificationTarget, Notifier, NotifierDeps, NotifyProvider } from "./types/notifications.ts";
 
 export const NOTIFICATION_CUSTOM_TYPE = "pi-messaging-bridge:notification";
 
-const TITLES: Record<NotifyProvider, string> = { whatsapp: "WhatsApp", telegram: "Telegram" };
+const TITLES: Record<NotificationProvider, string> = { whatsapp: "WhatsApp", telegram: "Telegram", gmail: "Gmail" };
 const KNOWN_STATES: Record<NotifyProvider, readonly string[]> = { whatsapp: WA_STATES, telegram: TG_STATES };
 const STATUS_BROADCAST = "status@broadcast";
 const MAX_LINE_BYTES = 64 * 1024;
@@ -98,7 +98,10 @@ const sanitize = (value: string, max = MAX_PREVIEW_CHARS): string => {
 };
 
 /** Formats one notify-only untrusted notification for pi.sendMessage using delimiter-safe wrapping. */
-export function formatNotification(target: NotificationTarget, preview: { chatName: string; sender?: string; text?: string; media?: string }): string {
+export function formatNotification(
+  target: { provider: NotificationProvider; account: string; label?: string },
+  preview: { chatName: string; sender?: string; text?: string; media?: string },
+): string {
   const chat = sanitize(preview.chatName, 80);
   const sender = preview.sender && preview.sender !== preview.chatName ? sanitize(preview.sender, 60) : undefined;
   const body = preview.text ? sanitize(preview.text, MAX_PREVIEW_CHARS) : preview.media ? `[${sanitize(preview.media, 40)}]` : "(new message)";
@@ -140,7 +143,7 @@ function formatClockTime(timestamp: string | undefined): string | undefined {
 /** Renders a notification custom message cleanly in Pi's TUI while keeping the untrusted JSON envelope intact for the LLM. */
 export const renderNotificationMessage: MessageRenderer<NotificationDetails> = (message, options, theme) => {
   const details = message.details;
-  if (!isRecord(details) || (details.provider !== "whatsapp" && details.provider !== "telegram") || typeof details.account !== "string") {
+  if (!isRecord(details) || (details.provider !== "whatsapp" && details.provider !== "telegram" && details.provider !== "gmail") || typeof details.account !== "string") {
     return undefined;
   }
   const payload = parseNotificationPayload(message.content);
