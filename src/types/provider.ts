@@ -70,6 +70,9 @@ export type Capability = "listConversations" | "getMessages" | "search" | "listC
 /** An account the facade or the policy acts on. */
 export type ResolvedAccount = { provider: Provider; account: string; server: string; settings: AccountSettings };
 
+/** Dispatch-time context carried from a facade tool call into the raw `tool_call` policy hook. */
+export type FacadeCallContext = { conversationId?: string; unverifiedMessage?: boolean };
+
 export type Registry = {
   /** Every known account: configured ones plus each provider's default account. */
   accounts(): AccountStatus[];

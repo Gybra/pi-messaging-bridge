@@ -35,7 +35,7 @@ import {
 import { protectedToolCall } from "../src/guard.ts";
 import { messagingMenu } from "../src/menu.ts";
 import { BridgeConnectError, createNotifier, listRecentChats } from "../src/notifications.ts";
-import { policyBlock, type FacadeCallContext } from "../src/policy.ts";
+import { policyBlock } from "../src/policy.ts";
 import { asana } from "../src/providers/asana/index.ts";
 import { gmail } from "../src/providers/gmail/index.ts";
 import { telegram } from "../src/providers/telegram/index.ts";
@@ -45,7 +45,7 @@ import { registerTools } from "../src/tools.ts";
 import type { BridgeAccounts, ConfigAccess } from "../src/types/bridges.ts";
 import type { Config } from "../src/types/config.ts";
 import type { BridgeEndpoint, Notifier, NotifyProvider } from "../src/types/notifications.ts";
-import type { Provider, ProviderId } from "../src/types/provider.ts";
+import type { FacadeCallContext, Provider, ProviderId } from "../src/types/provider.ts";
 import type { BridgeRelease } from "../src/types/whatsapp.ts";
 
 type BridgeRuntime = {
@@ -536,16 +536,9 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     : undefined;
   // Calls made by the messaging_* tools (carrying dispatch-time readFrom context for single-conversation writes).
   const facadeCalls = new Map<string, FacadeCallContext>();
-  let lastToolSignature = "";
-  const syncTools = () => {
-    const accounts = registry.accounts();
-    const sig = JSON.stringify(accounts.map((a) => [a.provider, a.account, a.available, a.permissions, a.capabilities]));
-    if (sig === lastToolSignature) return;
-    lastToolSignature = sig;
-    registerTools(pi, registry, facadeCalls, accounts);
-  };
   const registry = createRegistry(deps.providers, {
-    toolNames: () => pi.getAllTools().map((t) => t.name),
+    // Pi keeps withdrawn MCP tool definitions with exposure: "hidden"; exclude them from availability checks.
+    toolNames: () => pi.getAllTools().filter((t) => (t as { exposure?: string }).exposure !== "hidden").map((t) => t.name),
     config: () => config,
     enabled: (p) => !managedElsewhere.has(p.id),
     usable: (p, account) => bridges.find((b) => b.provider === p.id)?.usable?.(account) ?? true,
@@ -630,7 +623,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
       // Sync notifications from latest on-disk state so an external change during registration is never overwritten by a stale snapshot.
       await syncNotificationsFromDisk();
     }
-    syncTools();
+    registerTools(pi, registry, facadeCalls, registry.accounts());
   }
 
   function requireWritable(): string | null {
@@ -732,10 +725,6 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
       }
     }
     await refresh();
-  });
-
-  pi.on("before_agent_start", () => {
-    syncTools();
   });
 
   pi.on("tool_call", async (event, ctx) => {

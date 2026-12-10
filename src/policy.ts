@@ -1,8 +1,6 @@
-import type { ResolvedAccount } from "./types/provider.ts";
+import type { FacadeCallContext, ResolvedAccount } from "./types/provider.ts";
 
 const PERMISSION_NAMES = { read: "Reading", send: "Sending", draft: "Creating drafts", mark_read: "Marking as read", labels: "Changing labels" } as const;
-
-export type FacadeCallContext = { conversationId?: string; unverifiedMessage?: boolean };
 
 /**
  * Decides whether one raw provider tool call may run; returns why not, or undefined.

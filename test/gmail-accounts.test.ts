@@ -807,19 +807,23 @@ test("Gmail omission details are suppressed when readFrom restricts access, whil
   assert.doesNotMatch(searched.content[0].text, /DATA_PROTECTION_POLICY|ENCRYPTED|omitted/);
 });
 
-test("messaging_mark_read works for a thread with mark_read alone, stops if readFrom narrows while queued, and stays hidden when disconnected", async () => {
+test("messaging_mark_read stays ready across async MCP discovery, stops if readFrom narrows while queued, and ignores hidden MCP tools", async () => {
   const agentDir = mkdtempSync(join(tmpdir(), "pmb-gmail-"));
   const cfg = (permissions: string[], readFrom?: string[]) => ({ version: 1, accounts: [mailbox("default", { permissions, ...(readFrom ? { readFrom } : {}) })] });
   writeFileSync(configPath(agentDir), JSON.stringify(cfg(["mark_read"])));
   const tools = new Map<string, { exposure?: string; execute: (...args: unknown[]) => Promise<{ content: { text: string }[]; isError?: boolean }> }>();
   const handlers = new Map<string, ((event: unknown, ctx: unknown) => Promise<{ block: boolean; reason: string } | undefined>)[]>();
-  let connected = false;
+  let mcpState: "disconnected" | "connected" | "hidden" = "disconnected";
+  const rawNames = ["mcp__gmail__search_threads", "mcp__gmail__get_message", "mcp__gmail__unlabel_thread", "mcp__gmail__update_message_labels"];
   const pi = {
     registerTool: (tool: { name: string; exposure?: string; execute: never }) => void tools.set(tool.name, tool),
     on: (event: string, handler: never) => void handlers.set(event, [...(handlers.get(event) ?? []), handler]),
     registerCommand: () => {},
     getCommands: () => [],
-    getAllTools: () => (connected ? ["mcp__gmail__search_threads", "mcp__gmail__get_message", "mcp__gmail__unlabel_thread", "mcp__gmail__update_message_labels"] : []).concat([...tools.keys()]).map((name) => ({ name })),
+    getAllTools: () => [
+      ...(mcpState === "disconnected" ? [] : rawNames.map((name) => ({ name, exposure: mcpState === "hidden" ? "hidden" : "codemode" }))),
+      ...[...tools.keys()].map((name) => ({ name })),
+    ],
     registerMcpServer: () => {},
     unregisterMcpServer: () => {},
   };
@@ -827,13 +831,7 @@ test("messaging_mark_read works for a thread with mark_read alone, stops if read
   setup(pi as never, { agentDir, providers: [gmail], bridges: (p, a) => ((access = a), [createGmailAccounts(p, { ...a, agentDir, downloads: agentDir, env: SECRET })]) });
   const ctx = { mode: "tui", hasUI: true, cwd: agentDir, ui: { notify: () => {} } };
   await handlers.get("session_start")![0]({}, ctx);
-  // Disconnected mailbox must not expose messaging_mark_read or messaging_get_messages.
-  assert.equal(tools.get("messaging_mark_read")!.exposure, "hidden");
-  assert.equal(tools.get("messaging_get_messages")!.exposure, "hidden");
-
-  // Background MCP discovery finishes without any settings save or menu visit: before_agent_start refreshes exposure.
-  connected = true;
-  await handlers.get("before_agent_start")![0]({}, ctx);
+  // Facade stays ready before async MCP discovery finishes (no second prompt or settings save needed).
   assert.equal(tools.get("messaging_mark_read")!.exposure, "codemode");
 
   const called: string[] = [];
@@ -854,10 +852,20 @@ test("messaging_mark_read works for a thread with mark_read alone, stops if read
       return { isError: false, result: { content, structuredContent: { content, structuredContent: data } } };
     },
   };
-  // Thread mark_read succeeds with mark_read permission alone (no read or labels needed).
+  // Discovery finishes mid-prompt (without another hook or settings save): thread mark_read works immediately.
+  mcpState = "connected";
   const ok = await tools.get("messaging_mark_read")!.execute("m1", { provider: "gmail", conversationId: "t1" }, undefined, undefined, toolCtx);
   assert.equal(ok.isError, undefined);
   assert.deepEqual(called, ["mcp__gmail__unlabel_thread"]);
+
+  // Withdrawn MCP tools (kept by Pi with exposure: "hidden") do not count as a connected mailbox.
+  mcpState = "hidden";
+  const status = await tools.get("messaging_status")!.execute("st1", {}, undefined, undefined, toolCtx);
+  assert.match(status.content[0].text, /"available":\s*false/);
+  const lost = await tools.get("messaging_mark_read")!.execute("m1", { provider: "gmail", conversationId: "t1" }, undefined, undefined, toolCtx);
+  assert.equal(lost.isError, true);
+  assert.match(lost.content[0].text, /No gmail account is connected/);
+  mcpState = "connected";
 
   // Thread mark_read narrowed AFTER executeTool queues the nested call and BEFORE the raw tool_call hook runs is blocked.
   called.length = 0;

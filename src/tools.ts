@@ -2,12 +2,12 @@ import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-codi
 import { Type, type TSchema } from "typebox";
 import { MAX_SINGLE_TEXT_CHARS, truncateText, untrusted } from "./envelope.ts";
 import { errorText, MessagingError } from "./errors.ts";
-import { policyBlock, type FacadeCallContext } from "./policy.ts";
+import { policyBlock } from "./policy.ts";
 import { isKnownThreadMessage } from "./providers/gmail/index.ts";
 import { toolPrefix } from "./registry.ts";
 import type { AccountStatus } from "./types/config.ts";
 import type { Message, Page } from "./types/messaging.ts";
-import type { Call, Capability, Operation, Registry, ResolvedAccount } from "./types/provider.ts";
+import type { Call, Capability, FacadeCallContext, Operation, Registry, ResolvedAccount } from "./types/provider.ts";
 import { PROVIDER_IDS } from "./config.ts";
 
 const NAMESPACE = {
@@ -214,7 +214,9 @@ export function registerTools(pi: ExtensionAPI, registry: Registry, facadeCalls:
 }
 
 function usable(spec: Spec, accounts: AccountStatus[]): boolean {
-  return accounts.some((a) => a.available && (!spec.capability || a.capabilities.includes(spec.capability)) && spec.permissions.some((p) => a.permissions.includes(p)));
+  // Exposure tracks configured capabilities and permissions, not transient MCP connection state,
+  // because Pi discovers codemode MCP servers asynchronously in the background.
+  return accounts.some((a) => (!spec.capability || a.capabilities.includes(spec.capability)) && spec.permissions.some((p) => a.permissions.includes(p)));
 }
 
 /** Calls the account's raw MCP tools, checking the policy first so a blocked call never reaches an approval dialog. */
