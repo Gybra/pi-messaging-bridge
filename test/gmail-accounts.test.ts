@@ -807,6 +807,111 @@ test("Gmail omission details are suppressed when readFrom restricts access, whil
   assert.doesNotMatch(searched.content[0].text, /DATA_PROTECTION_POLICY|ENCRYPTED|omitted/);
 });
 
+test("messaging_mark_read stays ready across async MCP discovery, stops if readFrom narrows while queued, and ignores hidden MCP tools", async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), "pmb-gmail-"));
+  const cfg = (permissions: string[], readFrom?: string[]) => ({ version: 1, accounts: [mailbox("default", { permissions, ...(readFrom ? { readFrom } : {}) })] });
+  writeFileSync(configPath(agentDir), JSON.stringify(cfg(["mark_read"])));
+  const tools = new Map<string, { exposure?: string; execute: (...args: unknown[]) => Promise<{ content: { text: string }[]; isError?: boolean }> }>();
+  const handlers = new Map<string, ((event: unknown, ctx: unknown) => Promise<{ block: boolean; reason: string } | undefined>)[]>();
+  let mcpState: "disconnected" | "connected" | "hidden" = "disconnected";
+  const rawNames = ["mcp__gmail__search_threads", "mcp__gmail__get_message", "mcp__gmail__unlabel_thread", "mcp__gmail__update_message_labels"];
+  const pi = {
+    registerTool: (tool: { name: string; exposure?: string; execute: never }) => void tools.set(tool.name, tool),
+    on: (event: string, handler: never) => void handlers.set(event, [...(handlers.get(event) ?? []), handler]),
+    registerCommand: () => {},
+    getCommands: () => [],
+    getAllTools: () => [
+      ...(mcpState === "disconnected" ? [] : rawNames.map((name) => ({ name, exposure: mcpState === "hidden" ? "hidden" : "codemode" }))),
+      ...[...tools.keys()].map((name) => ({ name })),
+    ],
+    registerMcpServer: () => {},
+    unregisterMcpServer: () => {},
+  };
+  let access!: ConfigAccess;
+  setup(pi as never, { agentDir, providers: [gmail], bridges: (p, a) => ((access = a), [createGmailAccounts(p, { ...a, agentDir, downloads: agentDir, env: SECRET })]) });
+  const ctx = { mode: "tui", hasUI: true, cwd: agentDir, ui: { notify: () => {} } };
+  await handlers.get("session_start")![0]({}, ctx);
+  // Facade stays ready before async MCP discovery finishes (no second prompt or settings save needed).
+  assert.equal(tools.get("messaging_mark_read")!.exposure, "codemode");
+
+  const called: string[] = [];
+  let narrowBeforeHook: ((toolName: string) => Promise<void>) | undefined;
+  const toolCtx = {
+    executeTool: async (toolName: string, args: Record<string, unknown>) => {
+      if (narrowBeforeHook) await narrowBeforeHook(toolName);
+      const blocked = await handlers.get("tool_call")![0]({ toolName, input: args, toolCallId: "m1/1", parentToolCallId: "m1" }, ctx);
+      if (blocked) return { isError: true, result: { content: [{ type: "text", text: blocked.reason }] } };
+      called.push(toolName);
+      const data =
+        toolName === "mcp__gmail__search_threads"
+          ? { threads: [{ id: "t1", messageCount: 1, messages: [{ id: "m1", threadId: "t1", subject: "Hi" }] }] }
+          : toolName === "mcp__gmail__get_message"
+            ? { id: "m1", threadId: "t1" }
+            : { ok: true };
+      const content = [{ type: "text", text: "{}" }];
+      return { isError: false, result: { content, structuredContent: { content, structuredContent: data } } };
+    },
+  };
+  // Discovery finishes mid-prompt (without another hook or settings save): thread mark_read works immediately.
+  mcpState = "connected";
+  const ok = await tools.get("messaging_mark_read")!.execute("m1", { provider: "gmail", conversationId: "t1" }, undefined, undefined, toolCtx);
+  assert.equal(ok.isError, undefined);
+  assert.deepEqual(called, ["mcp__gmail__unlabel_thread"]);
+
+  // Withdrawn MCP tools (kept by Pi with exposure: "hidden") do not count as a connected mailbox.
+  mcpState = "hidden";
+  const status = await tools.get("messaging_status")!.execute("st1", {}, undefined, undefined, toolCtx);
+  assert.match(status.content[0].text, /"available":\s*false/);
+  const lost = await tools.get("messaging_mark_read")!.execute("m1", { provider: "gmail", conversationId: "t1" }, undefined, undefined, toolCtx);
+  assert.equal(lost.isError, true);
+  assert.match(lost.content[0].text, /No gmail account is connected/);
+  mcpState = "connected";
+
+  // Thread mark_read narrowed AFTER executeTool queues the nested call and BEFORE the raw tool_call hook runs is blocked.
+  called.length = 0;
+  await access.save(cfg(["mark_read"], ["t1"]) as never);
+  narrowBeforeHook = async (toolName) => {
+    if (toolName === "mcp__gmail__unlabel_thread") {
+      narrowBeforeHook = undefined;
+      await access.save(cfg(["mark_read"], ["t2"]) as never);
+    }
+  };
+  const queuedThread = await tools.get("messaging_mark_read")!.execute("m1", { provider: "gmail", conversationId: "t1" }, undefined, undefined, toolCtx);
+  assert.equal(queuedThread.isError, true);
+  assert.match(queuedThread.content[0].text, /limits access to selected conversations/);
+  assert.deepEqual(called, [], "queued unlabel_thread was blocked by tool_call hook");
+
+  // Unrestricted -> restricted transition AFTER get_message is queued and BEFORE its tool_call hook runs blocks unverified lookup.
+  await access.save(cfg(["read", "mark_read"]) as never);
+  called.length = 0;
+  narrowBeforeHook = async (toolName) => {
+    if (toolName === "mcp__gmail__get_message") {
+      narrowBeforeHook = undefined;
+      await access.save(cfg(["read", "mark_read"], ["t1"]) as never);
+    }
+  };
+  const queuedLookup = await tools.get("messaging_mark_read")!.execute("m1", { provider: "gmail", conversationId: "t1", messageId: "m-unknown" }, undefined, undefined, toolCtx);
+  assert.equal(queuedLookup.isError, true);
+  assert.match(queuedLookup.content[0].text, /find this thread/i);
+  assert.deepEqual(called, [], "queued unverified get_message was blocked before dispatch");
+
+  // Single-message mark_read narrowed AFTER get_message succeeds and BEFORE update_message_labels hook runs is also blocked.
+  await access.save(cfg(["read", "mark_read"], ["t1"]) as never);
+  const listed = await tools.get("messaging_list_conversations")!.execute("m1", { provider: "gmail" }, undefined, undefined, toolCtx);
+  assert.equal(listed.isError, undefined);
+  called.length = 0;
+  narrowBeforeHook = async (toolName) => {
+    if (toolName === "mcp__gmail__update_message_labels") {
+      narrowBeforeHook = undefined;
+      await access.save(cfg(["read", "mark_read"], ["t2"]) as never);
+    }
+  };
+  const queuedMsg = await tools.get("messaging_mark_read")!.execute("m1", { provider: "gmail", conversationId: "t1", messageId: "m1" }, undefined, undefined, toolCtx);
+  assert.equal(queuedMsg.isError, true);
+  assert.match(queuedMsg.content[0].text, /limits access to selected conversations/);
+  assert.deepEqual(called, ["mcp__gmail__get_message"], "queued update_message_labels was blocked by tool_call hook");
+});
+
 test("an aborted turn or Pi's shutdown closes the review, and the next one still opens", async () => {
   const env = await registered({ version: 1, accounts: [mailbox("default")] });
   const input = { to: ["ada@example.com"], body: "Hello" };

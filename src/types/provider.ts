@@ -24,6 +24,10 @@ export type Operation = (typeof OPERATIONS)[number];
 /** How the policy treats one raw MCP tool of a provider. */
 export type ToolClass = {
   operation: Operation;
+  /** Optional override when one raw tool requires specific operations for its arguments (e.g. removing UNREAD vs other labels). */
+  operationsFor?: (args: Record<string, unknown>) => Operation[];
+  /** Optional argument-level validation/block reason checked before permission checks. */
+  block?: (args: Record<string, unknown>) => string | undefined;
   /** Argument naming the one conversation the call touches, when there is one. */
   conversationArg?: string;
   /** Argument naming an existing message whose content a write copies (a quoted reply); outside the facade it is blocked when the read allowlist is set. */
@@ -65,6 +69,9 @@ export type Capability = "listConversations" | "getMessages" | "search" | "listC
 
 /** An account the facade or the policy acts on. */
 export type ResolvedAccount = { provider: Provider; account: string; server: string; settings: AccountSettings };
+
+/** Dispatch-time context carried from a facade tool call into the raw `tool_call` policy hook. */
+export type FacadeCallContext = { conversationId?: string; unverifiedMessage?: boolean };
 
 export type Registry = {
   /** Every known account: configured ones plus each provider's default account. */

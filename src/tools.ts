@@ -3,10 +3,11 @@ import { Type, type TSchema } from "typebox";
 import { MAX_SINGLE_TEXT_CHARS, truncateText, untrusted } from "./envelope.ts";
 import { errorText, MessagingError } from "./errors.ts";
 import { policyBlock } from "./policy.ts";
+import { isKnownThreadMessage } from "./providers/gmail/index.ts";
 import { toolPrefix } from "./registry.ts";
 import type { AccountStatus } from "./types/config.ts";
 import type { Message, Page } from "./types/messaging.ts";
-import type { Call, Capability, Operation, Registry, ResolvedAccount } from "./types/provider.ts";
+import type { Call, Capability, FacadeCallContext, Operation, Registry, ResolvedAccount } from "./types/provider.ts";
 import { PROVIDER_IDS } from "./config.ts";
 
 const NAMESPACE = {
@@ -146,10 +147,14 @@ const SPECS: Spec[] = [
     capability: "markRead",
     permissions: ["mark_read"],
     parameters: { provider, account, conversationId: Type.String(), messageId: Type.Optional(Type.String()) },
-    async run(target, call, p) {
+    async run(target, call, p, current) {
       const conversationId = requireReadable(target, String(p.conversationId));
-      await target.provider.markRead!(call, { conversationId, messageId: str(p.messageId) });
-      return JSON.stringify({ provider: target.provider.id, account: target.account, conversationId, marked: true });
+      const checked =
+        p.messageId !== undefined
+          ? Object.assign(async (tool: string, args: Record<string, unknown>) => (requireReadable(current(), conversationId), call(tool, args)), { server: call.server, restricted: call.restricted })
+          : call;
+      await target.provider.markRead!(checked, { conversationId, messageId: str(p.messageId) });
+      return JSON.stringify({ provider: target.provider.id, account: target.account, conversationId, ...(p.messageId !== undefined ? { messageId: String(p.messageId) } : {}), marked: true });
     },
   },
 ];
@@ -158,7 +163,7 @@ const SPECS: Spec[] = [
  * Registers the messaging_* tools. Tools that none of `accounts` can use are registered hidden;
  * call it again after the accounts or permissions change.
  */
-export function registerTools(pi: ExtensionAPI, registry: Registry, facadeCalls: Set<string>, accounts: AccountStatus[]): void {
+export function registerTools(pi: ExtensionAPI, registry: Registry, facadeCalls: Map<string, FacadeCallContext>, accounts: AccountStatus[]): void {
   pi.registerTool({
     name: "messaging_status",
     label: "Messaging status",
@@ -180,13 +185,19 @@ export function registerTools(pi: ExtensionAPI, registry: Registry, facadeCalls:
       namespace: NAMESPACE,
       async execute(toolCallId, params, signal, _onUpdate, ctx) {
         const sending = spec.capability === "send";
-        facadeCalls.add(toolCallId);
+        const p = params as Params;
+        facadeCalls.set(toolCallId, {});
         try {
-          const p = params as Params;
           // Dropping an argument could change the destination (a send meant for a thread would reach the chat).
           const unknown = Object.keys(p).filter((key) => !Object.hasOwn(spec.parameters, key));
           if (unknown.length) throw new MessagingError("invalid_request", `${spec.name} does not take ${unknown.join(", ")}.`);
           const target = registry.resolve(p.provider, p.account);
+          if (spec.capability === "markRead" && p.conversationId !== undefined) {
+            const conversationId = String(p.conversationId);
+            const unverifiedMessage =
+              target.provider.id === "gmail" && p.messageId !== undefined && !isKnownThreadMessage(target.server, conversationId, String(p.messageId));
+            facadeCalls.set(toolCallId, { conversationId, unverifiedMessage });
+          }
           if (spec.capability && typeof target.provider[spec.capability] !== "function") {
             throw new MessagingError("unsupported", `${target.provider.id} does not support ${spec.name}.`);
           }
@@ -203,6 +214,8 @@ export function registerTools(pi: ExtensionAPI, registry: Registry, facadeCalls:
 }
 
 function usable(spec: Spec, accounts: AccountStatus[]): boolean {
+  // Exposure tracks configured capabilities and permissions, not transient MCP connection state,
+  // because Pi discovers codemode MCP servers asynchronously in the background.
   return accounts.some((a) => (!spec.capability || a.capabilities.includes(spec.capability)) && spec.permissions.some((p) => a.permissions.includes(p)));
 }
 

@@ -45,7 +45,7 @@ import { registerTools } from "../src/tools.ts";
 import type { BridgeAccounts, ConfigAccess } from "../src/types/bridges.ts";
 import type { Config } from "../src/types/config.ts";
 import type { BridgeEndpoint, Notifier, NotifyProvider } from "../src/types/notifications.ts";
-import type { Provider, ProviderId } from "../src/types/provider.ts";
+import type { FacadeCallContext, Provider, ProviderId } from "../src/types/provider.ts";
 import type { BridgeRelease } from "../src/types/whatsapp.ts";
 
 type BridgeRuntime = {
@@ -534,10 +534,11 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
         beforeRead: () => syncNotificationsFromDisk(),
       })
     : undefined;
-  // Calls made by the messaging_* tools; their provider calls skip the read allowlist, which the tools apply themselves.
-  const facadeCalls = new Set<string>();
+  // Calls made by the messaging_* tools (carrying dispatch-time readFrom context for single-conversation writes).
+  const facadeCalls = new Map<string, FacadeCallContext>();
   const registry = createRegistry(deps.providers, {
-    toolNames: () => pi.getAllTools().map((t) => t.name),
+    // Pi keeps withdrawn MCP tool definitions with exposure: "hidden"; exclude them from availability checks.
+    toolNames: () => pi.getAllTools().filter((t) => (t as { exposure?: string }).exposure !== "hidden").map((t) => t.name),
     config: () => config,
     enabled: (p) => !managedElsewhere.has(p.id),
     usable: (p, account) => bridges.find((b) => b.provider === p.id)?.usable?.(account) ?? true,
@@ -733,7 +734,9 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     if (guarded) return { block: true, reason: guarded };
     const target = registry.byTool(event.toolName);
     if (!target) return unmanagedServer(event.toolName);
-    const reason = policyBlock(target, input, event.parentToolCallId !== undefined && facadeCalls.has(event.parentToolCallId));
+    const inFacade = event.parentToolCallId !== undefined && facadeCalls.has(event.parentToolCallId);
+    const facadeContext = event.parentToolCallId !== undefined ? facadeCalls.get(event.parentToolCallId) : undefined;
+    const reason = policyBlock(target, input, inFacade, facadeContext);
     if (reason) return { block: true, reason };
     // Allowed by the policy: a send still needs the user's approval, verified by the bridge or
     // given in this package's review. A provider without its setup here is never called.
