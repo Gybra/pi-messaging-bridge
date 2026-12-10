@@ -13,6 +13,7 @@ import type { Operation, ProviderId } from "./types/provider.ts";
 
 const TITLES: Record<ProviderId, string> = { whatsapp: "WhatsApp", telegram: "Telegram", gmail: "Gmail", asana: "Asana" };
 const BRIDGED = (provider: string) => provider === "whatsapp" || provider === "telegram";
+const CAN_NOTIFY = (provider: string) => BRIDGED(provider) || provider === "gmail";
 const LABELS: Record<Operation, string> = { read: "Read and search", send: "Send (each message reviewed)", draft: "Create drafts", mark_read: "Mark as read", labels: "Change labels" };
 const BACK = "← Back";
 const UNINSTALL = "Uninstall pi-messaging-bridge…";
@@ -268,9 +269,23 @@ export async function editAccount(
     : { provider: status.provider, account: status.account, permissions: ["read"] };
   for (;;) {
     const toggles = OPERATIONS.map((op) => `${entry.permissions.includes(op) ? "[x]" : "[ ]"} ${LABELS[op]}`);
-    const notifyLabel = BRIDGED(status.provider) ? `${entry.notifications ? "[x]" : "[ ]"} In-session notifications (new messages)` : undefined;
+    const notifyLabel = CAN_NOTIFY(status.provider)
+      ? `${entry.notifications ? "[x]" : "[ ]"} In-session notifications (${status.provider === "gmail" ? "new emails, every 5 min" : "new messages"})`
+      : undefined;
     const readFrom = `Read only from: ${entry.readFrom ? entry.readFrom.join(", ") || "no conversations" : "all conversations"}`;
-    const notifyFrom = notifyLabel ? `Notify only from: ${entry.notifyFrom ? (entry.notifyFrom.length ? `${entry.notifyFrom.length} chat${entry.notifyFrom.length === 1 ? "" : "s"}` : "no chats") : "all readable chats"}` : undefined;
+    const notifyFrom = notifyLabel
+      ? `Notify only from: ${
+          entry.notifyFrom
+            ? status.provider === "gmail"
+              ? entry.notifyFrom.join(", ") || "no threads"
+              : entry.notifyFrom.length
+                ? `${entry.notifyFrom.length} chat${entry.notifyFrom.length === 1 ? "" : "s"}`
+                : "no chats"
+            : status.provider === "gmail"
+              ? "all readable threads"
+              : "all readable chats"
+        }`
+      : undefined;
     const items = [...toggles, ...(notifyLabel ? [notifyLabel] : []), ...(notifyFrom ? [notifyFrom] : []), readFrom, "Save", "Cancel"];
     const choice = await ctx.ui.select(`Permissions for ${accountName(status)}`, items);
     if (choice === undefined || choice === "Cancel") return undefined;
@@ -281,7 +296,9 @@ export async function editAccount(
       } else if (
         await ctx.ui.confirm(
           "Enable in-session notifications?",
-          "While Pi is open, new messages pushed by this account's local bridge appear as untrusted notifications in chat (no polling). Notifications never start a turn, never reply, respect Read only from and Notify only from, and stop when Pi closes.",
+          status.provider === "gmail"
+            ? "While Pi is open, this mailbox is polled every 5 minutes for new unread Inbox emails and shows them as untrusted notifications in chat. Notifications never start a turn, never reply, respect Read only from and Notify only from, and stop when Pi closes."
+            : "While Pi is open, new messages pushed by this account's local bridge appear as untrusted notifications in chat (no polling). Notifications never start a turn, never reply, respect Read only from and Notify only from, and stop when Pi closes.",
         )
       ) {
         entry.notifications = true;
@@ -289,13 +306,19 @@ export async function editAccount(
       continue;
     }
     if (notifyFrom && choice === notifyFrom) {
-      // Only chats the model may read can notify: the picker offers, and reads, only those.
-      const readFrom = entry.readFrom;
-      const readable = recentChats ? () => recentChats(readFrom) : undefined;
-      const picked = await pickChats(ctx, `Notify only from (${accountName(status)})`, status.provider, entry.notifyFrom, readable, readFrom);
-      if (picked !== CANCELLED) {
-        if (picked) entry.notifyFrom = picked;
-        else delete entry.notifyFrom;
+      if (BRIDGED(status.provider)) {
+        // Only chats the model may read can notify: the picker offers, and reads, only those.
+        const readFrom = entry.readFrom;
+        const readable = recentChats ? () => recentChats(readFrom) : undefined;
+        const picked = await pickChats(ctx, `Notify only from (${accountName(status)})`, status.provider, entry.notifyFrom, readable, readFrom);
+        if (picked !== CANCELLED) {
+          if (picked) entry.notifyFrom = picked;
+          else delete entry.notifyFrom;
+        }
+      } else {
+        const value = await ctx.ui.input("Threads that may notify (IDs, comma-separated; empty for all readable threads)", entry.notifyFrom?.join(", ") ?? "");
+        if (value !== undefined) entry.notifyFrom = splitList(value).length ? splitList(value) : undefined;
+        if (entry.notifyFrom === undefined) delete entry.notifyFrom;
       }
       continue;
     }

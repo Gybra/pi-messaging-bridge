@@ -231,7 +231,7 @@ test("needs the interactive terminal", async () => {
   assert.match(notices[0], /interactive terminal/);
 });
 
-test("in-session notifications toggle appears for WhatsApp/Telegram with confirmation, not Gmail/Asana", async () => {
+test("in-session notifications toggle appears for WhatsApp, Telegram and Gmail with confirmation, not Asana", async () => {
   const waStatus = { provider: "whatsapp" as const, account: "default", server: "whatsapp", available: true, permissions: ["read" as const], capabilities: [] };
   const on = ui(["[ ] In-session notifications", "Save"], [], [true]);
   const enabled = await editAccount(on.ctx, waStatus, { provider: "whatsapp", account: "default", permissions: ["read"] });
@@ -242,9 +242,15 @@ test("in-session notifications toggle appears for WhatsApp/Telegram with confirm
   assert.equal(disabled?.notifications, undefined);
 
   const gmailStatus = { provider: "gmail" as const, account: "default", server: "gmail", available: true, permissions: ["read" as const], capabilities: [] };
-  const gm = ui(["Cancel"]);
-  await editAccount(gm.ctx, gmailStatus, { provider: "gmail", account: "default", permissions: ["read"] });
-  assert.ok(!gm.shown[0].some((o) => o.includes("In-session notifications")), "not offered for Gmail");
+  const gmOn = ui(["[ ] In-session notifications", "Save"], [], [true]);
+  const gmEnabled = await editAccount(gmOn.ctx, gmailStatus, { provider: "gmail", account: "default", permissions: ["read"] });
+  assert.equal(gmEnabled?.notifications, true);
+  assert.match(gmOn.asked[0], /polled every 5 minutes/);
+
+  const asanaStatus = { provider: "asana" as const, account: "default", server: "asana", available: true, permissions: ["read" as const], capabilities: [] };
+  const as = ui(["Cancel"]);
+  await editAccount(as.ctx, asanaStatus, { provider: "asana", account: "default", permissions: ["read"] });
+  assert.ok(!as.shown[0].some((o) => o.includes("In-session notifications")), "not offered for Asana");
 });
 
 const tgStatus = { provider: "telegram" as const, account: "default", server: "telegram", available: true, permissions: ["read" as const], capabilities: [] };
@@ -296,9 +302,14 @@ test("Notify only from is a separate picker that never limits reads, offered onl
   assert.deepEqual(scoped.shown[1].filter((o) => o.startsWith("[ ]")), ["[ ] Ada · contact · 100", "[ ] user:7 · user:7", "[ ] user:8 · user:8"]);
   assert.equal(scoped.shown[3].filter((o) => o.startsWith("[ ]")).length, 3, "offered by ID when the bridge is down");
   const gmailStatus = { provider: "gmail" as const, account: "default", server: "gmail", available: true, permissions: ["read" as const], capabilities: [] };
-  const gm = ui(["Cancel"]);
-  await editAccount(gm.ctx, gmailStatus, { provider: "gmail", account: "default", permissions: ["read"] }, async () => RECENT);
-  assert.ok(!gm.shown[0].some((o) => o.startsWith("Notify only from")));
+  const gm = ui(["Notify only from", "Save"], ["t1, t2"]);
+  const gmEntry = await editAccount(gm.ctx, gmailStatus, { provider: "gmail", account: "default", permissions: ["read"] });
+  assert.deepEqual(gmEntry?.notifyFrom, ["t1", "t2"]);
+
+  const asanaStatus = { provider: "asana" as const, account: "default", server: "asana", available: true, permissions: ["read" as const], capabilities: [] };
+  const as = ui(["Cancel"]);
+  await editAccount(as.ctx, asanaStatus, { provider: "asana", account: "default", permissions: ["read"] }, async () => RECENT);
+  assert.ok(!as.shown[0].some((o) => o.startsWith("Notify only from")));
 });
 
 test("the chat picker toggles, searches, adds by ID or WhatsApp phone number, escapes names and can cancel", async () => {

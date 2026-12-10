@@ -1,11 +1,11 @@
 // Gmail through the Gmail REST API v1 directly (no MCP server).
 // A conversation is a thread and a message is an email.
 import { MessagingError } from "../../errors.ts";
-import { mimeHeader, parseGmailMessage } from "../../gmail/mime.ts";
+import { gmailAttachments, mimeHeader, parseGmailMessage } from "../../gmail/mime.ts";
 import { serverName } from "../../bridges/instance.ts";
 import type { Conversation, Message } from "../../types/messaging.ts";
 import type { Call, Operation, Provider } from "../../types/provider.ts";
-import { record, records, str, unsupported } from "../bridge.ts";
+import { num, record, records, str, unsupported } from "../bridge.ts";
 
 const PARALLEL_READS = 10;
 const MAX_PAGE = 100;
@@ -119,6 +119,7 @@ export const gmail: Provider = {
     get_thread: { operation: "read", conversationArg: "threadId" },
     list_messages: { operation: "read" },
     get_message: { operation: "read" },
+    download_attachment: { operation: "read", conversationArg: "threadId" },
     send_message: { operation: "send", conversationArg: "threadId" },
     create_draft: { operation: "draft", conversationArg: "threadId" },
     modify_thread_labels: {
@@ -198,6 +199,43 @@ export const gmail: Provider = {
     }
     const sent = record(await call("send_message", args));
     return { status: "sent", id: str(sent.id) };
+  },
+
+  async downloadAttachment(call, r) {
+    if (!r.conversationId.trim() || !r.messageId.trim()) {
+      throw new MessagingError("invalid_request", "Gmail needs conversationId and messageId to download an attachment.");
+    }
+    const raw = record(await call("get_message", { messageId: r.messageId, format: "full" }));
+    if (String(raw.threadId ?? "") !== r.conversationId) {
+      throw new MessagingError("invalid_request", "messageId does not belong to this Gmail thread.");
+    }
+    const attachments = gmailAttachments(raw.payload);
+    // Match by stable partId first, then fresh attachmentId (Gmail can rotate attachmentId between messages.get calls).
+    const chosen = r.attachmentId
+      ? attachments.find((a) => a.partId === r.attachmentId || a.attachmentId === r.attachmentId)
+      : attachments.length === 1
+        ? attachments[0]
+        : undefined;
+    if (!chosen) {
+      throw new MessagingError(
+        "invalid_request",
+        r.attachmentId
+          ? "That attachmentId was not found on this Gmail message."
+          : attachments.length === 0
+            ? "This Gmail message has no downloadable attachments."
+            : "This Gmail message has multiple attachments: pass attachmentId.",
+      );
+    }
+    const file = record(
+      await call("download_attachment", {
+        threadId: r.conversationId,
+        messageId: r.messageId,
+        attachmentId: chosen.attachmentId,
+        filename: chosen.name,
+        mime: chosen.mime,
+      }),
+    );
+    return { path: String(file.path), name: str(file.name), mime: str(file.mime), size: num(file.size) };
   },
 
   async markRead(call, ref) {

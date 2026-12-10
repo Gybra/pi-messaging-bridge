@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createGmailAccounts, SECRETS_DIR, secretVariable } from "../src/gmail/accounts.ts";
+import { createGmailAccounts, DOWNLOADS_DIR, SECRETS_DIR, secretVariable } from "../src/gmail/accounts.ts";
 import { tokenStore } from "../src/gmail/oauth.ts";
 import { gmailReviewLines, gmailWriteProblem } from "../src/review.ts";
 import type { Config } from "../src/types/config.ts";
@@ -237,4 +237,66 @@ test("guard blocks file and shell access to Gmail secrets/tokens, client_secret 
   assert.ok(env.accounts.guard({ toolName: "bash", input: { command: "cat ~/Downloads/client_secret_1\\ \\(1\\).json" } }));
   assert.ok(env.accounts.guard({ toolName: "bash", input: { command: "echo $PI_MESSAGING_GMAIL_WORK_CLIENT_SECRET" } }));
   assert.equal(env.accounts.guard({ toolName: "read", input: { path: "/tmp/normal.txt" } }), undefined);
+  assert.equal(env.accounts.guard({ toolName: "read", input: { path: `~/.pi/agent/${DOWNLOADS_DIR}/gmail/default/file.pdf` } }), undefined);
+});
+
+test("download_attachment decodes base64url, sanitizes filename, writes 0600 file, and refuses symlinked dir", async () => {
+  const payload = Buffer.from("PDF-content-123");
+  const env = setupEnv({
+    config: { version: 1, accounts: [{ provider: "gmail", account: "default", permissions: ["read"], clientId: CLIENT_ID }] },
+    env: { PI_MESSAGING_GMAIL_CLIENT_SECRET: CLIENT_SECRET },
+    fetch: async (url) => {
+      if (url.includes("/messages/m1/attachments/att1")) {
+        return new Response(JSON.stringify({ size: payload.length, data: payload.toString("base64url") }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    },
+  });
+  await tokenStore(join(env.agentDir, SECRETS_DIR)).write("default", {
+    clientId: CLIENT_ID,
+    refreshToken: "rt-1",
+    accessToken: "at-1",
+    expiresAt: Date.now() + 3600_000,
+    email: "ada@example.com",
+  });
+  await env.accounts.register(fakeCtx().ctx as never, ["default"]);
+
+  const downloaded = (await env.accounts.call!(fakeCtx().ctx as never, "default", "download_attachment", {
+    threadId: "t1",
+    messageId: "m1",
+    attachmentId: "att1",
+    filename: `../../evil/\u202e${"あ".repeat(60)}report?.pdf`,
+    mime: "application/pdf",
+  })) as { path: string; name?: string; mime?: string; size?: number };
+
+  assert.ok(downloaded.path.startsWith(join(env.agentDir, DOWNLOADS_DIR, "gmail", "default")));
+  assert.ok(!downloaded.path.includes(".."), "path traversal stripped");
+  assert.ok(!downloaded.path.includes("\u202e"), "bidi control chars stripped");
+  assert.ok(Buffer.byteLength(downloaded.path.split("/").pop()!, "utf8") <= 140, "UTF-8 filename capped safely below NAME_MAX");
+  assert.equal(readFileSync(downloaded.path).toString("utf8"), "PDF-content-123");
+  assert.equal(downloaded.size, payload.length);
+  if (process.platform !== "win32") assert.equal(statSync(downloaded.path).mode & 0o777, 0o600);
+
+  // uninstall keeps downloaded Gmail attachments on disk (never deletes user files automatically)
+  await env.accounts.uninstall(fakeCtx().ctx as never, { purge: false, logout: false });
+  assert.equal(existsSync(downloaded.path), true, "downloaded Gmail attachments stay on disk after uninstall");
+
+  // Symlinked downloads directory is refused
+  const symEnv = setupEnv({
+    config: { version: 1, accounts: [{ provider: "gmail", account: "default", permissions: ["read"], clientId: CLIENT_ID }] },
+    env: { PI_MESSAGING_GMAIL_CLIENT_SECRET: CLIENT_SECRET },
+    fetch: async () => new Response(JSON.stringify({ size: 2, data: Buffer.from("ok").toString("base64url") }), { status: 200 }),
+  });
+  await tokenStore(join(symEnv.agentDir, SECRETS_DIR)).write("default", {
+    clientId: CLIENT_ID,
+    refreshToken: "rt-1",
+    accessToken: "at-1",
+    expiresAt: Date.now() + 3600_000,
+  });
+  const target = mkdtempSync(join(tmpdir(), "pmb-dl-sym-"));
+  symlinkSync(target, join(symEnv.agentDir, DOWNLOADS_DIR));
+  await assert.rejects(
+    () => symEnv.accounts.call!(fakeCtx().ctx as never, "default", "download_attachment", { messageId: "m1", attachmentId: "att1", filename: "a.txt" }),
+    /not a folder/,
+  );
 });

@@ -10,6 +10,7 @@ export const OPERATIONS = ["read", "send", "draft", "mark_read", "labels"] as co
 // The bridges' instance-name rule: an account name is also a whatsapp-mcp/tg-mcp instance.
 const ACCOUNT_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const BRIDGE_PROVIDERS = ["whatsapp", "telegram"];
+const NOTIFY_PROVIDERS = ["whatsapp", "telegram", "gmail"];
 const REQUIRED_KEYS = ["account", "permissions", "provider"];
 const OPTIONAL_KEYS = ["label", "readFrom", "clientId", "notifications", "notifyFrom"];
 // Configs written before the send allowlist was removed; the field is dropped on load.
@@ -396,11 +397,11 @@ function accountProblem(value: unknown): string | undefined {
       ((value.provider === "gmail" && isGoogleClientId(value.clientId)) || (value.provider === "asana" && isAsanaClientId(value.clientId)));
     if (!valid) return "clientId must be a Google OAuth Client ID (Gmail) or Asana Client ID (Asana)";
   }
-  if (value.notifications !== undefined && (typeof value.notifications !== "boolean" || !BRIDGE_PROVIDERS.includes(value.provider as string))) {
-    return "notifications must be true or false, for WhatsApp and Telegram accounts only";
+  if (value.notifications !== undefined && (typeof value.notifications !== "boolean" || !NOTIFY_PROVIDERS.includes(value.provider as string))) {
+    return "notifications must be true or false, for WhatsApp, Telegram and Gmail accounts only";
   }
-  if (value.notifyFrom !== undefined && (!isStringList(value.notifyFrom) || !BRIDGE_PROVIDERS.includes(value.provider as string))) {
-    return "notifyFrom must be a list of non-empty strings, for WhatsApp and Telegram accounts only";
+  if (value.notifyFrom !== undefined && (!isStringList(value.notifyFrom) || !NOTIFY_PROVIDERS.includes(value.provider as string))) {
+    return "notifyFrom must be a list of non-empty strings, for WhatsApp, Telegram and Gmail accounts only";
   }
   return undefined;
 }

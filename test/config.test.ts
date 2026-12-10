@@ -71,7 +71,6 @@ test("rejects anything unexpected", async () => {
     { version: 1, accounts: [{ provider: "asana", account: "default", permissions: ["read"], clientId: "1234567890-abc.apps.googleusercontent.com" }] },
     { version: 1, accounts: [{ provider: "asana", account: "default", permissions: ["read"], clientId: "123" }] },
     { version: 1, accounts: [{ provider: "asana", account: "default", permissions: ["read"], clientId: "not-digits" }] },
-    { version: 1, accounts: [{ provider: "gmail", account: "default", permissions: ["read"], notifications: true }] },
     { version: 1, accounts: [{ provider: "asana", account: "default", permissions: ["read"], notifications: true }] },
     { version: 1, accounts: [{ provider: "whatsapp", account: "default", permissions: ["read"], notifications: "yes" }] },
   ];
@@ -339,19 +338,20 @@ test("withInstanceLock serializes two Pi profiles (distinct agent dirs) on one p
   );
 });
 
-test("notifyFrom is a list of chat IDs for WhatsApp and Telegram accounts only", async () => {
+test("notifyFrom is a list of conversation IDs for WhatsApp, Telegram and Gmail accounts only", async () => {
   const path = configPath(dir());
   const cfg: Config = {
     version: 1,
     accounts: [
       { provider: "telegram", account: "default", permissions: ["read"], notifications: true, notifyFrom: ["-200", "100"] },
       { provider: "whatsapp", account: "default", permissions: ["read"], notifyFrom: ["120363@g.us"] },
+      { provider: "gmail", account: "default", permissions: ["read"], notifications: true, notifyFrom: ["1a25b4aef756dcf2"] },
     ],
   };
   await saveConfig(path, cfg);
   assert.deepEqual(await loadConfig(path), cfg);
   for (const bad of [
-    { provider: "gmail", account: "default", permissions: ["read"], notifyFrom: ["t1"] },
+    { provider: "asana", account: "default", permissions: ["read"], notifyFrom: ["12345"] },
     { provider: "telegram", account: "default", permissions: ["read"], notifyFrom: "-200" },
     { provider: "telegram", account: "default", permissions: ["read"], notifyFrom: [""] },
   ]) {

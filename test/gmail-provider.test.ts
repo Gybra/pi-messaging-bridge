@@ -238,3 +238,55 @@ test("markRead modifies thread or verified message labels", async () => {
 
   await assert.rejects(() => gmail.markRead!(call, { conversationId: "t1", messageId: "m-wrong" }), /does not belong/);
 });
+
+test("downloadAttachment verifies thread membership, resolves stable partId even when Gmail rotates attachmentId, and calls download_attachment", async () => {
+  let getCount = 0;
+  const { call, calls } = recorder((tool, args) => {
+    if (tool === "get_message") {
+      getCount++;
+      if (args.messageId === "m-other-thread") return { id: "m-other-thread", threadId: "t-other", payload: {} };
+      if (args.messageId === "m-multi") {
+        return {
+          id: "m-multi",
+          threadId: "t1",
+          payload: {
+            mimeType: "multipart/mixed",
+            parts: [
+              { partId: "1", filename: "a.pdf", mimeType: "application/pdf", body: { attachmentId: `att-1-v${getCount}`, size: 100 } },
+              { partId: "2", filename: "b.png", mimeType: "image/png", body: { attachmentId: `att-2-v${getCount}`, size: 200 } },
+            ],
+          },
+        };
+      }
+      return {
+        id: "m-one",
+        threadId: "t1",
+        payload: {
+          mimeType: "multipart/mixed",
+          parts: [{ partId: "1", filename: "report.pdf", mimeType: "application/pdf", body: { attachmentId: "att-only", size: 42 } }],
+        },
+      };
+    }
+    return { path: "/tmp/downloads/att-only-report.pdf", name: args.filename, mime: args.mime, size: 42 };
+  });
+
+  // Single attachment works without passing attachmentId
+  const single = await gmail.downloadAttachment!(call, { conversationId: "t1", messageId: "m-one" });
+  assert.deepEqual(single, { path: "/tmp/downloads/att-only-report.pdf", name: "report.pdf", mime: "application/pdf", size: 42 });
+  assert.deepEqual(calls[1], {
+    tool: "download_attachment",
+    args: { threadId: "t1", messageId: "m-one", attachmentId: "att-only", filename: "report.pdf", mime: "application/pdf" },
+  });
+
+  // Multiple attachments require attachmentId; stable partId ("2") resolves to the fresh rotated attachmentId
+  await assert.rejects(() => gmail.downloadAttachment!(call, { conversationId: "t1", messageId: "m-multi" }), /multiple attachments/);
+  const second = await gmail.downloadAttachment!(call, { conversationId: "t1", messageId: "m-multi", attachmentId: "2" });
+  assert.equal(second.name, "b.png");
+  assert.equal(calls.at(-1)!.args.attachmentId, `att-2-v${getCount}`, "uses fresh attachmentId from get_message");
+
+  // Unknown attachmentId rejected
+  await assert.rejects(() => gmail.downloadAttachment!(call, { conversationId: "t1", messageId: "m-multi", attachmentId: "att-missing" }), /not found/);
+
+  // Message from a different thread is rejected before download_attachment runs
+  await assert.rejects(() => gmail.downloadAttachment!(call, { conversationId: "t1", messageId: "m-other-thread" }), /does not belong/);
+});

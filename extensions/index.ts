@@ -14,6 +14,7 @@ import { bridgeDataDir, loadBridgeToken } from "../src/bridges/whatsapp/paths.ts
 import { createTelegramAccounts } from "../src/bridges/telegram/accounts.ts";
 import { createAsanaAccounts } from "../src/asana/accounts.ts";
 import { createGmailAccounts } from "../src/gmail/accounts.ts";
+import { createGmailPoller } from "../src/gmail/notifications.ts";
 import { createSessionSigner as createTelegramSigner } from "../src/bridges/telegram/approval.ts";
 import { bridgeStatus as telegramStatus } from "../src/bridges/telegram/bridge-cli.ts";
 import { createBridgeClient as createTelegramClient } from "../src/bridges/telegram/bridge-client.ts";
@@ -44,7 +45,7 @@ import { createRegistry } from "../src/registry.ts";
 import { registerTools } from "../src/tools.ts";
 import type { BridgeAccounts, ConfigAccess } from "../src/types/bridges.ts";
 import type { Config } from "../src/types/config.ts";
-import type { BridgeEndpoint, Notifier, NotifyProvider } from "../src/types/notifications.ts";
+import type { BridgeEndpoint, GmailPoller, Notifier, NotifyProvider } from "../src/types/notifications.ts";
 import type { FacadeCallContext, Provider, ProviderId } from "../src/types/provider.ts";
 import type { BridgeRelease } from "../src/types/whatsapp.ts";
 
@@ -441,6 +442,8 @@ type Deps = {
   bridges(pi: ExtensionAPI, access: ConfigAccess): BridgeAccounts[];
   /** Resolves a bridge's loopback port and API token for push notifications; omitted in tests that do not test notifications. */
   connectEvents?(provider: NotifyProvider, account: string, config: Config, signal?: AbortSignal): Promise<BridgeEndpoint>;
+  /** Poll interval for Gmail notifications (defaults to 5 minutes; shortened in tests). */
+  gmailPollIntervalMs?: number;
   /** A lock file beside a bridge instance's data directory, shared by every Pi profile of this OS user; omitted in tests. */
   instanceLockPath?(provider: ProviderId, account: string): string | undefined;
 };
@@ -534,6 +537,19 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
         beforeRead: () => syncNotificationsFromDisk(),
       })
     : undefined;
+  const gmailPoller: GmailPoller = createGmailPoller({
+    call: (account, tool, args, signal) => {
+      const manager = bridges.find((b) => b.provider === "gmail");
+      if (!manager?.call || !session) return Promise.reject(new Error("Gmail is not configured."));
+      return manager.call(session, account, tool, args, signal);
+    },
+    emit: (message) => {
+      // Notify-only: never starts a turn, never calls a tool.
+      pi.sendMessage(message, { triggerTurn: false });
+    },
+    beforeRead: () => syncNotificationsFromDisk(),
+    intervalMs: deps.gmailPollIntervalMs,
+  });
   // Calls made by the messaging_* tools (carrying dispatch-time readFrom context for single-conversation writes).
   const facadeCalls = new Map<string, FacadeCallContext>();
   const registry = createRegistry(deps.providers, {
@@ -546,25 +562,44 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
 
   function syncNotifications(source: Config = config): void {
     notifyConfig = source;
-    if (!notifier || !session) return;
-    const targets = source.accounts
+    if (!session) return;
+    if (notifier) {
+      const targets = source.accounts
+        .filter(
+          (a): a is typeof a & { provider: NotifyProvider } =>
+            (a.provider === "whatsapp" || a.provider === "telegram") &&
+            a.notifications === true &&
+            a.permissions.includes("read") &&
+            !managedElsewhere.has(a.provider) &&
+            Boolean(source.bridges?.[a.provider]),
+        )
+        .map((a) => ({
+          provider: a.provider,
+          account: a.account,
+          label: a.label,
+          // The notifier reads and notifies only within this scope: Read only from, narrowed by Notify only from.
+          readFrom: notificationScope(a),
+          bridgePath: source.bridges?.[a.provider],
+        }));
+      notifier.sync(targets);
+    }
+    const gmailBridge = bridges.find((b) => b.provider === "gmail");
+    const gmailTargets = source.accounts
       .filter(
-        (a): a is typeof a & { provider: NotifyProvider } =>
-          (a.provider === "whatsapp" || a.provider === "telegram") &&
+        (a): a is typeof a & { provider: "gmail" } =>
+          a.provider === "gmail" &&
           a.notifications === true &&
           a.permissions.includes("read") &&
-          !managedElsewhere.has(a.provider) &&
-          Boolean(source.bridges?.[a.provider]),
+          Boolean(gmailBridge?.call) &&
+          (gmailBridge?.usable?.(a.account) ?? true),
       )
       .map((a) => ({
-        provider: a.provider,
+        provider: "gmail" as const,
         account: a.account,
         label: a.label,
-        // The notifier reads and notifies only within this scope: Read only from, narrowed by Notify only from.
         readFrom: notificationScope(a),
-        bridgePath: source.bridges?.[a.provider],
       }));
-    notifier.sync(targets);
+    gmailPoller.sync(gmailTargets);
   }
 
   /**
@@ -574,12 +609,12 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   let diskSyncInFlight: Promise<void> | undefined;
   let diskSyncDirty = false;
   function syncNotificationsFromDisk(): Promise<void> {
-    if (!notifier || !session) return Promise.resolve();
+    if (!session) return Promise.resolve();
     diskSyncDirty = true;
     if (!diskSyncInFlight) {
       diskSyncInFlight = (async () => {
         try {
-          while (diskSyncDirty && notifier && session) {
+          while (diskSyncDirty && session) {
             diskSyncDirty = false;
             try {
               const snap = await loadConfigSnapshot(file);
@@ -598,7 +633,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   }
 
   function startConfigWatcher(): void {
-    if (!notifier || configWatcher) return;
+    if (configWatcher) return;
     const targetName = basename(file);
     try {
       configWatcher = watch(dirname(file), (_event, name) => {
@@ -761,6 +796,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     configWatcher?.close();
     configWatcher = undefined;
     notifier?.stop();
+    gmailPoller.stop();
     session = undefined;
     for (const bridge of bridges) await bridge.shutdown(event.reason);
   });
@@ -785,7 +821,11 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
         return problem;
       };
       const notificationStatus = (provider: Provider["id"], account: string) =>
-        notifier && (provider === "whatsapp" || provider === "telegram") ? notifier.status(provider, account) : undefined;
+        provider === "gmail"
+          ? gmailPoller.status(account)
+          : notifier && (provider === "whatsapp" || provider === "telegram")
+            ? notifier.status(provider, account)
+            : undefined;
       const restartNotifications = (provider: Provider["id"], account: string) => {
         if (notifier && (provider === "whatsapp" || provider === "telegram")) notifier.retry(provider, account);
       };

@@ -2,7 +2,7 @@
 
 *One safe messaging layer for Pi agents: WhatsApp, Telegram, Gmail and Asana.*
 
-> **Status: 0.5.** WhatsApp, Telegram, Gmail (direct Gmail REST API v1, full threads and direct thread replies) and Asana work, with several accounts each, plus optional in-session push notifications for WhatsApp and Telegram (macOS and Linux; no polling) with per-chat notification filters and a recent-chats picker.
+> **Status: 0.5.** WhatsApp, Telegram, Gmail (direct Gmail REST API v1: full threads, direct thread replies, attachment downloads, and opt-in 5-minute polling notifications) and Asana work, with several accounts each, plus optional in-session push notifications for WhatsApp and Telegram (macOS and Linux; no polling) with per-chat notification filters and a recent-chats picker.
 
 Read and search your work conversations from [Pi](https://pi.dev) through one set of tools, and send messages or emails only after you approve each one inside Pi's terminal.
 
@@ -32,10 +32,11 @@ What each provider supports today:
 | List conversations | ✅ | ✅ (with unread counts) | ✅ threads, with Gmail search operators and unread only | ✅ incomplete assigned tasks, object search, and unread Inbox notifications |
 | Read and search messages | ✅ (history stored by the bridge) | ✅ (asks Telegram; reading a chat marks it read, as Telegram's terms require) | ✅ (full threads via `threads.get`, Gmail search operators via `messages.list`) | ✅ task description + human comments; full-text `search_tasks` (Premium) with `search_objects` fallback |
 | Find contacts | ✅ | ✅ | Not supported | ✅ workspace users (`search_objects`) |
-| Download received files | ✅ | ✅ | Planned | Planned |
+| Download received files | ✅ | ✅ | ✅ (saved to `~/.pi/agent/pi-messaging-bridge-downloads/gmail/<account>/`) | Planned |
 | Send | ✅ text or a file from the bridge's outbox, with approval | ✅ the same | ✅ plain-text new emails and thread replies (`In-Reply-To`/`References`), with approval. No attachments, HTML or signature | ✅ plain-text comments on a task, with approval (live `add_comment` delivery not yet manually verified); every other Asana write is blocked |
 | Drafts | Not supported | Not supported | ✅ new emails and thread replies, with approval; you send them from Gmail | Not supported |
 | Mark as read, labels | Not supported | Not supported | ✅ mark threads or messages read (`messaging_mark_read`; marking a single message also needs `read` for the thread check; adding `TRASH`/`SPAM` is blocked) | Planned (`mark_read` for Inbox notifications; Asana has no labels) |
+| In-session notifications | ✅ opt-in push from local bridge (macOS/Linux, no polling) | ✅ opt-in push from local bridge (macOS/Linux, no polling) | ✅ opt-in polling every 5 minutes (unread Inbox: sender, subject and snippet) | Not supported |
 
 ## Accounts
 
@@ -114,7 +115,7 @@ The tools are in Pi's codemode namespace `messaging`. The raw tools of each acco
 
 ## Commands
 
-- `/messaging` connects and disconnects accounts, shows their status and chooses, per account, what the model may do (read, send, drafts, mark as read, labels), opt-in in-session push notifications for WhatsApp/Telegram (macOS and Linux only; notifications fail closed without polling on unsupported platforms), and, optionally, the only conversations it may read; it also uninstalls the package. Only you can change this; no tool can.
+- `/messaging` connects and disconnects accounts, shows their status and chooses, per account, what the model may do (read, send, drafts, mark as read, labels), opt-in in-session notifications (push from the local bridge on macOS/Linux for WhatsApp/Telegram; 5-minute unread Inbox polling for Gmail), and, optionally, the only conversations it may read; it also uninstalls the package. Only you can change this; no tool can.
 
 ## Development
 

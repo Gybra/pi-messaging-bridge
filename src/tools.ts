@@ -134,9 +134,13 @@ const SPECS: Spec[] = [
     capability: "downloadAttachment",
     permissions: ["read"],
     parameters: { provider, account, conversationId: Type.String(), messageId: Type.String(), attachmentId: Type.Optional(Type.String()) },
-    async run(target, call, p) {
+    async run(target, call, p, current) {
       const conversationId = requireReadable(target, String(p.conversationId));
-      const file = await target.provider.downloadAttachment!(call, { conversationId, messageId: String(p.messageId), attachmentId: str(p.attachmentId) });
+      const checked = Object.assign(
+        async (tool: string, args: Record<string, unknown>) => (requireReadable(current(), conversationId), call(tool, args)),
+        { server: call.server, restricted: call.restricted },
+      );
+      const file = await target.provider.downloadAttachment!(checked, { conversationId, messageId: String(p.messageId), attachmentId: str(p.attachmentId) });
       return untrusted(source(target), file);
     },
   },

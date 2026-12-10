@@ -8,23 +8,23 @@ Legend: ✅ supported and reliable today · 🟡 technically possible, not suppo
 
 | | WhatsApp | Telegram | Gmail | Asana |
 |---|---|---|---|---|
-| Backend (MVP) | whatsapp-mcp, one instance per account, managed by this package | tg-mcp, one instance per account, managed by this package | Official Gmail MCP server | Official Asana MCP server (V2) |
+| Backend | whatsapp-mcp, one instance per account, managed by this package | tg-mcp, one instance per account, managed by this package | Direct Gmail REST API v1 (no MCP server) | Official Asana MCP server (V2) |
 | API kind | Unofficial (whatsmeow, multi-device) | Official MTProto API, third-party client (gotd) | Official | Official |
-| Identity | Personal account, linked device | Personal account (user session) | User's Google account, user's own OAuth client | User's Asana account, user's own MCP app |
-| Auth | QR pairing | QR or phone + code + 2FA, user's `api_id`/`api_hash` | OAuth 2.0 (Personal mode or Internal/External client) | OAuth 2.0 (pre-registered MCP app) |
-| Session persistence | Bridge SQLite (0600) | Bridge SQLite (0600) | Pi `mcp-auth.json` (0600), auto-refresh | Pi `mcp-auth.json` (0600), auto-refresh |
-| Multi-account | ✅ one bridge instance per account (`--instance`) | ✅ one bridge instance per account (`--instance`) | ✅ one MCP server per mailbox | ✅ one MCP server per workspace |
-| History | ✅ local store, from link time + WhatsApp history sync | ✅ full server history | ✅ full mailbox | ✅ task description and comments |
-| New-message notifications | ✅ opt-in in-session push (`GET /api/events`, notify-only, no polling) | ✅ opt-in in-session push (`GET /api/events`, notify-only, no polling; previews via `get_chat` never mark chats read) | Planned: poll `history.list` every 5 min (own sign-in, metadata scope); not part of the Gmail MCP server | None |
-| Search | ✅ substring over local store | ✅ server-side, per chat or global | ✅ Gmail query syntax (`search_threads`) | ✅ `search_tasks` (Premium) or `search_objects` |
+| Identity | Personal account, linked device | Personal account (user session) | User's Google account, user's own OAuth Desktop client | User's Asana account, user's own MCP app |
+| Auth | QR pairing | QR or phone + code + 2FA, user's `api_id`/`api_hash` | Loopback OAuth 2.0 + PKCE (`gmail.modify`) | OAuth 2.0 (pre-registered MCP app) |
+| Session persistence | Bridge SQLite (0600) | Bridge SQLite (0600) | `~/.pi/agent/pi-messaging-bridge-gmail/<account>.token.json` (0600), auto-refresh | Pi `mcp-auth.json` (0600), auto-refresh |
+| Multi-account | ✅ one bridge instance per account (`--instance`) | ✅ one bridge instance per account (`--instance`) | ✅ one OAuth token + REST client per mailbox | ✅ one MCP server per workspace |
+| History | ✅ local store, from link time + WhatsApp history sync | ✅ full server history | ✅ full mailbox (full threads via `threads.get`) | ✅ task description and comments |
+| New-message notifications | ✅ opt-in in-session push (`GET /api/events`, notify-only, no polling) | ✅ opt-in in-session push (`GET /api/events`, notify-only, no polling; previews via `get_chat` never mark chats read) | ✅ opt-in in-session polling every 5 min (unread Inbox: sender, subject and snippet via `format=metadata`, notify-only) | None |
+| Search | ✅ substring over local store | ✅ server-side, per chat or global | ✅ Gmail query syntax (`messages.list`) | ✅ `search_tasks` (Premium) or `search_objects` |
 | Unread | ❌ not tracked | ✅ `unread_count` per chat | ✅ `is:unread` / `UNREAD` label | ✅ Inbox notifications (`get_notifications`, `is_read`) |
-| Mark as read | ❌ | 🟡 implicit when reading latest messages (Telegram ToS) | ✅ remove `UNREAD` via `update_message_labels` | ❌ |
+| Mark as read | ❌ | 🟡 implicit when reading latest messages (Telegram ToS) | ✅ remove `UNREAD` via `threads.modify` / `messages.modify` | ❌ |
 | Threads | ❌ (quoted replies not exposed) | 🟡 `reply_to_message_id` read; forum topics read-only | ✅ native threads | ❌ (comments are flat) |
-| Send / reply | ✅ text, file, voice; signed approval | ✅ text, file, voice; signed approval; no reply-to | 🟡 send (S7: only to the sender's own address; other addresses needed form elicitation); ✅ drafts, including replies in a thread | ✅ any write, including comments (no scopes). Package policy: comments only, each reviewed; every other write blocked |
-| Attachments in | ✅ `download_media` to private folder | ✅ `download_media` | ❌ download not in MCP server (metadata only) | 🟡 later |
-| Attachments out | ✅ from `outbox/`, frozen bytes | ✅ from `outbox/`, frozen bytes | ✅ `attachments` field, 25 MB total | ❌ |
-| Labels / organisation | ❌ | 🟡 archived flag only | ✅ labels, filters, trash, spam | ❌ (projects, sections and tags read as task data) |
-| Main limits | Passkey-locked accounts unsupported; device unlinked after long offline | Forum groups not sendable; ToS §1.5 on AI | Some MCP tools "rolling out"; no attachment download | No scopes: every write must be blocked by this package; search needs Premium |
+| Send / reply | ✅ text, file, voice; signed approval | ✅ text, file, voice; signed approval; no reply-to | ✅ plain-text new emails, direct thread replies (`In-Reply-To`/`References`) and drafts, each reviewed in TUI | ✅ any write, including comments (no scopes). Package policy: comments only, each reviewed; every other write blocked |
+| Attachments in | ✅ `download_media` to private folder | ✅ `download_media` | ✅ `users.messages.attachments.get` to private downloads folder | 🟡 later |
+| Attachments out | ✅ from `outbox/`, frozen bytes | ✅ from `outbox/`, frozen bytes | ❌ blocked (plain-text only) | ❌ |
+| Labels / organisation | ❌ | 🟡 archived flag only | ✅ `modify_thread_labels` / `modify_message_labels` (`TRASH`/`SPAM` blocked) | ❌ (projects, sections and tags read as task data) |
+| Main limits | Passkey-locked accounts unsupported; device unlinked after long offline | Forum groups not sendable; ToS §1.5 on AI | Testing-mode External OAuth apps expire refresh tokens after 7 days; no outbound attachments or HTML | No scopes: every write must be blocked by this package; search needs Premium |
 | Suspension risk | **High** (unofficial client, ToS) | Low–medium (own credentials; abuse → API ban) | Low (official) | Low (official) |
 | Dependency licenses | MIT + MPL-2.0 + GPL-3.0 (binary, separate process) | MIT | none (remote service) | none (remote service) |
 | Integration complexity | **Low** (already built) | **Low** (already built) | Medium (Cloud project, OAuth client, verification rules) | Low–medium (app registration, OAuth, story normalization) |
@@ -62,8 +62,8 @@ Two different products must stay separate:
 
 ## Gmail
 
-- **Libraries:** official REST API; Node client `@googleapis/gmail` (Apache-2.0) + `google-auth-library`. The `googleapis` monolith (246 MB) is rejected.
-- **Backend:** official Gmail MCP server (`https://gmailmcp.googleapis.com/mcp/v1`), one Pi MCP server per mailbox (`gmail`, `gmail-<account>`), registered by this package with the account's Client ID and its secret: `${PI_MESSAGING_GMAIL[_<ACCOUNT>]_CLIENT_SECRET}` when that variable is set, otherwise the secret imported from Google's downloaded client file, kept with its Client ID in a private file and passed as a literal in Pi's in-memory registration.
+- **Backend:** direct Gmail REST API v1 (`https://gmail.googleapis.com/gmail/v1/users/me`) using built-in `fetch` (zero extra runtime dependencies), one OAuth token + client per mailbox. Replaced Google's Gmail MCP server in `0.5.4` because the MCP server blocked `get_thread` and external `send_message` behind unsupported form elicitation (`-32021`) and lacked attachment downloads.
+- **Auth & secrets:** loopback OAuth 2.0 + PKCE (`127.0.0.1`) with the user's own Google OAuth Desktop client (`gmail.modify` scope). Client Secret from `${PI_MESSAGING_GMAIL[_<ACCOUNT>]_CLIENT_SECRET}` or `~/.pi/agent/pi-messaging-bridge-gmail/<account>.json` (0600); refresh/access tokens in `~/.pi/agent/pi-messaging-bridge-gmail/<account>.token.json` (0600, bound to `clientId`), revoked and deleted on disconnect and uninstall.
 - **OAuth options:**
 
 | Client setup | Verification | Refresh token lifetime | Fit |
@@ -73,13 +73,8 @@ Two different products must stay separate:
 | External, "Testing" | None (test users only) | **7 days** | ❌ re-login weekly |
 | External, "In production", public | Restricted-scope verification + possibly CASA assessment | Long-lived | Only for a future hosted/public client; avoided by "bring your own client" |
 
-- **Scopes required by the MCP server:** `gmail.readonly`, `gmail.compose`, `gmail.modify` (all **restricted**), `gmail.settings.basic` only for filters. There is no read-only install path through the MCP server: the read-only default must be enforced by this package. With the SDK fallback a true read-only grant (`gmail.readonly`) is possible.
-- **Offline access:** Google documents that Web clients need `access_type=offline` or the `offline_access` scope to avoid hourly re-sign-in. A Desktop (Personal mode) client signed in through Pi worked for reads, a draft and a send (S2, 2026-12-09); that the sign-in survives one hour and a Pi restart is **still being checked**.
-- **Model fit:** Gmail is not a chat. Conversation = **thread**, message = **email**, participants = From/To/Cc/Bcc, plus subject, labels, drafts. The common model keeps these as Gmail-specific fields instead of flattening them.
-- **Limits:** 25 MB total attachments per send; no attachment download in the MCP server (fallback needed: `users.messages.attachments.get`); some MCP tools are still rolling out; quota 250 units/user/second (REST).
-- **Distribution:** any future public OAuth client would require Google verification. Keeping "each user brings their own client" avoids it and matches the tg-mcp rule that API credentials belong to each user.
-- **Reliable today:** search, read one message, drafts, send, reply, forward, labels, unread/read. **Not usable from Pi:** `get_thread`, which requires an MCP confirmation (form elicitation, error -32021) that Pi does not support, in every format; `create_draft` asks for none (S2); `send_message` asked for none to the sender's own address and for form elicitation to another address (S7, one personal account; Google's policies may differ). **Not supported in MCP:** attachment download.
-- **This package (0.2+):** threads from `search_threads` (which lists up to five message IDs per thread, with `messageCount`) and messages from `get_message`; a thread is read with the IDs found for that mailbox in the same Pi process, and a partial thread is reported as such. Since 0.4, a reply in a thread is a draft only (`create_draft` with `replyToMessageId`, by default the newest known message of a thread found in the session, after checking with `METADATA_ONLY` that it still belongs to that thread; quoting needs the read permission and goes through `messaging_send` only): Gmail quotes the answered message below the text, so the review warns and the user sends the draft from Gmail. `replyThreadId` and replies on `send_message` stay blocked. A send Google holds for elicitation is reported with the advice to create a draft. Sends and drafts are plain text only (`to` required, plain addresses, no `htmlBody`, attachments, signature or `draftId`), each one reviewed. `mark_read` (`messaging_mark_read`, removing `UNREAD` via `unlabel_thread` for a thread, or `update_message_labels` for a single message which also needs `read` for the thread-membership check) and `labels` (`label_thread`, `unlabel_thread`, `update_message_labels`, blocking `TRASH`/`SPAM` additions; removing `UNREAD` alongside other labels requires both `mark_read` and `labels`) are opt-in per account. Attachments, `reply`, `forward`, `update_draft`, `trash_*`, `*_spam`, creating/deleting labels and filters remain hidden and blocked.
+- **Model fit:** Gmail is not a chat. Conversation = **thread**, message = **email**, participants = From/To/Cc/Bcc, plus subject, labels, drafts.
+- **Capabilities:** full threads (`threads.get`), Gmail search operators (`messages.list`), plain-text new emails, direct thread replies (`In-Reply-To`/`References` + `threadId`, trimmed per RFC 5322 §3.6.4) and drafts (each reviewed in Pi's TUI with verified mailbox address), `mark_read` and `labels` (`TRASH`/`SPAM` additions blocked), inbound attachment download (`users.messages.attachments.get` into `~/.pi/agent/pi-messaging-bridge-downloads/gmail/<account>/`), and opt-in 5-minute unread Inbox polling notifications (`format=metadata`). Outbound attachments and HTML remain blocked.
 
 ## Asana
 
