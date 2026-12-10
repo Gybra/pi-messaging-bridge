@@ -80,41 +80,41 @@ export async function newestClientFile(dir: string): Promise<string | undefined>
   return dated.filter((d) => d !== undefined).sort((a, b) => b.time - a.time)[0]?.path;
 }
 
+/** Whether the folder is missing or a real folder: never act through a link put in its place. */
+export async function isSafeDir(dir: string): Promise<boolean> {
+  const info = await lstat(dir).catch(() => undefined);
+  return info === undefined || info.isDirectory();
+}
+
+/** Writes JSON to a private 0600 file inside a 0700 folder via exclusive temp file + atomic rename. */
+export async function writePrivateJson(dir: string, filePath: string, value: unknown): Promise<void> {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const info = await lstat(dir);
+  if (!info.isDirectory()) throw new Error(`${shownPath(dir)} is not a folder`);
+  await chmod(dir, 0o700);
+  const tmp = `${filePath}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    await writeFile(tmp, JSON.stringify(value), { mode: 0o600, flag: "wx" });
+    await rename(tmp, filePath);
+  } catch (error) {
+    await rm(tmp, { force: true });
+    throw error;
+  }
+}
+
 /** Keeps each account's Client ID and Secret, so a secret is only used with its own Client ID. */
 export function secretStore(dir: string, isClientId: (value: string) => boolean = isGoogleClientId) {
   const file = (account: string) => join(dir, `${account}.json`);
   const validPair = (value: { clientId?: unknown; clientSecret?: unknown }): value is Client =>
     typeof value.clientId === "string" && isClientId(value.clientId) && typeof value.clientSecret === "string" && CLIENT_SECRET.test(value.clientSecret);
 
-  /** Whether the folder is missing or a real folder: never act through a link put in its place. */
-  async function safeDir(): Promise<boolean> {
-    const info = await lstat(dir).catch(() => undefined);
-    return info === undefined || info.isDirectory();
-  }
-
   async function read(account: string): Promise<Client | undefined> {
-    if (!(await safeDir())) return undefined;
+    if (!(await isSafeDir(dir))) return undefined;
     try {
       const value = (await readSmallJson(file(account), MAX_CLIENT_FILE)) as { clientId?: unknown; clientSecret?: unknown } | null;
       return value && validPair(value) ? { clientId: value.clientId, clientSecret: value.clientSecret } : undefined;
     } catch {
       return undefined;
-    }
-  }
-
-  /** Writes the pair under a fresh name, created exclusively and readable only by the user, then renames it. */
-  async function write(account: string, client: Client): Promise<void> {
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    const info = await lstat(dir);
-    if (!info.isDirectory()) throw new Error(`${shownPath(dir)} is not a folder`);
-    await chmod(dir, 0o700);
-    const tmp = `${file(account)}.${randomBytes(6).toString("hex")}.tmp`;
-    try {
-      await writeFile(tmp, JSON.stringify(client), { mode: 0o600, flag: "wx" });
-      await rename(tmp, file(account));
-    } catch (error) {
-      await rm(tmp, { force: true });
-      throw error;
     }
   }
 
@@ -125,9 +125,9 @@ export function secretStore(dir: string, isClientId: (value: string) => boolean 
       return saved?.clientId === clientId ? saved.clientSecret : undefined;
     },
     read,
-    write,
+    write: (account: string, client: Client) => writePrivateJson(dir, file(account), client),
     async remove(account: string): Promise<void> {
-      if (!(await safeDir())) throw new Error(`${shownPath(dir)} is not a folder`);
+      if (!(await isSafeDir(dir))) throw new Error(`${shownPath(dir)} is not a folder`);
       await rm(file(account), { force: true });
     },
     removeAll: () => rm(dir, { recursive: true, force: true }),

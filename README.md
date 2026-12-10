@@ -64,6 +64,8 @@ If you prefer an environment variable, set `PI_MESSAGING_GMAIL_CLIENT_SECRET` (o
 
 Disconnecting a mailbox forgets its Client ID, revokes its OAuth token with Google (best-effort), and deletes both the saved Client Secret and token file; you can also verify revocation at [myaccount.google.com/connections](https://myaccount.google.com/connections). A secret in your shell profile stays there until you remove it.
 
+**Upgrading from an earlier version that used Gmail MCP?** Run `/mcp logout gmail` (and `/mcp logout gmail-…` for other accounts, or revoke access at [myaccount.google.com/connections](https://myaccount.google.com/connections)) to clear the old Pi MCP token, then open `/messaging` › Gmail › **Check the setup** and press Enter to reuse your saved OAuth client and sign in via the browser.
+
 ### Asana
 
 Asana uses Asana's official MCP server V2 (`https://mcp.asana.com/v2/mcp`), signed in through Pi with an **Asana MCP** app you create in your own Asana Developer Console; nothing is shared with this package's author.

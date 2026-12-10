@@ -6,6 +6,29 @@ import type { GmailClient, GmailFetch } from "../types/gmail.ts";
 
 const GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
 const REFRESH_SKEW_MS = 60_000;
+const REQUEST_TIMEOUT_MS = 30_000;
+
+const withTimeout = (signal?: AbortSignal) => (signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS));
+
+function listQuery(args: Record<string, unknown>): URLSearchParams {
+  const query = new URLSearchParams();
+  if (typeof args.q === "string" && args.q) query.set("q", args.q);
+  if (typeof args.maxResults === "number") query.set("maxResults", String(args.maxResults));
+  if (typeof args.pageToken === "string" && args.pageToken) query.set("pageToken", args.pageToken);
+  return query;
+}
+
+function buildMessageRaw(args: Record<string, unknown>): string {
+  return buildRawEmail({
+    to: args.to as string[],
+    cc: args.cc as string[] | undefined,
+    bcc: args.bcc as string[] | undefined,
+    subject: args.subject as string | undefined,
+    body: String(args.body ?? ""),
+    inReplyTo: typeof args.inReplyTo === "string" ? args.inReplyTo : undefined,
+    references: typeof args.references === "string" ? args.references : undefined,
+  });
+}
 
 type GmailApiDeps = {
   getClient(account: string): Promise<GmailClient | undefined>;
@@ -25,7 +48,7 @@ export function createGmailApi(deps: GmailApiDeps) {
   const fetchFn: GmailFetch = deps.fetch ?? fetch;
   const refreshing = new Map<string, Promise<string>>();
 
-  async function getAccessToken(account: string, forceRefresh = false, signal?: AbortSignal): Promise<string> {
+  async function getAccessToken(account: string, forceRefresh = false): Promise<string> {
     const client = await deps.getClient(account);
     if (!client) {
       throw new MessagingError("unavailable", `The gmail account "${account}" has no saved OAuth client. Check /messaging.`);
@@ -42,13 +65,18 @@ export function createGmailApi(deps: GmailApiDeps) {
 
     const promise = (async () => {
       try {
-        const fresh = await refreshAccessToken(client, saved.refreshToken, fetchFn, signal);
-        await deps.tokens.write(account, {
-          ...saved,
-          accessToken: fresh.accessToken,
-          expiresAt: fresh.expiresAt,
-          ...(fresh.refreshToken ? { refreshToken: fresh.refreshToken } : {}),
-        });
+        // Never bind the shared single-flight refresh to one caller's signal.
+        const fresh = await refreshAccessToken(client, saved.refreshToken, fetchFn, AbortSignal.timeout(REQUEST_TIMEOUT_MS));
+        // Re-check disk before writing so a concurrent disconnect or re-sign-in is never overwritten.
+        const current = await deps.tokens.read(account);
+        if (current && current.clientId === saved.clientId && current.refreshToken === saved.refreshToken) {
+          await deps.tokens.write(account, {
+            ...current,
+            accessToken: fresh.accessToken,
+            expiresAt: fresh.expiresAt,
+            ...(fresh.refreshToken ? { refreshToken: fresh.refreshToken } : {}),
+          });
+        }
         return fresh.accessToken;
       } catch (error) {
         const oauthError = (error as { oauthError?: string }).oauthError;
@@ -74,7 +102,7 @@ export function createGmailApi(deps: GmailApiDeps) {
     const url = `${GMAIL_API_BASE}${path}${qs ? `?${qs}` : ""}`;
 
     const run = async (forceRefresh: boolean) => {
-      const token = await getAccessToken(account, forceRefresh, options.signal);
+      const token = await getAccessToken(account, forceRefresh);
       return fetchFn(url, {
         method,
         headers: {
@@ -82,7 +110,7 @@ export function createGmailApi(deps: GmailApiDeps) {
           ...(options.body ? { "Content-Type": "application/json" } : {}),
         },
         ...(options.body ? { body: JSON.stringify(options.body) } : {}),
-        signal: options.signal,
+        signal: withTimeout(options.signal),
       });
     };
 
@@ -105,13 +133,8 @@ export function createGmailApi(deps: GmailApiDeps) {
   /** Executes one internal Gmail operation directly against the Gmail REST API v1. */
   async function call(account: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
     switch (tool) {
-      case "list_threads": {
-        const query = new URLSearchParams();
-        if (typeof args.q === "string" && args.q) query.set("q", args.q);
-        if (typeof args.maxResults === "number") query.set("maxResults", String(args.maxResults));
-        if (typeof args.pageToken === "string" && args.pageToken) query.set("pageToken", args.pageToken);
-        return request(account, "GET", "/threads", { query, signal });
-      }
+      case "list_threads":
+        return request(account, "GET", "/threads", { query: listQuery(args), signal });
       case "get_thread": {
         const threadId = String(args.threadId ?? "");
         const query = new URLSearchParams();
@@ -121,13 +144,8 @@ export function createGmailApi(deps: GmailApiDeps) {
         }
         return request(account, "GET", `/threads/${encodeURIComponent(threadId)}`, { query, signal });
       }
-      case "list_messages": {
-        const query = new URLSearchParams();
-        if (typeof args.q === "string" && args.q) query.set("q", args.q);
-        if (typeof args.maxResults === "number") query.set("maxResults", String(args.maxResults));
-        if (typeof args.pageToken === "string" && args.pageToken) query.set("pageToken", args.pageToken);
-        return request(account, "GET", "/messages", { query, signal });
-      }
+      case "list_messages":
+        return request(account, "GET", "/messages", { query: listQuery(args), signal });
       case "get_message": {
         const messageId = String(args.messageId ?? "");
         const query = new URLSearchParams();
@@ -138,30 +156,12 @@ export function createGmailApi(deps: GmailApiDeps) {
         return request(account, "GET", `/messages/${encodeURIComponent(messageId)}`, { query, signal });
       }
       case "send_message": {
-        const raw = buildRawEmail({
-          to: args.to as string[],
-          cc: args.cc as string[] | undefined,
-          bcc: args.bcc as string[] | undefined,
-          subject: args.subject as string | undefined,
-          body: String(args.body ?? ""),
-          inReplyTo: typeof args.inReplyTo === "string" ? args.inReplyTo : undefined,
-          references: typeof args.references === "string" ? args.references : undefined,
-        });
-        const body: Record<string, unknown> = { raw };
+        const body: Record<string, unknown> = { raw: buildMessageRaw(args) };
         if (typeof args.threadId === "string" && args.threadId) body.threadId = args.threadId;
         return request(account, "POST", "/messages/send", { body, signal });
       }
       case "create_draft": {
-        const raw = buildRawEmail({
-          to: args.to as string[],
-          cc: args.cc as string[] | undefined,
-          bcc: args.bcc as string[] | undefined,
-          subject: args.subject as string | undefined,
-          body: String(args.body ?? ""),
-          inReplyTo: typeof args.inReplyTo === "string" ? args.inReplyTo : undefined,
-          references: typeof args.references === "string" ? args.references : undefined,
-        });
-        const message: Record<string, unknown> = { raw };
+        const message: Record<string, unknown> = { raw: buildMessageRaw(args) };
         if (typeof args.threadId === "string" && args.threadId) message.threadId = args.threadId;
         return request(account, "POST", "/drafts", { body: { message }, signal });
       }

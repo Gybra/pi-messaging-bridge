@@ -30,8 +30,6 @@ export type ToolClass = {
   block?: (args: Record<string, unknown>) => string | undefined;
   /** Argument naming the one conversation the call touches, when there is one. */
   conversationArg?: string;
-  /** Argument naming an existing message whose content a write copies (a quoted reply); outside the facade it is blocked when the read allowlist is set. */
-  quotesArg?: string;
 };
 
 /** Calls one raw tool of the provider's MCP server for the resolved account; returns the tool's structured result. */
@@ -73,7 +71,7 @@ export type Capability = "listConversations" | "getMessages" | "search" | "listC
 export type ResolvedAccount = { provider: Provider; account: string; server: string; settings: AccountSettings };
 
 /** Dispatch-time context carried from a facade tool call into the raw `tool_call` policy hook. */
-export type FacadeCallContext = { conversationId?: string; unverifiedMessage?: boolean };
+export type FacadeCallContext = { conversationId?: string };
 
 export type Registry = {
   /** Every known account: configured ones plus each provider's default account. */

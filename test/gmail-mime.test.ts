@@ -102,3 +102,38 @@ test("buildRawEmail encodes UTF-8 subject, threading headers and rejects header 
   assert.throws(() => buildRawEmail({ to: ["ada@example.com\r\nBcc: evil@example.com"], body: "hi" }), /must not contain line breaks/);
   assert.throws(() => buildRawEmail({ to: ["ada@example.com"], subject: "ok\nInjected: yes", body: "hi" }), /must not contain line breaks/);
 });
+
+test("parseGmailMessage decodes non-UTF-8 charsets (ISO-8859-1 / windows-1252)", () => {
+  // "Caffè è più buono" encoded in ISO-8859-1 (latin1)
+  const latin1Bytes = Buffer.from("Caff\xe8 \xe8 pi\xf9 buono", "latin1");
+  const msg = parseGmailMessage({
+    id: "m102",
+    threadId: "t102",
+    payload: {
+      mimeType: "text/plain",
+      headers: [
+        { name: "From", value: "ada@example.com" },
+        { name: "Content-Type", value: 'text/plain; charset="ISO-8859-1"' },
+      ],
+      body: { data: latin1Bytes.toString("base64url") },
+    },
+  });
+  assert.equal(msg.text, "Caffè è più buono");
+});
+
+test("buildRawEmail folds long non-ASCII Subject into <=75-char RFC 2047 encoded-words and folds References", () => {
+  const longSubject = "Aggiornamento molto lungo con caratteri accentati: è, à, ò, ù, ì — verifica piegatura RFC 2047";
+  const refs = "<msg-1@example.com> <msg-2@example.com> <msg-3@example.com> <msg-4@example.com> <msg-5@example.com>";
+  const decoded = Buffer.from(
+    buildRawEmail({ to: ["ada@example.com"], subject: longSubject, references: refs, body: "ok" }),
+    "base64url",
+  ).toString("utf8");
+  const headerBlock = decoded.split("\r\n\r\n")[0];
+  const encodedWords = headerBlock.match(/=\?UTF-8\?B\?[A-Za-z0-9+/=]+\?=/g) ?? [];
+  assert.ok(encodedWords.length >= 2, "long UTF-8 subject must split into multiple encoded-words");
+  for (const word of encodedWords) {
+    assert.ok(word.length <= 75, `encoded-word exceeds 75 chars: ${word.length}`);
+  }
+  const refLineMatch = headerBlock.match(/References: [\s\S]*?(?=\r\n[A-Z])/);
+  assert.ok(refLineMatch && refLineMatch[0].includes("\r\n "), "long References header must fold across lines");
+});

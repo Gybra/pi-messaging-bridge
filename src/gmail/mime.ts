@@ -65,8 +65,19 @@ export function parseAddressList(header: string | undefined): Participant[] {
   return entries.map(parseParticipant);
 }
 
-function decodeBase64Url(data: string): string {
-  return Buffer.from(data, "base64url").toString("utf8");
+function partCharset(part: MimePart): string {
+  const ct = mimeHeader(part, "Content-Type");
+  const match = ct && /charset\s*=\s*"?([A-Za-z0-9._-]+)"?/i.exec(ct);
+  return match ? match[1] : "utf-8";
+}
+
+function decodeBase64Url(data: string, charset = "utf-8"): string {
+  const bytes = Buffer.from(data, "base64url");
+  try {
+    return new TextDecoder(charset, { fatal: false }).decode(bytes);
+  } catch {
+    return bytes.toString("utf8");
+  }
 }
 
 function stripHtml(html: string): string {
@@ -94,8 +105,9 @@ function walkPayload(part: MimePart, out: { plain?: string; html?: string; attac
   if (filename && attachmentId) {
     out.attachments.push({ id: attachmentId, name: filename, mime: mimeType || undefined, size: body ? num(body.size) : undefined });
   } else if (body && typeof body.data === "string" && body.data.length > 0) {
-    if (mimeType === "text/plain" && out.plain === undefined) out.plain = decodeBase64Url(body.data);
-    else if (mimeType === "text/html" && out.html === undefined) out.html = decodeBase64Url(body.data);
+    const charset = partCharset(part);
+    if (mimeType === "text/plain" && out.plain === undefined) out.plain = decodeBase64Url(body.data, charset);
+    else if (mimeType === "text/html" && out.html === undefined) out.html = decodeBase64Url(body.data, charset);
   }
 
   if (Array.isArray(part.parts)) {
@@ -149,9 +161,43 @@ function assertCleanHeader(name: string, value: string): string {
   return value;
 }
 
-/** Encodes a header value using RFC 2047 UTF-8 Base64 when it contains non-ASCII characters. */
+/** Encodes a header value using RFC 2047 UTF-8 Base64 words (<= 75 chars each, folded with CRLF+space) when non-ASCII. */
 function encodeHeader(value: string): string {
-  return /^[\x20-\x7e]*$/.test(value) ? value : `=?UTF-8?B?${Buffer.from(value, "utf8").toString("base64")}?=`;
+  if (/^[\x20-\x7e]*$/.test(value)) return value;
+  const words: string[] = [];
+  let chunk = "";
+  let chunkBytes = 0;
+  // Each encoded-word is "=?UTF-8?B?<base64>?=" (12 overhead chars); 45 UTF-8 bytes -> 60 base64 chars -> 72 total (<= 75).
+  for (const ch of value) {
+    const len = Buffer.byteLength(ch, "utf8");
+    if (chunkBytes + len > 45 && chunk) {
+      words.push(`=?UTF-8?B?${Buffer.from(chunk, "utf8").toString("base64")}?=`);
+      chunk = ch;
+      chunkBytes = len;
+    } else {
+      chunk += ch;
+      chunkBytes += len;
+    }
+  }
+  if (chunk) words.push(`=?UTF-8?B?${Buffer.from(chunk, "utf8").toString("base64")}?=`);
+  return words.join("\r\n ");
+}
+
+/** Folds a space-separated header value (such as References) at ~78 chars per line. */
+function foldTokens(value: string): string {
+  const tokens = value.trim().split(/\s+/).filter(Boolean);
+  const lines: string[] = [];
+  let line = "";
+  for (const token of tokens) {
+    if (line && line.length + 1 + token.length > 78) {
+      lines.push(line);
+      line = token;
+    } else {
+      line = line ? `${line} ${token}` : token;
+    }
+  }
+  if (line) lines.push(line);
+  return lines.join("\r\n ");
 }
 
 function foldBase64(b64: string): string {
@@ -168,7 +214,7 @@ export function buildRawEmail(input: RawEmailInput): string {
   if (input.bcc?.length) headers.push(`Bcc: ${input.bcc.map((a) => assertCleanHeader("Bcc", a)).join(", ")}`);
   if (input.subject !== undefined) headers.push(`Subject: ${encodeHeader(assertCleanHeader("Subject", input.subject))}`);
   if (input.inReplyTo) headers.push(`In-Reply-To: ${assertCleanHeader("In-Reply-To", input.inReplyTo)}`);
-  if (input.references) headers.push(`References: ${assertCleanHeader("References", input.references)}`);
+  if (input.references) headers.push(`References: ${foldTokens(assertCleanHeader("References", input.references))}`);
   headers.push("MIME-Version: 1.0");
   headers.push('Content-Type: text/plain; charset="UTF-8"');
   headers.push("Content-Transfer-Encoding: base64");

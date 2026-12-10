@@ -122,6 +122,7 @@ export function createGmailAccounts(deps: GmailDeps): BridgeAccounts {
       for (const account of names) await refreshAccount(account);
     },
 
+    // Kept to satisfy BridgeAccounts and allow direct review serialization tests alongside Asana.
     async approve(event, ctx, account, tool) {
       return approveWrite(ctx, account, tool, event.input as Record<string, unknown>, ctx.signal);
     },

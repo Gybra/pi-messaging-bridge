@@ -84,6 +84,26 @@ function toConversation(thread: Record<string, unknown>): Conversation {
   };
 }
 
+const MAX_REFERENCES_CHARS = 1800;
+
+/** Trims References per RFC 5322 §3.6.4: keeps the first Message-ID and as many trailing IDs as fit. */
+function buildReferences(existing: string | undefined, messageId: string | undefined): string | undefined {
+  const ids = [...(existing ? existing.trim().split(/\s+/) : []), ...(messageId ? [messageId.trim()] : [])].filter(Boolean);
+  if (!ids.length) return undefined;
+  const full = ids.join(" ");
+  if (full.length <= MAX_REFERENCES_CHARS) return full;
+  if (ids.length === 1) return ids[0].slice(0, MAX_REFERENCES_CHARS);
+  const first = ids[0];
+  const tail: string[] = [];
+  let used = first.length;
+  for (let i = ids.length - 1; i >= 1; i--) {
+    const next = ids[i];
+    if (used + 1 + next.length > MAX_REFERENCES_CHARS) break;
+    tail.unshift(next);
+    used += 1 + next.length;
+  }
+  return tail.length ? `${first} ${tail.join(" ")}` : first.slice(0, MAX_REFERENCES_CHARS);
+}
 function replySubject(original: string | undefined): string | undefined {
   if (!original?.trim()) return undefined;
   return /^re:/i.test(original.trim()) ? original.trim() : `Re: ${original.trim()}`;
@@ -165,7 +185,7 @@ export const gmail: Provider = {
       }
       const messageIdHeader = mimeHeader(answered.payload, "Message-ID");
       const existingRefs = mimeHeader(answered.payload, "References");
-      const references = [existingRefs, messageIdHeader].filter(Boolean).join(" ") || undefined;
+      const references = buildReferences(existingRefs, messageIdHeader);
       args.threadId = r.conversationId;
       if (str(answered.id)) args.replyToMessageId = str(answered.id);
       if (messageIdHeader) args.inReplyTo = messageIdHeader;

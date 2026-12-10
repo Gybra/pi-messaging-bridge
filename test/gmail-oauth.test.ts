@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, statSync } from "node:fs";
+import { mkdtempSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -114,4 +114,53 @@ test("createGmailApi refreshes expired tokens once and retries on 401", async ()
   assert.equal(refreshCalls, 1);
   assert.equal(apiCalls, 2);
   assert.equal((await store.read("default"))?.accessToken, "at-refreshed");
+});
+
+test("tokenStore refuses symlinked directory and authorizeGmail handles access_denied and timeout", async () => {
+  const base = mkdtempSync(join(tmpdir(), "pmb-gmail-sym-"));
+  const target = mkdtempSync(join(tmpdir(), "pmb-gmail-sym-target-"));
+  const link = join(base, "link");
+  symlinkSync(target, link);
+  const store = tokenStore(link);
+  assert.equal(await store.read("default"), undefined);
+  await assert.rejects(() => store.write("default", { clientId: CLIENT.clientId, refreshToken: "rt" }), /not a folder/);
+
+  await assert.rejects(
+    () =>
+      authorizeGmail(CLIENT, {
+        openBrowser: async (url) => {
+          const u = new URL(url);
+          const cbRes = await fetch(`${u.searchParams.get("redirect_uri")}?error=access_denied&state=${encodeURIComponent(u.searchParams.get("state")!)}`);
+          assert.equal(cbRes.status, 400);
+        },
+      }),
+    /access_denied/,
+  );
+
+  await assert.rejects(
+    () => authorizeGmail(CLIENT, { openBrowser: () => {}, timeoutMs: 30 }),
+    /timed out/,
+  );
+});
+
+test("createGmailApi does not recreate deleted token file if disconnected mid-refresh", async () => {
+  const dir = join(mkdtempSync(join(tmpdir(), "pmb-gmail-race-")), "tokens");
+  const store = tokenStore(dir);
+  await store.write("default", { clientId: CLIENT.clientId, refreshToken: "rt-old" });
+
+  const api = createGmailApi({
+    getClient: async () => CLIENT,
+    tokens: store,
+    fetch: async (url) => {
+      if (url === "https://oauth2.googleapis.com/token") {
+        // Simulate disconnect removing the token while refresh is in flight.
+        await store.remove("default");
+        return jsonResponse({ access_token: "at-new", expires_in: 3600 });
+      }
+      return jsonResponse({ threads: [] });
+    },
+  });
+
+  await api.call("default", "list_threads", {});
+  assert.equal(await store.read("default"), undefined, "in-flight refresh must not recreate a deleted token");
 });

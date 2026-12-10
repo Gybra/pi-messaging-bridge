@@ -2,10 +2,10 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
-import { chmod, lstat, mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { isGoogleClientId } from "../config.ts";
-import { readSmallJson, shownPath } from "./client-file.ts";
+import { isSafeDir, readSmallJson, shownPath, writePrivateJson } from "./client-file.ts";
 import type { GmailClient, GmailFetch, GmailOAuthOptions, GmailToken } from "../types/gmail.ts";
 
 export const GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.modify";
@@ -32,33 +32,13 @@ function validToken(value: unknown): value is GmailToken {
 export function tokenStore(dir: string) {
   const file = (account: string) => join(dir, `${account}.token.json`);
 
-  async function safeDir(): Promise<boolean> {
-    const info = await lstat(dir).catch(() => undefined);
-    return info === undefined || info.isDirectory();
-  }
-
   async function read(account: string): Promise<GmailToken | undefined> {
-    if (!(await safeDir())) return undefined;
+    if (!(await isSafeDir(dir))) return undefined;
     try {
       const value = await readSmallJson(file(account), MAX_TOKEN_FILE);
       return validToken(value) ? value : undefined;
     } catch {
       return undefined;
-    }
-  }
-
-  async function write(account: string, token: GmailToken): Promise<void> {
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    const info = await lstat(dir);
-    if (!info.isDirectory()) throw new Error(`${shownPath(dir)} is not a folder`);
-    await chmod(dir, 0o700);
-    const tmp = `${file(account)}.${randomBytes(6).toString("hex")}.tmp`;
-    try {
-      await writeFile(tmp, JSON.stringify(token), { mode: 0o600, flag: "wx" });
-      await rename(tmp, file(account));
-    } catch (error) {
-      await rm(tmp, { force: true });
-      throw error;
     }
   }
 
@@ -69,9 +49,9 @@ export function tokenStore(dir: string) {
       return saved?.clientId === clientId ? saved : undefined;
     },
     read,
-    write,
+    write: (account: string, token: GmailToken) => writePrivateJson(dir, file(account), token),
     async remove(account: string): Promise<void> {
-      if (!(await safeDir())) throw new Error(`${shownPath(dir)} is not a folder`);
+      if (!(await isSafeDir(dir))) throw new Error(`${shownPath(dir)} is not a folder`);
       await rm(file(account), { force: true });
     },
   };
@@ -79,11 +59,12 @@ export function tokenStore(dir: string) {
 
 function defaultOpenBrowser(url: string): Promise<void> {
   return new Promise((resolve) => {
+    // On Windows, rundll32 avoids cmd.exe interpreting '&' in OAuth query parameters as a command separator.
     const [cmd, args] =
       process.platform === "darwin"
         ? ["open", [url]]
         : process.platform === "win32"
-          ? ["cmd", ["/c", "start", "", url]]
+          ? ["rundll32", ["url.dll,FileProtocolHandler", url]]
           : ["xdg-open", [url]];
     execFile(cmd, args, { windowsHide: true }, () => resolve());
   });

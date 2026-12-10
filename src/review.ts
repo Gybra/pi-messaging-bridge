@@ -1,5 +1,5 @@
-// The review of an outgoing Gmail email/draft or Asana comment in Pi's terminal, before the MCP
-// call runs. Neither has a bridge that verifies approvals: this review is the only confirmation
+// The review of an outgoing Gmail email/draft or Asana comment in Pi's terminal, before the
+// API or MCP call runs. Neither has a bridge that verifies approvals: this review is the only confirmation
 // (architecture C1(a)), so a call is allowed only with arguments the review shows in full.
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { decodePrintableKey, Key, matchesKey, truncateToWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";

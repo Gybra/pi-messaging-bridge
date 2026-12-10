@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { MessagingError } from "../src/errors.ts";
 import { gmail } from "../src/providers/gmail/index.ts";
+import { gmailWriteProblem } from "../src/review.ts";
 import type { Call } from "../src/types/provider.ts";
 
 const b64u = (text: string) => Buffer.from(text, "utf8").toString("base64url");
@@ -184,6 +185,40 @@ test("send supports new emails, direct replies in threads, and draft replies wit
     () => gmail.send!(call, { to: ["ada@example.com"], text: "Hi", attachment: "a.pdf", mode: "send" }),
     /attachments are not supported/,
   );
+});
+
+test("send trims long References headers in long threads so review accepts them", async () => {
+  const longRefs = Array.from({ length: 50 }, (_, i) => `<msg-${String(i).padStart(2, "0")}-abcdef0123456789abcdef0123456789@example.com>`).join(" ");
+  assert.ok(longRefs.length > 2500);
+  const { call, calls } = recorder((tool) => {
+    if (tool === "get_thread") {
+      return {
+        id: "1a25b4aef756dcf2",
+        messages: [
+          fakeMessage("1a25b4aef756dcf9", "1a25b4aef756dcf2", {
+            subject: "Long thread",
+            messageIdHeader: "<msg-45-latest@example.com>",
+            references: longRefs,
+          }),
+        ],
+      };
+    }
+    return { id: "sent-long" };
+  });
+
+  const receipt = await gmail.send!(call, {
+    conversationId: "1a25b4aef756dcf2",
+    to: ["ada@example.com"],
+    text: "Reply in long thread",
+    mode: "send",
+  });
+  assert.deepEqual(receipt, { status: "sent", id: "sent-long" });
+  const sendArgs = calls.find((c) => c.tool === "send_message")!.args;
+  const refs = String(sendArgs.references ?? "");
+  assert.ok(refs.length <= 1800, `trimmed References must stay <= 1800 chars (got ${refs.length})`);
+  assert.ok(refs.startsWith("<msg-00-"), "keeps the root Message-ID");
+  assert.ok(refs.endsWith("<msg-45-latest@example.com>"), "keeps the latest Message-ID");
+  assert.equal(gmailWriteProblem("send_message", sendArgs), undefined);
 });
 
 test("markRead modifies thread or verified message labels", async () => {
