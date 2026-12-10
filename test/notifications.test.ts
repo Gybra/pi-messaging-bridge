@@ -1333,7 +1333,7 @@ test("listRecentChats reads one list_chats page per provider wire format, with c
   }
 });
 
-test("renderNotificationMessage renders a clean card, expands metadata, escapes ANSI and handles legacy entries", () => {
+test("renderNotificationMessage renders a clean card, expands metadata, escapes ANSI and rejects invalid details", () => {
   const theme = {
     fg: (_color: string, text: string) => text,
     bg: (_color: string, text: string) => text,
@@ -1351,13 +1351,10 @@ test("renderNotificationMessage renders a clean card, expands metadata, escapes 
       details: {
         provider: "whatsapp",
         account: "personal",
-        label: "Personal",
+        label: "Personal\x1b]0;evil\x07",
         conversationId: "1203@g.us",
         messageId: "m-1",
         timestamp: "2026-12-10T09:55:00Z",
-        chat: "Team",
-        sender: "Ada",
-        preview: "Hello\x1b[31m world",
       },
     },
     opts(false),
@@ -1365,9 +1362,10 @@ test("renderNotificationMessage renders a clean card, expands metadata, escapes 
   );
   assert.ok(rendered);
   const compact = rendered.render(100).join("\n");
-  assert.match(compact, /WhatsApp · Personal · Team \(Ada\)/);
+  assert.match(compact, /WhatsApp · Personal.* · Team \(Ada\)/);
   assert.match(compact, /Hello.*world/);
-  assert.ok(!compact.includes("\x1b["), "ANSI escapes from untrusted text must never reach the terminal");
+  assert.ok(!compact.includes("\x1b["), "CSI escapes from untrusted text must never reach the terminal");
+  assert.ok(!compact.includes("\x1b]"), "OSC escapes from account labels must never reach the terminal");
   assert.ok(!compact.includes("<untrusted-data"), "TUI card must hide raw untrusted-data tags");
   assert.ok(!compact.includes("1203@g.us"), "conversationId stays hidden until expanded");
 
@@ -1375,7 +1373,7 @@ test("renderNotificationMessage renders a clean card, expands metadata, escapes 
     {
       role: "custom",
       customType: NOTIFICATION_CUSTOM_TYPE,
-      content: "unused",
+      content: formatNotification({ provider: "telegram", account: "default" }, { chatName: "Bob", text: "Ping" }),
       display: true,
       timestamp: Date.now(),
       details: {
@@ -1383,8 +1381,6 @@ test("renderNotificationMessage renders a clean card, expands metadata, escapes 
         account: "default",
         conversationId: "user:42",
         messageId: "99",
-        chat: "Bob",
-        preview: "Ping",
       },
     },
     opts(true),
@@ -1392,32 +1388,8 @@ test("renderNotificationMessage renders a clean card, expands metadata, escapes 
   );
   const expandedText = expanded!.render(100).join("\n");
   assert.match(expandedText, /Telegram · default · Bob/);
+  assert.match(expandedText, /Ping/);
   assert.match(expandedText, /chat: user:42 · id: 99 · untrusted \(notify only\)/);
-
-  // Legacy persisted entry without chat/preview in details falls back to parsing the JSON envelope.
-  const legacyContent = formatNotification({ provider: "whatsapp", account: "personal", label: "Personal" }, { chatName: "Legacy Chat", text: "Old message" });
-  const legacy = renderNotificationMessage(
-    {
-      role: "custom",
-      customType: NOTIFICATION_CUSTOM_TYPE,
-      content: legacyContent,
-      display: true,
-      timestamp: Date.now(),
-      details: {
-        provider: "whatsapp",
-        account: "personal",
-        label: "Personal",
-        conversationId: "123@g.us",
-        messageId: "m-old",
-      },
-    },
-    opts(false),
-    theme,
-  );
-  const legacyText = legacy!.render(100).join("\n");
-  assert.match(legacyText, /WhatsApp · Personal · Legacy Chat/);
-  assert.match(legacyText, /Old message/);
-  assert.ok(!legacyText.includes("<untrusted-data"));
 
   // Missing or invalid details returns undefined so Pi uses its default renderer.
   assert.equal(

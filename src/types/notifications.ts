@@ -27,10 +27,6 @@ export type NotificationDetails = {
   conversationId: string;
   messageId: string;
   timestamp?: string;
-  /** Sanitized chat name, sender and preview for TUI display. */
-  chat?: string;
-  sender?: string;
-  preview?: string;
 };
 
 export type NotificationTarget = {

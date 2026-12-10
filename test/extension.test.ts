@@ -8,7 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { setup, bridgeInstanceLockPath, connectVerifiedSocket, probeBridgeLoopback, resolveBridgeEndpoint, verifyEstablishedPeer } from "../extensions/index.ts";
 import { configPath } from "../src/config.ts";
-import { BridgeConnectError } from "../src/notifications.ts";
+import { BridgeConnectError, NOTIFICATION_CUSTOM_TYPE, renderNotificationMessage } from "../src/notifications.ts";
 import type { BridgeAccounts, ConfigAccess } from "../src/types/bridges.ts";
 import { fakeProvider } from "./helpers.ts";
 
@@ -96,6 +96,7 @@ async function run(env: ReturnType<typeof start>, name: string, params: Record<s
 
 test("read tools are exposed; sending stays hidden until the user allows it", async () => {
   const env = start();
+  assert.equal(env.messageRenderers.get(NOTIFICATION_CUSTOM_TYPE), renderNotificationMessage);
   await env.sessionStart();
   assert.equal(env.tools.get("messaging_status")!.exposure, "codemode");
   assert.equal(env.tools.get("messaging_get_messages")!.exposure, "codemode");

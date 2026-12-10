@@ -97,16 +97,11 @@ const sanitize = (value: string, max = MAX_PREVIEW_CHARS): string => {
   return escaped.length > max ? `${escaped.slice(0, max - 1)}…` : escaped;
 };
 
-const summarizePreview = (preview: { chatName: string; sender?: string; text?: string; media?: string }) => {
+/** Formats one notify-only untrusted notification for pi.sendMessage using delimiter-safe wrapping. */
+export function formatNotification(target: NotificationTarget, preview: { chatName: string; sender?: string; text?: string; media?: string }): string {
   const chat = sanitize(preview.chatName, 80);
   const sender = preview.sender && preview.sender !== preview.chatName ? sanitize(preview.sender, 60) : undefined;
   const body = preview.text ? sanitize(preview.text, MAX_PREVIEW_CHARS) : preview.media ? `[${sanitize(preview.media, 40)}]` : "(new message)";
-  return { chat, sender, body };
-};
-
-/** Formats one notify-only untrusted notification for pi.sendMessage using delimiter-safe wrapping. */
-export function formatNotification(target: NotificationTarget, preview: { chatName: string; sender?: string; text?: string; media?: string }): string {
-  const { chat, sender, body } = summarizePreview(preview);
   const payload = {
     ...(target.label ? { accountLabel: sanitize(target.label, 80) } : {}),
     chat,
@@ -119,7 +114,7 @@ export function formatNotification(target: NotificationTarget, preview: { chatNa
   ].join("\n");
 }
 
-function parseFallbackPayload(content: unknown): { chat?: string; sender?: string; message?: string } | undefined {
+function parseNotificationPayload(content: unknown): { chat?: string; sender?: string; message?: string } | undefined {
   if (typeof content !== "string") return undefined;
   const start = content.indexOf("<untrusted-data");
   const end = content.lastIndexOf("</untrusted-data>");
@@ -148,16 +143,16 @@ export const renderNotificationMessage: MessageRenderer<NotificationDetails> = (
   if (!isRecord(details) || (details.provider !== "whatsapp" && details.provider !== "telegram") || typeof details.account !== "string") {
     return undefined;
   }
-  const fallback = details.preview === undefined ? parseFallbackPayload(message.content) : undefined;
+  const payload = parseNotificationPayload(message.content);
   const account = sanitize(str(details.label) ?? details.account, 80);
   const conversationId = str(details.conversationId);
   const messageId = str(details.messageId);
-  const chatRaw = str(details.chat) ?? fallback?.chat ?? conversationId ?? "";
-  const senderRaw = str(details.sender) ?? fallback?.sender;
+  const chatRaw = payload?.chat ?? conversationId ?? "";
+  const senderRaw = payload?.sender;
   const chat = sanitize(chatRaw, 80);
   const sender = senderRaw && senderRaw !== chatRaw ? sanitize(senderRaw, 60) : undefined;
   const who = sender ? `${chat} (${sender})` : chat;
-  const body = sanitize(str(details.preview) ?? fallback?.message ?? "(new message)", MAX_PREVIEW_CHARS);
+  const body = sanitize(payload?.message ?? "(new message)", MAX_PREVIEW_CHARS);
   const time = formatClockTime(str(details.timestamp));
 
   let header = theme.fg("accent", theme.bold(`${TITLES[details.provider]} · ${account}`));
@@ -637,17 +632,13 @@ export function createNotifier(deps: NotifierDeps): Notifier {
       if (!allowed(target, conversationId)) return;
       const dedupKey = `${target.provider}\0${target.account}\0${conversationId}\0${messageId}`;
       if (!addBounded(delivered, dedupKey)) return;
-      const { chat, sender, body } = summarizePreview(preview);
       const details: NotificationDetails = {
         provider: target.provider,
         account: target.account,
-        ...(target.label ? { label: sanitize(target.label, 80) } : {}),
+        ...(target.label ? { label: target.label } : {}),
         conversationId,
         messageId,
         ...(timestamp ? { timestamp } : {}),
-        chat,
-        ...(sender ? { sender } : {}),
-        preview: body,
       };
       deps.emit({
         customType: NOTIFICATION_CUSTOM_TYPE,
