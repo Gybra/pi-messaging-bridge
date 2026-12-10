@@ -8,6 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { setup, bridgeInstanceLockPath, connectVerifiedSocket, probeBridgeLoopback, resolveBridgeEndpoint, verifyEstablishedPeer } from "../extensions/index.ts";
 import { configPath } from "../src/config.ts";
+import { gmail } from "../src/providers/gmail/index.ts";
 import { BridgeConnectError, NOTIFICATION_CUSTOM_TYPE, renderNotificationMessage } from "../src/notifications.ts";
 import type { BridgeAccounts, ConfigAccess } from "../src/types/bridges.ts";
 import { fakeProvider } from "./helpers.ts";
@@ -981,4 +982,108 @@ test("Notify only from narrows notifications, and their catch-up reads, without 
     server.closeAllConnections?.();
     await new Promise<void>((r) => server.close(() => r()));
   }
+});
+
+test("direct Gmail calls enforce policy before review, re-check narrowed readFrom mid-reply, and block unmanaged mcp__gmail_* servers", async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), "pmb-ext-gmail-direct-"));
+  const cfgFile = configPath(agentDir);
+  writeFileSync(
+    cfgFile,
+    JSON.stringify({
+      version: 1,
+      accounts: [{ provider: "gmail", account: "default", permissions: ["read", "draft"], readFrom: ["1a25b4aef756dcf2"] }],
+    }),
+  );
+
+  const directCalls: { tool: string; args: Record<string, unknown> }[] = [];
+  let onGetThread: (() => Promise<void>) | undefined;
+  const gmailBridge: BridgeAccounts = {
+    provider: "gmail",
+    async register() {},
+    async approve() {
+      return undefined;
+    },
+    async call(_ctx, _account, tool, args) {
+      directCalls.push({ tool, args });
+      if (tool === "get_thread") {
+        await onGetThread?.();
+        return {
+          id: "1a25b4aef756dcf2",
+          messages: [
+            {
+              id: "1a25b4aef756dcf1",
+              threadId: "1a25b4aef756dcf2",
+              payload: { headers: [{ name: "Message-ID", value: "<m1@example.com>" }, { name: "Subject", value: "Hi" }] },
+            },
+          ],
+        };
+      }
+      return { id: "ok-1" };
+    },
+    async connect() {},
+    async disconnect() {},
+    async uninstall() {
+      return { notes: [], complete: true };
+    },
+    usable: () => true,
+    async status() {
+      return "ok";
+    },
+    async shutdown() {},
+    guard: () => undefined,
+  };
+
+  let reloadConfig!: () => Promise<string | undefined>;
+  const fake = fakePi(["mcp__gmail__list_threads"]);
+  setup(fake.pi as never, {
+    agentDir,
+    providers: [gmail],
+    bridges: (_pi, access) => {
+      reloadConfig = access.reload!;
+      return [gmailBridge];
+    },
+  });
+  fake.loaded();
+  await fake.handlers.get("session_start")![0]({}, { ui: { notify: () => {} } });
+
+  const toolCallHook = fake.handlers.get("tool_call")![0];
+  // T2: an unmanaged mcp__gmail__* server in mcp.json is blocked even when a direct Gmail account is configured.
+  const blockedRaw = await toolCallHook({ toolName: "mcp__gmail__list_threads", input: {}, toolCallId: "raw-1" }, {});
+  assert.equal(blockedRaw?.block, true);
+  assert.match(blockedRaw?.reason ?? "", /not a connected account/);
+
+  // Direct call policy gate: send on a draft-only account is blocked BEFORE direct manager.call / review runs.
+  const sendTool = fake.tools.get("messaging_send")!;
+  const deniedSend = await sendTool.execute(
+    "t-send",
+    { provider: "gmail", to: ["ada@example.com"], subject: "Hi", text: "Hello", mode: "send" },
+    undefined,
+    undefined,
+    {} as never,
+  );
+  assert.equal(deniedSend.isError, true);
+  assert.match(deniedSend.content[0].text, /Sending is not enabled/);
+  assert.equal(directCalls.length, 0, "policyBlock must stop send before reaching manager.call / review");
+
+  // Narrowing readFrom while a reply is in flight blocks the subsequent create_draft call.
+  onGetThread = async () => {
+    writeFileSync(
+      cfgFile,
+      JSON.stringify({
+        version: 1,
+        accounts: [{ provider: "gmail", account: "default", permissions: ["read", "draft"], readFrom: ["0000000000000000"] }],
+      }),
+    );
+    await reloadConfig();
+  };
+  const narrowed = await sendTool.execute(
+    "t-reply",
+    { provider: "gmail", conversationId: "1a25b4aef756dcf2", to: ["ada@example.com"], text: "Reply", mode: "draft" },
+    undefined,
+    undefined,
+    {} as never,
+  );
+  assert.equal(narrowed.isError, true);
+  assert.match(narrowed.content[0].text, /limits access/);
+  assert.deepEqual(directCalls.map((c) => c.tool), ["get_thread"], "create_draft must never run after readFrom is narrowed");
 });

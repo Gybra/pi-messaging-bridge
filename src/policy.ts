@@ -29,12 +29,6 @@ export function policyBlock(
     }
   }
   if (operations.some((op) => op === "send" || op === "draft")) {
-    // A quoted reply copies a message's content: it needs reading, and only the facade checks that the message
-    // belongs to a thread found in this session and allowed by the read allowlist.
-    if (toolClass.quotesArg && args[toolClass.quotesArg] !== undefined) {
-      if (!settings.permissions.includes("read")) return `Reading is not enabled for the ${where}, and a reply quotes the answered message. Only the user can enable it, with /messaging.`;
-      if (!viaFacade) return `A reply in a thread of the ${where} must go through messaging_send, which checks the thread it quotes.`;
-    }
     // Any recipient: the user reviews each message, with its recipient, before it is sent.
     return undefined;
   }
@@ -42,9 +36,6 @@ export function policyBlock(
     if (viaFacade) {
       if (facadeContext?.conversationId !== undefined && !settings.readFrom.includes(facadeContext.conversationId)) {
         return `The ${where} limits access to selected conversations, and this is not one of them.`;
-      }
-      if (facadeContext?.unverifiedMessage) {
-        return `The ${where} limits access to selected conversations: find this thread with messaging_list_conversations or messaging_search first, and pass a messageId listed for it.`;
       }
     } else {
       const conversation = conversationArg ? args[conversationArg] : undefined;

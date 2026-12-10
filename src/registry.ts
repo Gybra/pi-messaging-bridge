@@ -40,7 +40,7 @@ export function createRegistry(
       account,
       label: config.accounts.find((a) => a.provider === provider.id && a.account === account)?.label,
       server,
-      available: tools.some((name) => name.startsWith(toolPrefix(server))) && (deps.usable?.(provider, account) ?? true),
+      available: (provider.direct ? true : tools.some((name) => name.startsWith(toolPrefix(server)))) && (deps.usable?.(provider, account) ?? true),
       permissions: settings.permissions,
       capabilities: capabilitiesOf(provider),
     }));
@@ -68,7 +68,7 @@ export function createRegistry(
     },
     byTool(toolName) {
       const match = known()
-        .filter((a) => toolName.startsWith(toolPrefix(a.server)))
+        .filter((a) => !a.provider.direct && toolName.startsWith(toolPrefix(a.server)))
         .sort((a, b) => toolPrefix(b.server).length - toolPrefix(a.server).length)[0];
       return match && { ...match, tool: toolName.slice(toolPrefix(match.server).length) };
     },

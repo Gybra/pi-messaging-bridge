@@ -38,6 +38,8 @@ export type BridgeAccounts = {
   register(ctx: ExtensionContext, accounts: string[]): Promise<void>;
   /** The approval step of an outgoing raw tool call of an account; undefined when it is not a send. */
   approve(event: ToolCallEvent, ctx: ExtensionContext, account: string, tool: string): Promise<ToolCallEventResult | undefined>;
+  /** Direct API execution for providers without an MCP server (includes write approval). */
+  call?(ctx: ExtensionContext, account: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
   /** Installs, links or logs in, and starts an account's bridge, then adds the account. */
   connect(ctx: ExtensionContext, account: string): Promise<void>;
   /** Stops and removes an account's bridge after confirmation, then removes the account. */

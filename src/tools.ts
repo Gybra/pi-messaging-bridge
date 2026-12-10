@@ -3,7 +3,6 @@ import { Type, type TSchema } from "typebox";
 import { MAX_SINGLE_TEXT_CHARS, truncateText, untrusted } from "./envelope.ts";
 import { errorText, MessagingError } from "./errors.ts";
 import { policyBlock } from "./policy.ts";
-import { isKnownThreadMessage } from "./providers/gmail/index.ts";
 import { toolPrefix } from "./registry.ts";
 import type { AccountStatus } from "./types/config.ts";
 import type { Message, Page } from "./types/messaging.ts";
@@ -96,7 +95,7 @@ const SPECS: Spec[] = [
     parameters: {
       provider,
       account,
-      conversationId: Type.Optional(Type.String({ description: "chat; for Asana, the task to comment on; for Gmail, the thread to reply in (as a draft only, mode: draft), or leave it out for a new email" })),
+      conversationId: Type.Optional(Type.String({ description: "chat; for Asana, the task to comment on; for Gmail, the thread to reply in (send or draft), or leave it out for a new email" })),
       to: recipients("recipients"),
       cc: recipients("copy recipients"),
       bcc: recipients("hidden copy recipients"),
@@ -163,7 +162,13 @@ const SPECS: Spec[] = [
  * Registers the messaging_* tools. Tools that none of `accounts` can use are registered hidden;
  * call it again after the accounts or permissions change.
  */
-export function registerTools(pi: ExtensionAPI, registry: Registry, facadeCalls: Map<string, FacadeCallContext>, accounts: AccountStatus[]): void {
+export function registerTools(
+  pi: ExtensionAPI,
+  registry: Registry,
+  facadeCalls: Map<string, FacadeCallContext>,
+  accounts: AccountStatus[],
+  directCall?: (ctx: ExtensionToolContext, target: ResolvedAccount, tool: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>,
+): void {
   pi.registerTool({
     name: "messaging_status",
     label: "Messaging status",
@@ -192,16 +197,14 @@ export function registerTools(pi: ExtensionAPI, registry: Registry, facadeCalls:
           const unknown = Object.keys(p).filter((key) => !Object.hasOwn(spec.parameters, key));
           if (unknown.length) throw new MessagingError("invalid_request", `${spec.name} does not take ${unknown.join(", ")}.`);
           const target = registry.resolve(p.provider, p.account);
-          if (spec.capability === "markRead" && p.conversationId !== undefined) {
-            const conversationId = String(p.conversationId);
-            const unverifiedMessage =
-              target.provider.id === "gmail" && p.messageId !== undefined && !isKnownThreadMessage(target.server, conversationId, String(p.messageId));
-            facadeCalls.set(toolCallId, { conversationId, unverifiedMessage });
-          }
+          const facadeContext: FacadeCallContext | undefined =
+            spec.capability === "markRead" && p.conversationId !== undefined ? { conversationId: String(p.conversationId) } : undefined;
+          if (facadeContext) facadeCalls.set(toolCallId, facadeContext);
           if (spec.capability && typeof target.provider[spec.capability] !== "function") {
             throw new MessagingError("unsupported", `${target.provider.id} does not support ${spec.name}.`);
           }
-          const text = await spec.run(target, callFor(ctx, target, signal), p, () => registry.resolve(target.provider.id, target.account));
+          const current = () => registry.resolve(target.provider.id, target.account);
+          const text = await spec.run(target, callFor(ctx, target, current, signal, facadeContext, directCall), p, current);
           return { content: [{ type: "text", text }], details: undefined };
         } catch (error) {
           return { content: [{ type: "text", text: errorText(error, sending) }], details: undefined, isError: true };
@@ -219,11 +222,25 @@ function usable(spec: Spec, accounts: AccountStatus[]): boolean {
   return accounts.some((a) => (!spec.capability || a.capabilities.includes(spec.capability)) && spec.permissions.some((p) => a.permissions.includes(p)));
 }
 
-/** Calls the account's raw MCP tools, checking the policy first so a blocked call never reaches an approval dialog. */
-function callFor(ctx: ExtensionToolContext, target: ResolvedAccount, signal: AbortSignal | undefined): Call {
+/** Calls the account's raw MCP or direct API tools, checking the policy first so a blocked call never reaches an approval dialog. */
+function callFor(
+  ctx: ExtensionToolContext,
+  target: ResolvedAccount,
+  current: () => ResolvedAccount,
+  signal: AbortSignal | undefined,
+  facadeContext?: FacadeCallContext,
+  directCall?: (ctx: ExtensionToolContext, target: ResolvedAccount, tool: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>,
+): Call {
   const call = async (tool: string, rawArgs: Record<string, unknown>) => {
     // Optional filters left undefined are not sent at all.
     const args = Object.fromEntries(Object.entries(rawArgs).filter(([, value]) => value !== undefined));
+    if (target.provider.direct) {
+      const latest = current();
+      const blocked = policyBlock({ ...latest, tool }, args, true, facadeContext);
+      if (blocked) throw new MessagingError("not_permitted", blocked);
+      if (!directCall) throw new MessagingError("unavailable", `${latest.provider.id} is not configured in this Pi session.`);
+      return directCall(ctx, latest, tool, args, signal);
+    }
     const blocked = policyBlock({ ...target, tool }, args, true);
     if (blocked) throw new MessagingError("not_permitted", blocked);
     const outcome = await ctx.executeTool(toolPrefix(target.server) + tool, args, { signal });

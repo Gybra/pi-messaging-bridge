@@ -375,8 +375,15 @@ test("comment review validates arguments, escapes hidden characters, includes ca
       },
     },
   } as never;
-  const gmailEnv = createGmailAccounts(fakePi().pi as never, {
-    agentDir: mkdtempSync(join(tmpdir(), "pmb-mixed-gmail-")),
+  const gmailDir = mkdtempSync(join(tmpdir(), "pmb-mixed-gmail-"));
+  const { tokenStore } = await import("../src/gmail/oauth.ts");
+  await tokenStore(join(gmailDir, "pi-messaging-bridge-gmail")).write("default", {
+    clientId: "1234567890-abcdef123.apps.googleusercontent.com",
+    refreshToken: "rt-test",
+    email: "ada@example.com",
+  });
+  const gmailEnv = createGmailAccounts({
+    agentDir: gmailDir,
     downloads: mkdtempSync(join(tmpdir(), "pmb-mixed-dl-")),
     config: () => ({ version: 1, accounts: [{ provider: "gmail", account: "default", permissions: ["read", "send"], clientId: "1234567890-abcdef123.apps.googleusercontent.com" }] }),
     save: async () => {},
