@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -28,4 +33,17 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - name: Package contents
-        run: npm pack --dry-run
+        shell: bash
+        run: |
+          npm pack --dry-run --json | node -e '
+            const fs = require("node:fs");
+            const [{ files }] = JSON.parse(fs.readFileSync(0, "utf8"));
+            const allowed = /^(package\.json|README\.md|LICENSE|(whatsapp|telegram)-bridge-release\.json|(extensions|src)\/)/;
+            const forbidden = /(^|\/)(\.env($|\.)|mcp\.json|.*\.(pem|key|db|sqlite|session)$|client_secret.*\.json|tokens?\.json)/i;
+            const bad = files.map((f) => f.path).filter((p) => !allowed.test(p) || forbidden.test(p));
+            if (files.length === 0 || bad.length > 0) {
+              console.error("Unexpected files in tarball:", bad);
+              process.exit(1);
+            }
+            console.log(`Tarball OK (${files.length} files)`);
+          '
