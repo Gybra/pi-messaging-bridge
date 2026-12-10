@@ -21,11 +21,13 @@ function fakePi(mcpTools: string[], otherCommands: string[] = []) {
   const handlers = new Map<string, Handler[]>();
   const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
   const sentMessages: { message: unknown; options: unknown }[] = [];
+  const messageRenderers = new Map<string, unknown>();
   let loading = true; // like Pi, tools cannot be listed while extensions load
   const pi = {
     registerTool: (tool: Tool) => void tools.set(tool.name, tool),
     on: (event: string, handler: Handler) => void handlers.set(event, [...(handlers.get(event) ?? []), handler]),
     registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => Promise<void> }) => void commands.set(name, command),
+    registerMessageRenderer: (customType: string, renderer: unknown) => void messageRenderers.set(customType, renderer),
     sendMessage: (message: unknown, options: unknown) => void sentMessages.push({ message, options }),
     getCommands: () => [...otherCommands, ...commands.keys()].map((name) => ({ name })),
     getAllTools: () => {
@@ -33,7 +35,7 @@ function fakePi(mcpTools: string[], otherCommands: string[] = []) {
       return [...mcpTools, ...tools.keys()].map((name) => ({ name }));
     },
   };
-  return { pi, tools, handlers, commands, sentMessages, loaded: () => void (loading = false) };
+  return { pi, tools, handlers, commands, sentMessages, messageRenderers, loaded: () => void (loading = false) };
 }
 
 /** A bridge account manager that records what the extension asks of it. */

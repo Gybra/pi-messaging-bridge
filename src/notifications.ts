@@ -4,6 +4,8 @@
 // never marked read), and catch-up uses scoped get_chat calls when readFrom is set or one
 // POST /api/read/list_chats call otherwise.
 import { Agent, request } from "node:http";
+import type { MessageRenderer } from "@earendil-works/pi-coding-agent";
+import { Box, Text } from "@earendil-works/pi-tui";
 import { BRIDGE_STATES as WA_STATES } from "./bridges/whatsapp/bridge-client.ts";
 import { STATES as TG_STATES } from "./bridges/telegram/bridge-cli.ts";
 import { escapeReviewText } from "./bridges/telegram/review.ts";
@@ -95,11 +97,16 @@ const sanitize = (value: string, max = MAX_PREVIEW_CHARS): string => {
   return escaped.length > max ? `${escaped.slice(0, max - 1)}…` : escaped;
 };
 
-/** Formats one notify-only untrusted notification for pi.sendMessage using delimiter-safe wrapping. */
-export function formatNotification(target: NotificationTarget, preview: { chatName: string; sender?: string; text?: string; media?: string }): string {
+const summarizePreview = (preview: { chatName: string; sender?: string; text?: string; media?: string }) => {
   const chat = sanitize(preview.chatName, 80);
   const sender = preview.sender && preview.sender !== preview.chatName ? sanitize(preview.sender, 60) : undefined;
   const body = preview.text ? sanitize(preview.text, MAX_PREVIEW_CHARS) : preview.media ? `[${sanitize(preview.media, 40)}]` : "(new message)";
+  return { chat, sender, body };
+};
+
+/** Formats one notify-only untrusted notification for pi.sendMessage using delimiter-safe wrapping. */
+export function formatNotification(target: NotificationTarget, preview: { chatName: string; sender?: string; text?: string; media?: string }): string {
+  const { chat, sender, body } = summarizePreview(preview);
   const payload = {
     ...(target.label ? { accountLabel: sanitize(target.label, 80) } : {}),
     chat,
@@ -111,6 +118,66 @@ export function formatNotification(target: NotificationTarget, preview: { chatNa
     untrusted(`${target.provider}/${target.account}`, payload),
   ].join("\n");
 }
+
+function parseFallbackPayload(content: unknown): { chat?: string; sender?: string; message?: string } | undefined {
+  if (typeof content !== "string") return undefined;
+  const start = content.indexOf("<untrusted-data");
+  const end = content.lastIndexOf("</untrusted-data>");
+  if (start === -1 || end === -1 || end <= start) return undefined;
+  const bodyStart = content.indexOf(">", start);
+  if (bodyStart === -1 || bodyStart >= end) return undefined;
+  try {
+    const parsed = JSON.parse(content.slice(bodyStart + 1, end).trim());
+    if (!isRecord(parsed)) return undefined;
+    return { chat: str(parsed.chat), sender: str(parsed.sender), message: str(parsed.message) };
+  } catch {
+    return undefined;
+  }
+}
+
+function formatClockTime(timestamp: string | undefined): string | undefined {
+  if (!timestamp) return undefined;
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return undefined;
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+/** Renders a notification custom message cleanly in Pi's TUI while keeping the untrusted JSON envelope intact for the LLM. */
+export const renderNotificationMessage: MessageRenderer<NotificationDetails> = (message, options, theme) => {
+  const details = message.details;
+  if (!isRecord(details) || (details.provider !== "whatsapp" && details.provider !== "telegram") || typeof details.account !== "string") {
+    return undefined;
+  }
+  const fallback = details.preview === undefined ? parseFallbackPayload(message.content) : undefined;
+  const account = sanitize(str(details.label) ?? details.account, 80);
+  const conversationId = str(details.conversationId);
+  const messageId = str(details.messageId);
+  const chatRaw = str(details.chat) ?? fallback?.chat ?? conversationId ?? "";
+  const senderRaw = str(details.sender) ?? fallback?.sender;
+  const chat = sanitize(chatRaw, 80);
+  const sender = senderRaw && senderRaw !== chatRaw ? sanitize(senderRaw, 60) : undefined;
+  const who = sender ? `${chat} (${sender})` : chat;
+  const body = sanitize(str(details.preview) ?? fallback?.message ?? "(new message)", MAX_PREVIEW_CHARS);
+  const time = formatClockTime(str(details.timestamp));
+
+  let header = theme.fg("accent", theme.bold(`${TITLES[details.provider]} · ${account}`));
+  if (who) header += theme.fg("muted", " · ") + theme.fg("customMessageText", theme.bold(who));
+  if (time) header += theme.fg("dim", ` · ${time}`);
+
+  const lines = [header, theme.fg("customMessageText", body)];
+  if (options.expanded) {
+    const meta = [
+      conversationId ? `chat: ${sanitize(conversationId, 80)}` : undefined,
+      messageId ? `id: ${sanitize(messageId, 80)}` : undefined,
+      "untrusted (notify only)",
+    ].filter(Boolean);
+    lines.push(theme.fg("dim", meta.join(" · ")));
+  }
+
+  const box = new Box(options.outputPad, 1, (t) => theme.bg("customMessageBg", t));
+  box.addChild(new Text(lines.join("\n"), 0, 0));
+  return box;
+};
 
 async function readBridge(
   endpoint: BridgeEndpoint,
@@ -570,13 +637,17 @@ export function createNotifier(deps: NotifierDeps): Notifier {
       if (!allowed(target, conversationId)) return;
       const dedupKey = `${target.provider}\0${target.account}\0${conversationId}\0${messageId}`;
       if (!addBounded(delivered, dedupKey)) return;
+      const { chat, sender, body } = summarizePreview(preview);
       const details: NotificationDetails = {
         provider: target.provider,
         account: target.account,
-        ...(target.label ? { label: target.label } : {}),
+        ...(target.label ? { label: sanitize(target.label, 80) } : {}),
         conversationId,
         messageId,
         ...(timestamp ? { timestamp } : {}),
+        chat,
+        ...(sender ? { sender } : {}),
+        preview: body,
       };
       deps.emit({
         customType: NOTIFICATION_CUSTOM_TYPE,
