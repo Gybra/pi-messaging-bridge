@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
 import { createGmailAccounts, DOWNLOADS_DIR, SECRETS_DIR, secretVariable } from "../src/gmail/accounts.ts";
 import { tokenStore } from "../src/gmail/oauth.ts";
@@ -272,7 +272,7 @@ test("download_attachment decodes base64url, sanitizes filename, writes 0600 fil
   assert.ok(downloaded.path.startsWith(join(env.agentDir, DOWNLOADS_DIR, "gmail", "default")));
   assert.ok(!downloaded.path.includes(".."), "path traversal stripped");
   assert.ok(!downloaded.path.includes("\u202e"), "bidi control chars stripped");
-  assert.ok(Buffer.byteLength(downloaded.path.split("/").pop()!, "utf8") <= 140, "UTF-8 filename capped safely below NAME_MAX");
+  assert.ok(Buffer.byteLength(basename(downloaded.path), "utf8") <= 140, "UTF-8 filename capped safely below NAME_MAX");
   assert.equal(readFileSync(downloaded.path).toString("utf8"), "PDF-content-123");
   assert.equal(downloaded.size, payload.length);
   if (process.platform !== "win32") assert.equal(statSync(downloaded.path).mode & 0o777, 0o600);
