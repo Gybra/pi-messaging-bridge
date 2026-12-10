@@ -34,7 +34,7 @@ import {
 } from "../src/config.ts";
 import { protectedToolCall } from "../src/guard.ts";
 import { messagingMenu } from "../src/menu.ts";
-import { BridgeConnectError, createNotifier, listRecentChats } from "../src/notifications.ts";
+import { BridgeConnectError, createNotifier, listRecentChats, NOTIFICATION_CUSTOM_TYPE, renderNotificationMessage } from "../src/notifications.ts";
 import { policyBlock } from "../src/policy.ts";
 import { asana } from "../src/providers/asana/index.ts";
 import { gmail } from "../src/providers/gmail/index.ts";
@@ -752,6 +752,8 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     session = undefined;
     for (const bridge of bridges) await bridge.shutdown(event.reason);
   });
+
+  pi.registerMessageRenderer(NOTIFICATION_CUSTOM_TYPE, renderNotificationMessage);
 
   pi.registerCommand("messaging", {
     description: "Messaging accounts: connect or disconnect WhatsApp, Telegram, Gmail and Asana accounts, check them, choose what the model may do, or uninstall",

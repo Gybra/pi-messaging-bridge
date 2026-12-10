@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
-import { BridgeConnectError, createNotifier, formatNotification, listRecentChats, NOTIFICATION_CUSTOM_TYPE, parseBridgeEvent } from "../src/notifications.ts";
+import { BridgeConnectError, createNotifier, formatNotification, listRecentChats, NOTIFICATION_CUSTOM_TYPE, parseBridgeEvent, renderNotificationMessage } from "../src/notifications.ts";
 import type { NotificationDetails } from "../src/types/notifications.ts";
 
 const TOKEN = randomBytes(32);
@@ -1332,3 +1332,69 @@ test("listRecentChats reads one list_chats page per provider wire format, with c
     await bridge.close();
   }
 });
+
+test("renderNotificationMessage renders a clean card, expands metadata, escapes ANSI and rejects invalid details", () => {
+  const theme = {
+    fg: (_color: string, text: string) => text,
+    bg: (_color: string, text: string) => text,
+    bold: (text: string) => text,
+  } as never;
+  const opts = (expanded = false) => ({ expanded, outputPad: 1, keyHint: () => "" }) as never;
+
+  const rendered = renderNotificationMessage(
+    {
+      role: "custom",
+      customType: NOTIFICATION_CUSTOM_TYPE,
+      content: formatNotification({ provider: "whatsapp", account: "personal", label: "Personal" }, { chatName: "Team", sender: "Ada", text: "Hello\x1b[31m world" }),
+      display: true,
+      timestamp: Date.now(),
+      details: {
+        provider: "whatsapp",
+        account: "personal",
+        label: "Personal\x1b]0;evil\x07",
+        conversationId: "1203@g.us",
+        messageId: "m-1",
+        timestamp: "2026-12-10T09:55:00Z",
+      },
+    },
+    opts(false),
+    theme,
+  );
+  assert.ok(rendered);
+  const compact = rendered.render(100).join("\n");
+  assert.match(compact, /WhatsApp · Personal.* · Team \(Ada\)/);
+  assert.match(compact, /Hello.*world/);
+  assert.ok(!compact.includes("\x1b["), "CSI escapes from untrusted text must never reach the terminal");
+  assert.ok(!compact.includes("\x1b]"), "OSC escapes from account labels must never reach the terminal");
+  assert.ok(!compact.includes("<untrusted-data"), "TUI card must hide raw untrusted-data tags");
+  assert.ok(!compact.includes("1203@g.us"), "conversationId stays hidden until expanded");
+
+  const expanded = renderNotificationMessage(
+    {
+      role: "custom",
+      customType: NOTIFICATION_CUSTOM_TYPE,
+      content: formatNotification({ provider: "telegram", account: "default" }, { chatName: "Bob", text: "Ping" }),
+      display: true,
+      timestamp: Date.now(),
+      details: {
+        provider: "telegram",
+        account: "default",
+        conversationId: "user:42",
+        messageId: "99",
+      },
+    },
+    opts(true),
+    theme,
+  );
+  const expandedText = expanded!.render(100).join("\n");
+  assert.match(expandedText, /Telegram · default · Bob/);
+  assert.match(expandedText, /Ping/);
+  assert.match(expandedText, /chat: user:42 · id: 99 · untrusted \(notify only\)/);
+
+  // Missing or invalid details returns undefined so Pi uses its default renderer.
+  assert.equal(
+    renderNotificationMessage({ role: "custom", customType: NOTIFICATION_CUSTOM_TYPE, content: "raw", display: true, timestamp: Date.now() }, opts(false), theme),
+    undefined,
+  );
+});
+
