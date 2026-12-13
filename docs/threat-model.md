@@ -1,6 +1,6 @@
 # Threat model
 
-Named after the bridges' `docs/threat-model.md` convention. WhatsApp, Telegram, Gmail and Asana are implemented. WhatsApp, Telegram and Asana MCP servers are registered by this package; Gmail uses the Gmail REST API v1 directly with loopback OAuth 2.0 + PKCE. Any `mcp__<provider>_*` server in the user's own `mcp.json` that is not one of this package's managed accounts (including any unmanaged Gmail MCP server) is blocked (T2). Vulnerability reporting will live in `SECURITY.md` at release time, as in pi-tg.
+Named after the bridges' `docs/threat-model.md` convention. WhatsApp, Telegram, Gmail, Asana and Slack are implemented. WhatsApp, Telegram and Asana MCP servers are registered by this package; Gmail uses the Gmail REST API v1 directly with loopback OAuth 2.0 + PKCE; Slack uses the Slack Web API directly with loopback OAuth 2.0 and Socket Mode for opt-in push notifications. Any `mcp__<provider>_*` server in the user's own `mcp.json` that is not one of this package's managed accounts (including any unmanaged Gmail or Slack MCP server) is blocked (T2). Vulnerability reporting will live in `SECURITY.md` at release time, as in pi-tg.
 
 ## Assets
 
@@ -11,6 +11,7 @@ Named after the bridges' `docs/threat-model.md` convention. WhatsApp, Telegram, 
 | Downloaded bridge executables | `~/.pi/agent/pi-messaging-bridge-whatsapp`, `…-telegram`, checksum-verified | This package |
 | Asana OAuth tokens | `~/.pi/agent/mcp-auth.json` (0600) | Pi |
 | Gmail OAuth tokens (`gmail.modify`) | `~/.pi/agent/pi-messaging-bridge-gmail/<account>.token.json` (0600, folder 0700, atomic writes, bound to Client ID), revoked and deleted on disconnect and uninstall | This package |
+| Slack OAuth user tokens & Socket Mode App-Level Tokens | `~/.pi/agent/pi-messaging-bridge-slack/<account>.token.json` and `<account>.json` (0600, folder 0700, atomic writes, bound to Client ID), revoked via `auth.revoke` and deleted on disconnect and uninstall | This package |
 | Gmail / Asana OAuth client secrets | Environment variables, referenced as `${VAR}`; also `~/.pi/agent/pi-messaging-bridge-gmail/<account>.json` and `~/.pi/agent/pi-messaging-bridge-asana/<account>.json` (0600, folder 0700), deleted on disconnect and uninstall | User / this package |
 | Bridge API tokens (read for notifications) | Bridge data dirs; read in memory, never copied | whatsapp-mcp / tg-mcp |
 | Permissions, read allowlists, account aliases | `~/.pi/agent/pi-messaging-bridge.json` (0600, no secrets) | This package |

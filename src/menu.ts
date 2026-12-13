@@ -270,7 +270,7 @@ export async function editAccount(
   for (;;) {
     const toggles = OPERATIONS.map((op) => `${entry.permissions.includes(op) ? "[x]" : "[ ]"} ${LABELS[op]}`);
     const notifyLabel = CAN_NOTIFY(status.provider)
-      ? `${entry.notifications ? "[x]" : "[ ]"} In-session notifications (${status.provider === "gmail" ? "new emails, every 5 min" : "new messages"})`
+      ? `${entry.notifications ? "[x]" : "[ ]"} In-session notifications (${status.provider === "gmail" ? "new emails, every 5 min" : status.provider === "slack" ? "new messages, Socket Mode" : "new messages"})`
       : undefined;
     const readFrom = `Read only from: ${entry.readFrom ? entry.readFrom.join(", ") || "no conversations" : "all conversations"}`;
     const notifyFrom = notifyLabel
@@ -298,7 +298,9 @@ export async function editAccount(
           "Enable in-session notifications?",
           status.provider === "gmail"
             ? "While Pi is open, this mailbox is polled every 5 minutes for new unread Inbox emails and shows them as untrusted notifications in chat. Notifications never start a turn, never reply, respect Read only from and Notify only from, and stop when Pi closes."
-            : "While Pi is open, new messages pushed by this account's local bridge appear as untrusted notifications in chat (no polling). Notifications never start a turn, never reply, respect Read only from and Notify only from, and stop when Pi closes.",
+            : status.provider === "slack"
+              ? "While Pi is open, new messages pushed over Slack Socket Mode appear as untrusted notifications in chat (no polling; requires an App-Level Token xapp-). Notifications never start a turn, never reply, respect Read only from and Notify only from, and stop when Pi closes."
+              : "While Pi is open, new messages pushed by this account's local bridge appear as untrusted notifications in chat (no polling). Notifications never start a turn, never reply, respect Read only from and Notify only from, and stop when Pi closes.",
         )
       ) {
         entry.notifications = true;

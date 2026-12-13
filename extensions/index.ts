@@ -5,7 +5,7 @@ import { request } from "node:http";
 import { connect as netConnect, type Socket } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { DEFAULT_ACCOUNT, instanceArgs, instanceDir } from "../src/bridges/instance.ts";
+import { DEFAULT_ACCOUNT, instanceArgs, instanceDir, serverName } from "../src/bridges/instance.ts";
 import { createWhatsAppAccounts } from "../src/bridges/whatsapp/accounts.ts";
 import { createSessionSigner } from "../src/bridges/whatsapp/approval.ts";
 import { bridgeStatus } from "../src/bridges/whatsapp/bridge-cli.ts";
@@ -15,6 +15,9 @@ import { createTelegramAccounts } from "../src/bridges/telegram/accounts.ts";
 import { createAsanaAccounts } from "../src/asana/accounts.ts";
 import { createGmailAccounts } from "../src/gmail/accounts.ts";
 import { createGmailPoller } from "../src/gmail/notifications.ts";
+import { createSlackAccounts, SLACK_SECRETS_DIR, slackAppTokenVariable } from "../src/slack/accounts.ts";
+import { createSlackSocketNotifier } from "../src/slack/notifications.ts";
+import { slackSecretStore, slackTokenStore } from "../src/slack/oauth.ts";
 import { createSessionSigner as createTelegramSigner } from "../src/bridges/telegram/approval.ts";
 import { bridgeStatus as telegramStatus } from "../src/bridges/telegram/bridge-cli.ts";
 import { createBridgeClient as createTelegramClient } from "../src/bridges/telegram/bridge-client.ts";
@@ -39,6 +42,7 @@ import { BridgeConnectError, createNotifier, listRecentChats, NOTIFICATION_CUSTO
 import { policyBlock } from "../src/policy.ts";
 import { asana } from "../src/providers/asana/index.ts";
 import { gmail } from "../src/providers/gmail/index.ts";
+import { knownChannel, slack } from "../src/providers/slack/index.ts";
 import { telegram } from "../src/providers/telegram/index.ts";
 import { whatsapp } from "../src/providers/whatsapp/index.ts";
 import { createRegistry } from "../src/registry.ts";
@@ -47,6 +51,7 @@ import type { BridgeAccounts, ConfigAccess } from "../src/types/bridges.ts";
 import type { Config } from "../src/types/config.ts";
 import type { BridgeEndpoint, GmailPoller, Notifier, NotifyProvider } from "../src/types/notifications.ts";
 import type { FacadeCallContext, Provider, ProviderId } from "../src/types/provider.ts";
+import type { SlackSocketNotifier } from "../src/types/slack.ts";
 import type { BridgeRelease } from "../src/types/whatsapp.ts";
 
 type BridgeRuntime = {
@@ -475,7 +480,7 @@ function defaultDeps(): Deps {
   return {
     agentDir,
     instanceLockPath: (provider, account) => bridgeInstanceLockPath(provider, account),
-    providers: [whatsapp, telegram, gmail, asana],
+    providers: [whatsapp, telegram, gmail, asana, slack],
     bridges: (pi, access) => [
       createWhatsAppAccounts(pi, {
         agentDir,
@@ -508,6 +513,7 @@ function defaultDeps(): Deps {
       }),
       createGmailAccounts({ agentDir, ...access, env: process.env }),
       createAsanaAccounts(pi, { agentDir, ...access, env: process.env }),
+      createSlackAccounts({ agentDir, ...access, env: process.env }),
     ],
     connectEvents: (provider, account, cfg, signal) => resolveBridgeEndpoint(provider, account, cfg, signal),
   };
@@ -549,6 +555,29 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     },
     beforeRead: () => syncNotificationsFromDisk(),
     intervalMs: deps.gmailPollIntervalMs,
+  });
+  const slackSecrets = slackSecretStore(join(deps.agentDir, SLACK_SECRETS_DIR));
+  const slackTokens = slackTokenStore(join(deps.agentDir, SLACK_SECRETS_DIR));
+  const slackNotifier: SlackSocketNotifier = createSlackSocketNotifier({
+    getAppToken: async (account) => {
+      const fromEnv = process.env[slackAppTokenVariable(account)];
+      if (fromEnv) return fromEnv;
+      const clientId = notifyConfig.accounts.find((a) => a.provider === "slack" && a.account === account)?.clientId;
+      if (!clientId) return undefined;
+      return (await slackSecrets.secretFor(account, clientId))?.appToken;
+    },
+    getIdentity: async (account) => {
+      const clientId = notifyConfig.accounts.find((a) => a.provider === "slack" && a.account === account)?.clientId;
+      if (!clientId) return undefined;
+      const tok = await slackTokens.tokenFor(account, clientId);
+      return tok ? { teamId: tok.teamId, userId: tok.userId } : undefined;
+    },
+    resolveChannel: async (account, channelId) => knownChannel(serverName("slack", account), channelId)?.name,
+    emit: (message) => {
+      // Notify-only: never starts a turn, never calls a tool.
+      pi.sendMessage(message, { triggerTurn: false });
+    },
+    beforeRead: () => syncNotificationsFromDisk(),
   });
   // Calls made by the messaging_* tools (carrying dispatch-time readFrom context for single-conversation writes).
   const facadeCalls = new Map<string, FacadeCallContext>();
@@ -600,6 +629,23 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
         readFrom: notificationScope(a),
       }));
     gmailPoller.sync(gmailTargets);
+    const slackBridge = bridges.find((b) => b.provider === "slack");
+    const slackTargets = source.accounts
+      .filter(
+        (a): a is typeof a & { provider: "slack" } =>
+          a.provider === "slack" &&
+          a.notifications === true &&
+          a.permissions.includes("read") &&
+          Boolean(slackBridge?.call) &&
+          (slackBridge?.usable?.(a.account) ?? true),
+      )
+      .map((a) => ({
+        provider: "slack" as const,
+        account: a.account,
+        label: a.label,
+        readFrom: notificationScope(a),
+      }));
+    slackNotifier.sync(slackTargets);
   }
 
   /**
@@ -797,6 +843,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     configWatcher = undefined;
     notifier?.stop();
     gmailPoller.stop();
+    slackNotifier.stop();
     session = undefined;
     for (const bridge of bridges) await bridge.shutdown(event.reason);
   });
@@ -804,7 +851,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   pi.registerMessageRenderer(NOTIFICATION_CUSTOM_TYPE, renderNotificationMessage);
 
   pi.registerCommand("messaging", {
-    description: "Messaging accounts: connect or disconnect WhatsApp, Telegram, Gmail and Asana accounts, check them, choose what the model may do, or uninstall",
+    description: "Messaging accounts: connect or disconnect WhatsApp, Telegram, Gmail, Asana and Slack accounts, check them, choose what the model may do, or uninstall",
     handler: async (_args, ctx) => {
       session = ctx;
       const removeConfig = async () => {
@@ -823,9 +870,11 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
       const notificationStatus = (provider: Provider["id"], account: string) =>
         provider === "gmail"
           ? gmailPoller.status(account)
-          : notifier && (provider === "whatsapp" || provider === "telegram")
-            ? notifier.status(provider, account)
-            : undefined;
+          : provider === "slack"
+            ? slackNotifier.status(account)
+            : notifier && (provider === "whatsapp" || provider === "telegram")
+              ? notifier.status(provider, account)
+              : undefined;
       const restartNotifications = (provider: Provider["id"], account: string) => {
         if (notifier && (provider === "whatsapp" || provider === "telegram")) notifier.retry(provider, account);
       };

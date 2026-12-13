@@ -1,6 +1,6 @@
 # pi-messaging-bridge
 
-*One safe messaging layer for Pi agents: WhatsApp, Telegram, Gmail and Asana.*
+*One safe messaging layer for Pi agents: WhatsApp, Telegram, Gmail, Asana and Slack.*
 
 > **Status: 0.5.** WhatsApp, Telegram, Gmail (direct Gmail REST API v1: full threads, direct thread replies, attachment downloads, and opt-in 5-minute polling notifications) and Asana work, with several accounts each, plus optional in-session push notifications for WhatsApp and Telegram (macOS and Linux; no polling) with per-chat notification filters and a recent-chats picker.
 
@@ -22,6 +22,7 @@ Restart Pi, then open `/messaging` to connect an account. If you use pi-whatsapp
 | Telegram | The [tg-mcp](https://github.com/Gybra/tg-mcp) bridge (your own account and API credentials), one per account | `/messaging` › Telegram |
 | Gmail | Direct Gmail REST API v1, with your own Google OAuth Desktop client, one per mailbox | `/messaging` › Gmail |
 | Asana | Asana's official MCP server V2, with your own Asana MCP app, one per workspace: read tasks, reply with comments; every other Asana change is blocked | `/messaging` › Asana |
+| Slack | Direct Slack Web API with your own Slack App (OAuth 2.0 user token), one per workspace, plus optional Socket Mode push notifications (`xapp-` App-Level Token) | `/messaging` › Slack |
 
 Every provider is optional. Connect only the accounts you use.
 
