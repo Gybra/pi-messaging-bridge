@@ -13,7 +13,8 @@ import type { Operation, ProviderId } from "./types/provider.ts";
 
 const TITLES: Record<ProviderId, string> = { whatsapp: "WhatsApp", telegram: "Telegram", gmail: "Gmail", asana: "Asana", slack: "Slack" };
 const BRIDGED = (provider: string) => provider === "whatsapp" || provider === "telegram";
-const CAN_NOTIFY = (provider: string) => BRIDGED(provider) || provider === "gmail" || provider === "slack";
+const DIRECT = (provider: string) => provider === "gmail" || provider === "slack";
+const CAN_NOTIFY = (provider: string) => BRIDGED(provider) || DIRECT(provider);
 const LABELS: Record<Operation, string> = { read: "Read and search", send: "Send (each message reviewed)", draft: "Create drafts", mark_read: "Mark as read", labels: "Change labels" };
 const BACK = "← Back";
 const UNINSTALL = "Uninstall pi-messaging-bridge…";
@@ -172,9 +173,9 @@ async function uninstallPackage(ctx: MenuContext, deps: MenuDeps): Promise<boole
   const accounts = ours();
   const bridged = accounts.filter((a) => BRIDGED(a.provider));
   const remote = accounts.filter((a) => !BRIDGED(a.provider));
-  // Only for MCP-backed servers this package registered (Slack revokes its own OAuth token directly).
+  // Only for MCP-backed servers this package registered (direct REST providers revoke their own OAuth tokens).
   const logouts = remote
-    .filter((a) => a.provider !== "slack" && bridges.find((b) => b.provider === a.provider)?.usable?.(a.account) !== false)
+    .filter((a) => !DIRECT(a.provider) && bridges.find((b) => b.provider === a.provider)?.usable?.(a.account) !== false)
     .map((a) => `/mcp logout ${serverName(a.provider, a.account)}`);
   const remoteNames = [...new Set(remote.map((a) => TITLES[a.provider]))].join(" and ");
   const plan = [
