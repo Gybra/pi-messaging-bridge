@@ -2,10 +2,8 @@
 // The Client ID is in this package's settings; the Client Secret and OAuth tokens are kept in
 // private 0600 files inside pi-messaging-bridge-gmail/ (or the Client Secret from ${VAR}).
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { createHash, randomBytes } from "node:crypto";
-import { chmod, mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { DEFAULT_ACCOUNT } from "../bridges/instance.ts";
 import { isGoogleClientId, withAccount, withoutAccount } from "../config.ts";
 import { MessagingError } from "../errors.ts";
@@ -14,7 +12,7 @@ import type { BridgeAccounts, SaveHooks } from "../types/bridges.ts";
 import type { Config } from "../types/config.ts";
 import type { GmailClient, GmailFetch, GmailOAuthOptions, GmailToken } from "../types/gmail.ts";
 import { createGmailApi } from "./api.ts";
-import { isSafeDir, NAMES_CLIENT_FILE, newestClientFile, readClientFile, secretStore, shownPath } from "./client-file.ts";
+import { DOWNLOADS_DIR, NAMES_CLIENT_FILE, newestClientFile, readClientFile, safeAttachmentName, secretStore, shownPath, writeDownloadedFile } from "./client-file.ts";
 import { authorizeGmail, revokeToken, tokenStore } from "./oauth.ts";
 
 const SETUP_GUIDE = "https://console.cloud.google.com/apis/credentials";
@@ -40,32 +38,8 @@ export function secretVariable(account: string): string {
 
 const interactive = (ctx: ExtensionContext) => ctx.mode === "tui" && ctx.hasUI;
 export const SECRETS_DIR = "pi-messaging-bridge-gmail";
-export const DOWNLOADS_DIR = "pi-messaging-bridge-downloads";
+export { DOWNLOADS_DIR };
 const MAX_ATTACHMENT_BYTES = 35 * 1024 * 1024;
-const MAX_FILENAME_BYTES = 120;
-const BIDI_AND_CONTROL = /[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069/\\:*?"<>|]/g;
-
-function truncateUtf8(value: string, maxBytes: number): string {
-  let out = "";
-  let bytes = 0;
-  for (const ch of value) {
-    const len = Buffer.byteLength(ch, "utf8");
-    if (bytes + len > maxBytes) break;
-    out += ch;
-    bytes += len;
-  }
-  return out;
-}
-
-function safeAttachmentName(raw: string | undefined, messageId: string, attachmentId: string): string {
-  const cleaned = basename(String(raw ?? "").replace(/\\/g, "/"))
-    .replace(BIDI_AND_CONTROL, "_")
-    .replace(/^\.+/, "")
-    .trim();
-  const base = truncateUtf8(cleaned, MAX_FILENAME_BYTES);
-  const prefix = createHash("sha256").update(`${messageId}\0${attachmentId}`).digest("hex").slice(0, 12);
-  return `${prefix}-${base || "attachment"}`;
-}
 const PATH_TOOLS = new Set(["read", "write", "edit", "ls", "find", "grep"]);
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
 
@@ -169,22 +143,11 @@ export function createGmailAccounts(deps: GmailDeps): BridgeAccounts {
         if (bytes.length > MAX_ATTACHMENT_BYTES) {
           throw new MessagingError("provider_error", "Gmail attachment exceeds the 35 MB safety limit.");
         }
-        const rootDir = join(deps.agentDir, DOWNLOADS_DIR);
-        const gmailDir = join(rootDir, "gmail");
-        const accountDir = join(gmailDir, account);
-        for (const dir of [rootDir, gmailDir, accountDir]) {
-          if (!(await isSafeDir(dir))) throw new MessagingError("provider_error", `${dir} is not a folder.`);
-        }
-        await mkdir(accountDir, { recursive: true, mode: 0o700 });
-        if (process.platform !== "win32") await chmod(accountDir, 0o700);
-        const filePath = join(accountDir, safeAttachmentName(name, messageId, attachmentId));
-        const tmp = `${filePath}.${randomBytes(6).toString("hex")}.tmp`;
+        let filePath: string;
         try {
-          await writeFile(tmp, bytes, { mode: 0o600 });
-          await rename(tmp, filePath);
+          filePath = await writeDownloadedFile(deps.agentDir, "gmail", account, safeAttachmentName(name, messageId, attachmentId), bytes);
         } catch (error) {
-          await unlink(tmp).catch(() => {});
-          throw error;
+          throw new MessagingError("provider_error", (error as Error).message);
         }
         return { path: filePath, ...(name ? { name } : {}), ...(mime ? { mime } : {}), size: bytes.length };
       }

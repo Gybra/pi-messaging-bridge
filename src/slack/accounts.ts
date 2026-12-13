@@ -3,26 +3,21 @@
 // The Client ID is in this package's settings; Client Secret, App-Level Token and OAuth tokens are
 // kept in private 0600 files inside pi-messaging-bridge-slack/ (or from ${VAR}).
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { createHash, randomBytes } from "node:crypto";
-import { chmod, mkdir, rename, unlink, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { DEFAULT_ACCOUNT, serverName } from "../bridges/instance.ts";
 import { isSlackAppToken, isSlackClientId, withAccount, withoutAccount } from "../config.ts";
 import { MessagingError } from "../errors.ts";
-import { isClientSecret, isSafeDir, shownPath } from "../gmail/client-file.ts";
+import { isClientSecret, safeAttachmentName, shownPath, writeDownloadedFile } from "../gmail/client-file.ts";
 import { forgetSlackWorkspace, knownChannel } from "../providers/slack/index.ts";
 import { enqueueReview, isSlackWrite, promptSecret, reviewSlack, slackWriteProblem } from "../review.ts";
-import type { BridgeAccounts, SaveHooks } from "../types/bridges.ts";
+import type { SaveHooks } from "../types/bridges.ts";
 import type { Config } from "../types/config.ts";
-import type { SlackClient, SlackFetch, SlackOAuthOptions, SlackSecretRecord, SlackToken } from "../types/slack.ts";
+import type { SlackBridgeAccounts, SlackClient, SlackFetch, SlackOAuthOptions, SlackSecretRecord, SlackToken } from "../types/slack.ts";
 import { createSlackApi } from "./api.ts";
 import { authorizeSlack, revokeSlackToken, slackAppManifest, slackSecretStore, slackTokenStore } from "./oauth.ts";
 
 const APPS_PORTAL = "https://api.slack.com/apps";
 export const SLACK_SECRETS_DIR = "pi-messaging-bridge-slack";
-const DOWNLOADS_DIR = "pi-messaging-bridge-downloads";
-const MAX_FILENAME_BYTES = 120;
-const BIDI_AND_CONTROL = /[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069/\\:*?"<>|]/g;
 const PATH_TOOLS = new Set(["read", "write", "edit", "ls", "find", "grep"]);
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
 
@@ -30,7 +25,6 @@ type SlackDeps = {
   agentDir: string;
   config(): Config;
   save(next: Config, hooks?: SaveHooks): Promise<void>;
-  withSnapshot?<T>(fn: () => Promise<T>): Promise<T>;
   env: NodeJS.ProcessEnv;
   fetch?: SlackFetch;
   /** Injectable OAuth flow for tests. */
@@ -51,29 +45,7 @@ const interactive = (ctx: ExtensionContext) => ctx.mode === "tui" && ctx.hasUI;
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
 
-function truncateUtf8(value: string, maxBytes: number): string {
-  let out = "";
-  let bytes = 0;
-  for (const ch of value) {
-    const len = Buffer.byteLength(ch, "utf8");
-    if (bytes + len > maxBytes) break;
-    out += ch;
-    bytes += len;
-  }
-  return out;
-}
-
-function safeAttachmentName(raw: string | undefined, messageTs: string, fileId: string): string {
-  const cleaned = basename(String(raw ?? "").replace(/\\/g, "/"))
-    .replace(BIDI_AND_CONTROL, "_")
-    .replace(/^\.+/, "")
-    .trim();
-  const base = truncateUtf8(cleaned, MAX_FILENAME_BYTES);
-  const prefix = createHash("sha256").update(`${messageTs}\0${fileId}`).digest("hex").slice(0, 12);
-  return `${prefix}-${base || "attachment"}`;
-}
-
-export function createSlackAccounts(deps: SlackDeps): BridgeAccounts {
+export function createSlackAccounts(deps: SlackDeps): SlackBridgeAccounts {
   const ready = new Map<string, { teamId?: string; teamName?: string; userId?: string; userName?: string }>();
   const open = new Set<AbortController>();
   const dir = join(deps.agentDir, SLACK_SECRETS_DIR);
@@ -93,7 +65,7 @@ export function createSlackAccounts(deps: SlackDeps): BridgeAccounts {
     const fromEnv = deps.env[slackSecretVariable(account)];
     if (fromEnv && isClientSecret(fromEnv)) return { clientId, clientSecret: fromEnv };
     const saved = await secrets.secretFor(account, clientId);
-    return saved ? { clientId: saved.clientId, clientSecret: saved.clientSecret } : undefined;
+    return saved?.clientSecret ? { clientId: saved.clientId, clientSecret: saved.clientSecret } : undefined;
   }
 
   async function getAppToken(account: string): Promise<string | undefined> {
@@ -103,6 +75,15 @@ export function createSlackAccounts(deps: SlackDeps): BridgeAccounts {
     if (!clientId) return undefined;
     const saved = await secrets.secretFor(account, clientId);
     return saved?.appToken;
+  }
+
+  async function getIdentity(account: string): Promise<{ teamId?: string; userId?: string } | undefined> {
+    const cached = ready.get(account);
+    if (cached) return { teamId: cached.teamId, userId: cached.userId };
+    const clientId = entry(account)?.clientId;
+    if (!clientId) return undefined;
+    const tok = await tokens.tokenFor(account, clientId);
+    return tok ? { teamId: tok.teamId, userId: tok.userId } : undefined;
   }
 
   const api = createSlackApi({ getClient, tokens, fetch: deps.fetch });
@@ -156,6 +137,22 @@ export function createSlackAccounts(deps: SlackDeps): BridgeAccounts {
     return approved ? undefined : { block: true, reason: "The user did not approve this Slack message. Nothing was sent. Do not retry unless the user asks." };
   }
 
+  async function findMessage(account: string, channel: string, messageTs: string, signal?: AbortSignal): Promise<Record<string, unknown> | undefined> {
+    const hist = (await api.call(account, "conversations.history", { channel, latest: messageTs, oldest: messageTs, inclusive: true, limit: 1 }, signal)) as Record<string, unknown>;
+    const histMsgs = Array.isArray(hist.messages) ? hist.messages.filter(isRecord) : [];
+    const exact = histMsgs.find((m) => str(m.ts) === messageTs);
+    if (exact) return exact;
+
+    // Thread replies are not returned by conversations.history; look up via conversations.replies.
+    try {
+      const replies = (await api.call(account, "conversations.replies", { channel, ts: messageTs, limit: 100 }, signal)) as Record<string, unknown>;
+      const replyMsgs = Array.isArray(replies.messages) ? replies.messages.filter(isRecord) : [];
+      return replyMsgs.find((m) => str(m.ts) === messageTs);
+    } catch {
+      return undefined;
+    }
+  }
+
   async function downloadAttachment(account: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const channel = str(args.channel);
     const messageTs = str(args.messageTs);
@@ -163,10 +160,7 @@ export function createSlackAccounts(deps: SlackDeps): BridgeAccounts {
     if (!channel || !messageTs) {
       throw new MessagingError("invalid_request", "channel and messageTs are required to download a Slack attachment.");
     }
-    // Verify the file belongs to this conversation and message before fetching its private URL.
-    const hist = (await api.call(account, "conversations.history", { channel, latest: messageTs, oldest: messageTs, inclusive: true, limit: 1 }, signal)) as Record<string, unknown>;
-    const msgs = Array.isArray(hist.messages) ? hist.messages.filter(isRecord) : [];
-    const msg = msgs.find((m) => str(m.ts) === messageTs) ?? msgs[0];
+    const msg = await findMessage(account, channel, messageTs, signal);
     const files = msg && Array.isArray(msg.files) ? msg.files.filter(isRecord) : [];
     const file = requestedFileId ? files.find((f) => str(f.id) === requestedFileId) : files[0];
     if (!file) {
@@ -178,24 +172,13 @@ export function createSlackAccounts(deps: SlackDeps): BridgeAccounts {
       throw new MessagingError("provider_error", "Slack did not provide a private download URL for that file.");
     }
     const bytes = await api.downloadFile(account, downloadUrl, signal);
-    const rootDir = join(deps.agentDir, DOWNLOADS_DIR);
-    const slackDir = join(rootDir, "slack");
-    const accountDir = join(slackDir, account);
-    for (const d of [rootDir, slackDir, accountDir]) {
-      if (!(await isSafeDir(d))) throw new MessagingError("provider_error", `${d} is not a folder.`);
-    }
-    await mkdir(accountDir, { recursive: true, mode: 0o700 });
-    if (process.platform !== "win32") await chmod(accountDir, 0o700);
     const name = str(file.name) ?? str(file.title);
     const mime = str(file.mimetype);
-    const filePath = join(accountDir, safeAttachmentName(name, messageTs, fileId));
-    const tmp = `${filePath}.${randomBytes(6).toString("hex")}.tmp`;
+    let filePath: string;
     try {
-      await writeFile(tmp, bytes, { mode: 0o600 });
-      await rename(tmp, filePath);
+      filePath = await writeDownloadedFile(deps.agentDir, "slack", account, safeAttachmentName(name, messageTs, fileId), bytes);
     } catch (error) {
-      await unlink(tmp).catch(() => {});
-      throw error;
+      throw new MessagingError("provider_error", (error as Error).message);
     }
     return { path: filePath, ...(name ? { name } : {}), ...(mime ? { mime } : {}), size: bytes.length };
   }
@@ -211,6 +194,8 @@ export function createSlackAccounts(deps: SlackDeps): BridgeAccounts {
 
   return {
     provider: "slack",
+    getAppToken,
+    getIdentity,
 
     async register(_ctx, names) {
       for (const account of [...ready.keys()]) if (!names.includes(account)) ready.delete(account);
@@ -262,8 +247,10 @@ export function createSlackAccounts(deps: SlackDeps): BridgeAccounts {
       }
 
       const existingSecret = await secrets.secretFor(account, clientId);
-      const envSecret = deps.env[secretVar];
-      let clientSecret = envSecret && isClientSecret(envSecret) ? envSecret : existingSecret?.clientSecret;
+      const envSecretRaw = deps.env[secretVar];
+      const validEnvSecret = envSecretRaw && isClientSecret(envSecretRaw) ? envSecretRaw : undefined;
+      let typedSecret: string | undefined;
+      let clientSecret = validEnvSecret ?? existingSecret?.clientSecret;
       if (!clientSecret) {
         const entered = await promptSecret(
           ctx,
@@ -274,15 +261,17 @@ export function createSlackAccounts(deps: SlackDeps): BridgeAccounts {
         if (!isClientSecret(entered.trim())) {
           return ctx.ui.notify("That does not look like a valid Slack Client Secret. Nothing was changed.", "error");
         }
-        clientSecret = entered.trim();
+        typedSecret = entered.trim();
+        clientSecret = typedSecret;
       }
 
-      const existingAppToken = existingSecret?.appToken;
-      const envAppToken = deps.env[appTokenVar];
-      let appToken = envAppToken && isSlackAppToken(envAppToken) ? envAppToken : existingAppToken;
+      const envAppTokenRaw = deps.env[appTokenVar];
+      const validEnvAppToken = envAppTokenRaw && isSlackAppToken(envAppTokenRaw) ? envAppTokenRaw : undefined;
+      const hasAppToken = Boolean(validEnvAppToken ?? existingSecret?.appToken);
+      let typedAppToken: string | undefined;
       const wantAppToken = await ctx.ui.confirm(
         "Socket Mode push notifications (optional)",
-        appToken
+        hasAppToken
           ? "A Socket Mode App-Level Token (xapp-) is already configured. Do you want to replace it?"
           : `Do you want to enter a Socket Mode App-Level Token (xapp-…) now for real-time push notifications? (You can also set ${appTokenVar} or add it later.)`,
       );
@@ -296,7 +285,7 @@ export function createSlackAccounts(deps: SlackDeps): BridgeAccounts {
         if (!isSlackAppToken(enteredApp.trim())) {
           return ctx.ui.notify("That does not look like a Slack App-Level Token (expected xapp-…). Nothing was changed.", "error");
         }
-        appToken = enteredApp.trim();
+        typedAppToken = enteredApp.trim();
       }
 
       const controller = new AbortController();
@@ -324,6 +313,14 @@ export function createSlackAccounts(deps: SlackDeps): BridgeAccounts {
         ...(token.teamName && !entry(account)?.label ? { label: token.teamName } : {}),
       };
       const next = withAccount(deps.config(), savedEntry);
+      // Persist only user-typed secrets (never copy env-var secrets to disk), preserving prior saved fields.
+      const diskClientSecret = typedSecret ?? existingSecret?.clientSecret;
+      const diskAppToken = typedAppToken ?? existingSecret?.appToken;
+      const nextSecretRecord: SlackSecretRecord | undefined =
+        diskClientSecret || diskAppToken
+          ? { clientId, ...(diskClientSecret ? { clientSecret: diskClientSecret } : {}), ...(diskAppToken ? { appToken: diskAppToken } : {}) }
+          : undefined;
+
       let previousSecret: SlackSecretRecord | undefined;
       let previousToken: SlackToken | undefined;
       try {
@@ -331,9 +328,7 @@ export function createSlackAccounts(deps: SlackDeps): BridgeAccounts {
           beforeCommit: async () => {
             previousSecret = await secrets.read(account);
             previousToken = await tokens.read(account);
-            if (!envSecret || appToken) {
-              await secrets.write(account, { clientId, clientSecret, ...(appToken ? { appToken } : {}) });
-            }
+            if (nextSecretRecord) await secrets.write(account, nextSecretRecord);
             await tokens.write(account, token);
           },
           rollback: async () => {
@@ -399,17 +394,20 @@ export function createSlackAccounts(deps: SlackDeps): BridgeAccounts {
     },
 
     guard(event) {
-      if (PATH_TOOLS.has(event.toolName)) {
-        const text = Object.values(event.input).filter((v): v is string => typeof v === "string").join("\n");
-        if (text.includes(SLACK_SECRETS_DIR)) {
-          return `Blocked: ${SLACK_SECRETS_DIR} holds private Slack credentials and tokens.`;
-        }
-      }
-      if (SHELL_TOOLS.has(event.toolName)) {
-        const cmd = String(event.input.command ?? "");
-        if (cmd.includes(SLACK_SECRETS_DIR) || /PI_MESSAGING_SLACK_[A-Z0-9_]*(?:CLIENT_SECRET|APP_TOKEN)/.test(cmd)) {
-          return "Blocked: shell commands may not read pi-messaging-bridge Slack credentials.";
-        }
+      const target = PATH_TOOLS.has(event.toolName)
+        ? Object.values(event.input).filter((v): v is string => typeof v === "string").join("\n")
+        : SHELL_TOOLS.has(event.toolName)
+          ? event.input.command
+          : undefined;
+      if (typeof target !== "string") return undefined;
+      const text = target.toLowerCase();
+      const unescaped = event.toolName === "bash" ? text.replace(/\\/g, "") : text;
+      if (
+        text.includes(SLACK_SECRETS_DIR) ||
+        unescaped.includes(SLACK_SECRETS_DIR) ||
+        (SHELL_TOOLS.has(event.toolName) && (/pi_messaging_slack_[a-z0-9_]*(?:client_secret|app_token)/.test(text) || /pi_messaging_slack_[a-z0-9_]*(?:client_secret|app_token)/.test(unescaped)))
+      ) {
+        return `Blocked: ${SLACK_SECRETS_DIR} holds private Slack credentials and tokens.`;
       }
       return undefined;
     },

@@ -172,9 +172,9 @@ async function uninstallPackage(ctx: MenuContext, deps: MenuDeps): Promise<boole
   const accounts = ours();
   const bridged = accounts.filter((a) => BRIDGED(a.provider));
   const remote = accounts.filter((a) => !BRIDGED(a.provider));
-  // Only for servers this package registered: another server of that name would be signed out instead.
+  // Only for MCP-backed servers this package registered (Slack revokes its own OAuth token directly).
   const logouts = remote
-    .filter((a) => bridges.find((b) => b.provider === a.provider)?.usable?.(a.account) !== false)
+    .filter((a) => a.provider !== "slack" && bridges.find((b) => b.provider === a.provider)?.usable?.(a.account) !== false)
     .map((a) => `/mcp logout ${serverName(a.provider, a.account)}`);
   const remoteNames = [...new Set(remote.map((a) => TITLES[a.provider]))].join(" and ");
   const plan = [

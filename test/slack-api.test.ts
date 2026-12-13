@@ -138,3 +138,26 @@ test("createSlackApi downloadFile enforces *.slack.com HTTPS, rejects external r
     );
   });
 });
+
+test("createSlackApi downloadFile enforces streaming size cap when Content-Length is absent", async () => {
+  await withStore({ clientId: CLIENT.clientId, accessToken: "xoxp-valid" }, async (tokens) => {
+    let chunksPulled = 0;
+    const fakeFetch: SlackFetch = async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          chunksPulled += 1;
+          controller.enqueue(new Uint8Array(64));
+          if (chunksPulled >= 10) controller.close();
+        },
+      });
+      return new Response(stream, { status: 200 });
+    };
+
+    const api = createSlackApi({ getClient: async () => CLIENT, tokens, fetch: fakeFetch, maxDownloadBytes: 100 });
+    await assert.rejects(
+      api.downloadFile("work", "https://files.slack.com/files-pri/T01-F03/download/big.bin"),
+      (err: unknown) => err instanceof MessagingError && err.code === "provider_error" && /limit/i.test(err.message),
+    );
+    assert.ok(chunksPulled < 10, `expected stream to stop early, pulled ${chunksPulled} chunks`);
+  });
+});

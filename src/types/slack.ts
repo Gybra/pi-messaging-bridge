@@ -1,3 +1,4 @@
+import type { BridgeAccounts } from "./bridges.ts";
 import type { NotificationDetails } from "./notifications.ts";
 
 export type SlackClient = {
@@ -5,7 +6,9 @@ export type SlackClient = {
   clientSecret: string;
 };
 
-export type SlackSecretRecord = SlackClient & {
+export type SlackSecretRecord = {
+  clientId: string;
+  clientSecret?: string;
   appToken?: string;
 };
 
@@ -68,11 +71,15 @@ export type SlackSocketDeps = {
   createWebSocket?: (url: string) => SlackWebSocket;
   reconnectMs?: number;
   maxReconnectMs?: number;
-  now?: () => number;
 };
 
 export type SlackSocketNotifier = {
   sync(targets: SlackNotificationTarget[]): void;
   status(account: string): string | undefined;
   stop(): void;
+};
+
+export type SlackBridgeAccounts = BridgeAccounts & {
+  getAppToken(account: string): Promise<string | undefined>;
+  getIdentity(account: string): Promise<{ teamId?: string; userId?: string } | undefined>;
 };

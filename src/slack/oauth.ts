@@ -65,9 +65,9 @@ export function slackAppManifest(name = "Pi Messaging Bridge") {
 function validSecretRecord(value: unknown): value is SlackSecretRecord {
   if (!isRecord(value)) return false;
   if (typeof value.clientId !== "string" || !isSlackClientId(value.clientId)) return false;
-  if (typeof value.clientSecret !== "string" || !isClientSecret(value.clientSecret)) return false;
+  if (value.clientSecret !== undefined && (typeof value.clientSecret !== "string" || !isClientSecret(value.clientSecret))) return false;
   if (value.appToken !== undefined && (typeof value.appToken !== "string" || !isSlackAppToken(value.appToken))) return false;
-  return true;
+  return value.clientSecret !== undefined || value.appToken !== undefined;
 }
 
 function validToken(value: unknown): value is SlackToken {

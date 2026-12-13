@@ -136,6 +136,67 @@ test("slack.search queries search.messages and filters by conversationId and tim
   assert.equal(page.nextCursor, "2");
 });
 
+test("slack.search shifts after/before modifiers by one day so boundary-day messages are not dropped", async () => {
+  let capturedQuery = "";
+  const call = fakeCall(async (tool, args) => {
+    if (tool === "auth.test") return { ok: true, user_id: "U01ME" };
+    if (tool === "search.messages") {
+      capturedQuery = String(args.query);
+      const boundaryTs = String(Date.parse("2026-05-10T10:00:00Z") / 1000);
+      const beforeStartTs = String(Date.parse("2026-05-10T07:00:00Z") / 1000);
+      return {
+        ok: true,
+        messages: {
+          matches: [
+            { ts: boundaryTs, channel: { id: "C01GEN" }, user: "U02ALICE", text: "on boundary day" },
+            { ts: beforeStartTs, channel: { id: "C01GEN" }, user: "U02ALICE", text: "too early" },
+          ],
+          paging: { page: 1, pages: 1 },
+        },
+      };
+    }
+    throw new Error(`unexpected ${tool}`);
+  });
+
+  const page = await slack.search!(call, {
+    query: "release",
+    after: "2026-05-10T08:00:00Z",
+    before: "2026-05-10T18:00:00Z",
+    limit: 10,
+  });
+  assert.match(capturedQuery, /after:2026-05-09/);
+  assert.match(capturedQuery, /before:2026-05-11/);
+  assert.equal(page.items.length, 1);
+  assert.equal(page.items[0]?.text, "on boundary day");
+});
+
+test("slack.send maps a cached reply ts to its parent thread_ts", async () => {
+  forgetSlackWorkspace("slack-thread");
+  const sent: Record<string, unknown>[] = [];
+  const call = fakeCall(async (tool, args) => {
+    if (tool === "auth.test") return { ok: true, user_id: "U01ME" };
+    if (tool === "users.list") return { ok: true, members: [] };
+    if (tool === "conversations.replies") {
+      return {
+        ok: true,
+        messages: [
+          { ts: "1700000000.000100", thread_ts: "1700000000.000100", user: "U01ME", text: "Parent" },
+          { ts: "1700000200.000300", thread_ts: "1700000000.000100", user: "U02ALICE", text: "Reply" },
+        ],
+      };
+    }
+    if (tool === "chat.postMessage") {
+      sent.push(args);
+      return { ok: true, ts: "1700000400.000100" };
+    }
+    throw new Error(`unexpected ${tool}`);
+  }, "slack-thread");
+
+  await slack.getMessages!(call, { conversationId: "C01GEN", threadId: "1700000000.000100", limit: 20 });
+  await slack.send!(call, { conversationId: "C01GEN", text: "Follow-up", replyTo: "1700000200.000300", mode: "send" });
+  assert.deepEqual(sent[0], { channel: "C01GEN", text: "Follow-up", thread_ts: "1700000000.000100" });
+});
+
 test("slack.send sends plain text with optional thread_ts and rejects drafts or attachments", async () => {
   const sent: Record<string, unknown>[] = [];
   const call = fakeCall(async (tool, args) => {

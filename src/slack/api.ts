@@ -30,6 +30,7 @@ type SlackApiDeps = {
   getClient(account: string): Promise<SlackClient | undefined>;
   tokens: ReturnType<typeof slackTokenStore>;
   fetch?: SlackFetch;
+  maxDownloadBytes?: number;
 };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -64,6 +65,7 @@ function mapSlackError(account: string, code: string, retryAfter?: string | null
 
 export function createSlackApi(deps: SlackApiDeps) {
   const fetchFn: SlackFetch = deps.fetch ?? fetch;
+  const maxDownloadBytes = deps.maxDownloadBytes ?? MAX_DOWNLOAD_BYTES;
   const refreshing = new Map<string, Promise<string>>();
 
   async function getAccessToken(account: string, forceRefresh = false): Promise<string> {
@@ -186,14 +188,29 @@ export function createSlackApi(deps: SlackApiDeps) {
         throw new MessagingError("provider_error", `Slack file download failed (HTTP ${res.status}).`);
       }
       const declared = Number(res.headers.get("content-length") ?? "0");
-      if (Number.isFinite(declared) && declared > MAX_DOWNLOAD_BYTES) {
-        throw new MessagingError("provider_error", `Attachment exceeds the ${Math.round(MAX_DOWNLOAD_BYTES / (1024 * 1024))} MB download limit.`);
+      if (Number.isFinite(declared) && declared > maxDownloadBytes) {
+        throw new MessagingError("provider_error", `Attachment exceeds the ${Math.round(maxDownloadBytes / (1024 * 1024)) || 1} MB download limit.`);
       }
-      const arrayBuf = await res.arrayBuffer();
-      if (arrayBuf.byteLength > MAX_DOWNLOAD_BYTES) {
-        throw new MessagingError("provider_error", `Attachment exceeds the ${Math.round(MAX_DOWNLOAD_BYTES / (1024 * 1024))} MB download limit.`);
+      if (!res.body) return Buffer.alloc(0);
+      const reader = res.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          total += value.byteLength;
+          if (total > maxDownloadBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw new MessagingError("provider_error", `Attachment exceeds the ${Math.round(maxDownloadBytes / (1024 * 1024)) || 1} MB download limit.`);
+          }
+          chunks.push(value);
+        }
+      } finally {
+        reader.releaseLock();
       }
-      return Buffer.from(arrayBuf);
+      return Buffer.concat(chunks, total);
     }
     throw new MessagingError("provider_error", "Slack file download exceeded redirect limit.");
   }

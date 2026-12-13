@@ -14,6 +14,7 @@ type WorkspaceCache = {
   usersLoaded: boolean;
   users: Map<string, Participant>;
   channels: Map<string, SlackKnownChannel>;
+  threads: Map<string, string>;
 };
 
 const workspaces = new Map<string, WorkspaceCache>();
@@ -22,7 +23,7 @@ function cacheFor(server: string | undefined): WorkspaceCache {
   const key = server ?? "slack";
   let cache = workspaces.get(key);
   if (!cache) {
-    cache = { usersLoaded: false, users: new Map(), channels: new Map() };
+    cache = { usersLoaded: false, users: new Map(), channels: new Map(), threads: new Map() };
     workspaces.set(key, cache);
   }
   return cache;
@@ -37,6 +38,12 @@ function remember<K, V>(map: Map<K, V>, key: K, value: V): void {
 /** Returns cached channel display metadata for the TUI send review screen. */
 export function knownChannel(server: string, channelId: string): SlackKnownChannel | undefined {
   return workspaces.get(server)?.channels.get(channelId);
+}
+
+/** Returns cached user display name for notifications. */
+export function knownUser(server: string, userId: string): string | undefined {
+  const user = workspaces.get(server)?.users.get(userId);
+  return user?.name ?? user?.handle;
 }
 
 /** Clears cached workspace state on disconnect or in tests. */
@@ -227,8 +234,15 @@ export const slack: Provider = {
       ? record(await call("conversations.replies", { ...args, ts: query.threadId }))
       : record(await call("conversations.history", args));
 
+    const cache = cacheFor(call.server);
     const items = records(raw, "messages")
-      .map((m) => toMessage(query.conversationId, m, users, selfUserId))
+      .map((m) => {
+        const msg = toMessage(query.conversationId, m, users, selfUserId);
+        if (msg.id && msg.threadId && msg.threadId !== msg.id) {
+          remember(cache.threads, `${query.conversationId}:${msg.id}`, msg.threadId);
+        }
+        return msg;
+      })
       .sort((a, b) => Date.parse(b.sentAt) - Date.parse(a.sentAt));
 
     return { items, nextCursor: nextCursorOf(raw), source: "live" };
@@ -240,16 +254,19 @@ export const slack: Provider = {
     if (query.cursor !== undefined && (!/^[0-9]{1,4}$/.test(query.cursor) || pageNum < 1)) {
       throw new MessagingError("invalid_request", "cursor must be the nextCursor of the previous page.");
     }
+    const DAY_MS = 24 * 60 * 60 * 1000;
     const parts = [query.query.trim()];
     if (query.after) {
       const ms = Date.parse(query.after);
       if (Number.isNaN(ms)) throw new MessagingError("invalid_request", "after must be an ISO-8601 time or date.");
-      parts.push(`after:${new Date(ms).toISOString().slice(0, 10)}`);
+      // Slack's after: modifier excludes the date it names, so shift back one day and rely on the exact filter below.
+      parts.push(`after:${new Date(ms - DAY_MS).toISOString().slice(0, 10)}`);
     }
     if (query.before) {
       const ms = Date.parse(query.before);
       if (Number.isNaN(ms)) throw new MessagingError("invalid_request", "before must be an ISO-8601 time or date.");
-      parts.push(`before:${new Date(ms).toISOString().slice(0, 10)}`);
+      // Slack's before: modifier excludes the date it names, so shift forward one day and rely on the exact filter below.
+      parts.push(`before:${new Date(ms + DAY_MS).toISOString().slice(0, 10)}`);
     }
 
     const raw = record(
@@ -311,10 +328,11 @@ export const slack: Provider = {
     if (!request.conversationId) throw new MessagingError("invalid_request", "conversationId (Slack channel or DM ID) is required.");
     if (!request.text.trim()) throw new MessagingError("invalid_request", "text must be non-empty.");
 
+    const parentTs = request.replyTo ? cacheFor(call.server).threads.get(`${request.conversationId}:${request.replyTo}`) ?? request.replyTo : undefined;
     const args: Record<string, unknown> = {
       channel: request.conversationId,
       text: request.text,
-      ...(request.replyTo ? { thread_ts: request.replyTo } : {}),
+      ...(parentTs ? { thread_ts: parentTs } : {}),
     };
     const raw = record(await call("chat.postMessage", args));
     return { status: "sent", id: str(raw.ts) };
