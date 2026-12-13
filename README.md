@@ -1,8 +1,8 @@
 # pi-messaging-bridge
 
-*One safe messaging layer for Pi agents: WhatsApp, Telegram, Gmail and Asana.*
+*One safe messaging layer for Pi agents: WhatsApp, Telegram, Gmail, Asana and Slack.*
 
-> **Status: 0.5.** WhatsApp, Telegram, Gmail (direct Gmail REST API v1: full threads, direct thread replies, attachment downloads, and opt-in 5-minute polling notifications) and Asana work, with several accounts each, plus optional in-session push notifications for WhatsApp and Telegram (macOS and Linux; no polling) with per-chat notification filters and a recent-chats picker.
+> **Status: 0.6.** WhatsApp, Telegram, Gmail (direct Gmail REST API v1: full threads, direct thread replies, attachment downloads, and opt-in 5-minute polling notifications), Asana, and Slack (direct Slack Web API: channels, DMs, threads, search, attachment downloads, `mark_read`, and opt-in real-time Socket Mode push notifications) work, with several accounts each.
 
 Read and search your work conversations from [Pi](https://pi.dev) through one set of tools, and send messages or emails only after you approve each one inside Pi's terminal.
 
@@ -22,6 +22,7 @@ Restart Pi, then open `/messaging` to connect an account. If you use pi-whatsapp
 | Telegram | The [tg-mcp](https://github.com/Gybra/tg-mcp) bridge (your own account and API credentials), one per account | `/messaging` › Telegram |
 | Gmail | Direct Gmail REST API v1, with your own Google OAuth Desktop client, one per mailbox | `/messaging` › Gmail |
 | Asana | Asana's official MCP server V2, with your own Asana MCP app, one per workspace: read tasks, reply with comments; every other Asana change is blocked | `/messaging` › Asana |
+| Slack | Direct Slack Web API with your own Slack App (OAuth 2.0 user token), one per workspace, plus optional Socket Mode push notifications (`xapp-` App-Level Token) | `/messaging` › Slack |
 
 Every provider is optional. Connect only the accounts you use.
 
@@ -82,9 +83,15 @@ Asana uses Asana's official MCP server V2 (`https://mcp.asana.com/v2/mcp`), sign
 
 Each workspace is its own MCP server (`asana`, `asana-acme`). Disconnecting an account forgets its Client ID and deletes the secret Pi saved; run `/mcp logout asana` before disconnecting (or revoke the app in Asana Developer Console) to delete Pi's sign-in.
 
+### Slack
+
+Slack uses the Slack Web API directly with your own Slack App (created from the ready-to-paste App Manifest shown in `/messaging` › Slack › **Connect an account**), one OAuth user token per workspace. Real-time push notifications use **Socket Mode** (`xapp-` App-Level Token with scope `connections:write`); note that Slack load-balances Socket Mode events across all open connections of the same app, so if two Pi sessions are open at once each new message reaches only one of them.
+
+Disconnecting a workspace revokes its OAuth token with Slack (`auth.revoke`, best-effort) and deletes the saved credentials in `~/.pi/agent/pi-messaging-bridge-slack/`.
+
 ### Upgrading from 0.1
 
-Your accounts and permissions are kept. If you ever added an entry with `"provider": "slack"` to `~/.pi/agent/pi-messaging-bridge.json` by hand, back the file up and remove that entry before upgrading: Slack was replaced by Asana, and a file with an unknown provider is not loaded: no account is available until it is fixed and Pi is restarted.
+Your accounts and permissions are kept.
 
 ### If you use pi-whatsapp or pi-tg
 

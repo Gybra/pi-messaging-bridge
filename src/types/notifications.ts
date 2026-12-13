@@ -1,7 +1,7 @@
 import type { Socket } from "node:net";
 
 export type NotifyProvider = "whatsapp" | "telegram";
-export type NotificationProvider = NotifyProvider | "gmail";
+export type NotificationProvider = NotifyProvider | "gmail" | "slack";
 
 export type ConnectErrorCode = "not_configured" | "not_running" | "no_port" | "token_unavailable" | "status_unavailable" | "unsupported_platform";
 

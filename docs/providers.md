@@ -1,6 +1,6 @@
 # Providers
 
-Scope: **WhatsApp, Telegram, Gmail, Asana**. No other provider is analyzed or planned. Slack was replaced by Asana, which the maintainer uses.
+Scope: **WhatsApp, Telegram, Gmail, Asana, Slack**.
 
 Legend: ✅ supported and reliable today · 🟡 technically possible, not supported by the chosen backend yet · ❌ not available. For Gmail and Asana the marks describe the vendor's MCP server, not what this package exposes (see the README); Asana's read tools were verified by read-only spike S6, while live `add_comment` elicitation and long-lived token refresh are still to verify manually.
 
@@ -87,3 +87,9 @@ Two different products must stay separate:
 - **Send:** a plain-text comment on a task (`add_comment` with `task_id`, `text`, and optional `is_pinned`; `html_text` and extra fields are blocked), reviewed in Pi's TUI with the account, task name/ID, projects (when cached from reads) and exact text.
 - **Still to verify manually:** whether `add_comment` expects MCP elicitation (to test on a private test task) and OAuth token refresh after an hour and a Pi restart.
 - **Not supported:** attachments, `update_notifications` (`mark_read`), notifications in Pi, any other write.
+
+## Slack
+
+- **Backend:** direct Slack Web API (`https://slack.com/api/`) using built-in `fetch` (zero extra runtime dependencies), one OAuth user token per workspace.
+- **Auth & secrets:** loopback OAuth 2.0 (`http://127.0.0.1:53683/callback`) with the user's own Slack App (created from the ready-to-paste App Manifest shown in `/messaging`). Client Secret and optional Socket Mode App-Level Token (`xapp-`) from `${PI_MESSAGING_SLACK[_<ACCOUNT>]_CLIENT_SECRET}` / `${PI_MESSAGING_SLACK[_<ACCOUNT>]_APP_TOKEN}` or `~/.pi/agent/pi-messaging-bridge-slack/<account>.json` (0600); user token (`xoxp-`, with optional token rotation refresh) in `~/.pi/agent/pi-messaging-bridge-slack/<account>.token.json` (0600, bound to `clientId`), revoked via `auth.revoke` and deleted on disconnect and uninstall.
+- **Capabilities:** public/private channels, group DMs and 1:1 DMs (`conversations.list`), message history and threads (`conversations.history`, `conversations.replies`), server-side search (`search.messages`), contacts (`users.list`), plain-text send and thread replies (`chat.postMessage`, each reviewed in Pi's TUI with workspace, user and channel name), `mark_read` (`conversations.mark`), inbound file downloads (`url_private_download` over HTTPS `*.slack.com` into `~/.pi/agent/pi-messaging-bridge-downloads/slack/<account>/`), and opt-in real-time push notifications via **Socket Mode** (`apps.connections.open` + native Node `WebSocket`, `user_events`, isolated by `team_id` and scoped by `readFrom`/`notifyFrom`; note that Socket Mode distributes events across all open connections of the app, so with two Pi sessions open each message reaches only one of them). Outbound attachments, blocks and drafts are blocked.

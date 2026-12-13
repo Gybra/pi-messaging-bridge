@@ -5,6 +5,7 @@ import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { decodePrintableKey, Key, matchesKey, truncateToWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
 import { DraftReview, escapeReviewText } from "./bridges/telegram/review.ts";
 import type { KnownTask } from "./types/asana.ts";
+import type { SlackKnownChannel } from "./types/slack.ts";
 
 type GmailWrite = "send_message" | "create_draft";
 type ReviewLine = ConstructorParameters<typeof DraftReview>[0]["lines"][number];
@@ -15,12 +16,16 @@ const ALLOWED = [...RECIPIENTS, "subject", "body", "threadId", "replyToMessageId
 const GMAIL_ID = /^[0-9a-f]{8,32}$/;
 const ASANA_ALLOWED = ["task_id", "text", "is_pinned"];
 const ASANA_GID = /^[0-9]{1,32}$/;
+const SLACK_ALLOWED = ["channel", "text", "thread_ts"];
+const SLACK_CHANNEL = /^[CGDUW][A-Z0-9]{4,32}$/;
+const SLACK_TS = /^[0-9]{1,20}\.[0-9]{1,10}$/;
 // A plain address: anything that could add a header, a display name or a second address is refused.
 const EMAIL = /^[^\s@<>()[\]\\,;:"]+@[^\s@<>()[\]\\,;:".]+(\.[^\s@<>()[\]\\,;:".]+)+$/;
 const MAX_RECIPIENTS = 100;
 
 export const isGmailWrite = (tool: string): tool is GmailWrite => tool === "send_message" || tool === "create_draft";
 export const isAsanaWrite = (tool: string): tool is "add_comment" => tool === "add_comment";
+export const isSlackWrite = (tool: string): tool is "chat.postMessage" => tool === "chat.postMessage";
 
 // Shared across Gmail and Asana so two interactive reviews never open on top of each other (T14).
 let pendingReviews: Promise<unknown> = Promise.resolve();
@@ -185,6 +190,53 @@ export function asanaReviewLines(input: Record<string, unknown>, from: string, t
 /** Shows the exact Asana comment and resolves true only when the user approves it; an abort closes it. */
 export async function reviewAsana(ctx: ExtensionContext, input: Record<string, unknown>, from: string, task?: KnownTask, signal?: AbortSignal): Promise<boolean> {
   return showReview(ctx, asanaReviewLines(input, from, task), "Review outgoing Asana comment", "Approve and comment", signal);
+}
+
+/** Why a Slack message cannot be reviewed as given, or undefined. */
+export function slackWriteProblem(input: Record<string, unknown>): string | undefined {
+  const extra = Object.keys(input).filter((key) => !SLACK_ALLOWED.includes(key));
+  if (extra.length) {
+    return `pi-messaging-bridge reviews only plain-text Slack messages, so ${formatRejectedKeys(extra)} is not allowed (blocks, attachments and extra fields are not supported). Nothing was sent.`;
+  }
+  if (typeof input.channel !== "string" || !SLACK_CHANNEL.test(input.channel)) {
+    return "channel must be a Slack channel or DM ID (for example C01234567 or D01234567). Nothing was sent.";
+  }
+  if (typeof input.text !== "string" || input.text.trim() === "") {
+    return "text must be the plain text of the Slack message. Nothing was sent.";
+  }
+  if (input.thread_ts !== undefined && (typeof input.thread_ts !== "string" || !SLACK_TS.test(input.thread_ts))) {
+    return "thread_ts must be a Slack message timestamp (for example 1700000000.000100). Nothing was sent.";
+  }
+  return undefined;
+}
+
+/** What the Slack message review shows, every value escaped. */
+export function slackReviewLines(input: Record<string, unknown>, from: string, channel?: SlackKnownChannel): ReviewLine[] {
+  let hidden = 0;
+  const shown = (value: string) => {
+    const escaped = escapeReviewText(value);
+    hidden += escaped.hidden;
+    return escaped.text;
+  };
+  const oneLine = (value: string) => shown(value.replace(/\s+/g, " "));
+  const channelId = String(input.channel);
+  const lines: ReviewLine[] = [
+    { text: "Send this Slack message", tone: "title" },
+    { text: `From your ${oneLine(from)}`, tone: "muted" },
+    { text: channel ? `To: ${oneLine(channel.name)} (${shown(channelId)})` : `To channel ID: ${shown(channelId)}` },
+  ];
+  if (!channel) lines.push({ text: "Channel name was not loaded in this session: verify the Channel ID before approving.", tone: "muted" });
+  if (typeof input.thread_ts === "string") lines.push({ text: `Reply in thread ${shown(input.thread_ts)}`, tone: "muted" });
+  const body = shown(String(input.text));
+  if (hidden > 0) lines.push({ text: `⚠ Contains ${hidden} hidden or control characters, shown as ⟨U+…⟩. Check them before approving.`, tone: "warning" });
+  lines.push({ text: "" }, { text: "Message:", tone: "muted" });
+  for (const line of body.split("\n")) lines.push({ text: line, quoted: true });
+  return lines;
+}
+
+/** Shows the exact Slack message and resolves true only when the user approves it; an abort closes it. */
+export async function reviewSlack(ctx: ExtensionContext, input: Record<string, unknown>, from: string, channel?: SlackKnownChannel, signal?: AbortSignal): Promise<boolean> {
+  return showReview(ctx, slackReviewLines(input, from, channel), "Review outgoing Slack message", "Approve and send", signal);
 }
 
 const MAX_SECRET_INPUT = 256;

@@ -1,9 +1,9 @@
 // The OAuth client file Google lets the user download ("Download JSON"), and the private copy of
 // its Client Secret this package keeps per account. Both hold a secret: their content is never
 // shown, and paths are escaped before they reach the terminal.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, lstat, mkdir, open, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { isGoogleClientId } from "../config.ts";
 import { escapeReviewText } from "../bridges/telegram/review.ts";
@@ -12,6 +12,60 @@ import { escapeReviewText } from "../bridges/telegram/review.ts";
 const CLIENT_SECRET = /^[A-Za-z0-9_-]{10,200}$/;
 export const isClientSecret = (value: string): boolean => CLIENT_SECRET.test(value);
 const MAX_CLIENT_FILE = 64 * 1024;
+const MAX_FILENAME_BYTES = 120;
+const BIDI_AND_CONTROL = /[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069/\\:*?"<>|]/g;
+export const DOWNLOADS_DIR = "pi-messaging-bridge-downloads";
+
+function truncateUtf8(value: string, maxBytes: number): string {
+  let out = "";
+  let bytes = 0;
+  for (const ch of value) {
+    const len = Buffer.byteLength(ch, "utf8");
+    if (bytes + len > maxBytes) break;
+    out += ch;
+    bytes += len;
+  }
+  return out;
+}
+
+/** Sanitizes an inbound attachment filename and prefixes it with a stable hash to prevent traversal or collisions. */
+export function safeAttachmentName(raw: string | undefined, messageId: string, attachmentId: string): string {
+  const cleaned = basename(String(raw ?? "").replace(/\\/g, "/"))
+    .replace(BIDI_AND_CONTROL, "_")
+    .replace(/^\.+/, "")
+    .trim();
+  const base = truncateUtf8(cleaned, MAX_FILENAME_BYTES);
+  const prefix = createHash("sha256").update(`${messageId}\0${attachmentId}`).digest("hex").slice(0, 12);
+  return `${prefix}-${base || "attachment"}`;
+}
+
+/** Saves downloaded bytes atomically with mode 0600 inside a verified 0700 private downloads folder. */
+export async function writeDownloadedFile(
+  agentDir: string,
+  provider: string,
+  account: string,
+  filename: string,
+  bytes: Uint8Array,
+): Promise<string> {
+  const rootDir = join(agentDir, DOWNLOADS_DIR);
+  const providerDir = join(rootDir, provider);
+  const accountDir = join(providerDir, account);
+  for (const dir of [rootDir, providerDir, accountDir]) {
+    if (!(await isSafeDir(dir))) throw new Error(`${dir} is not a folder.`);
+  }
+  await mkdir(accountDir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") await chmod(accountDir, 0o700);
+  const filePath = join(accountDir, filename);
+  const tmp = `${filePath}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    await writeFile(tmp, bytes, { mode: 0o600 });
+    await rename(tmp, filePath);
+  } catch (error) {
+    await unlink(tmp).catch(() => {});
+    throw error;
+  }
+  return filePath;
+}
 export const CLIENT_FILE = /^client_secret_.*\.json$/;
 /** A downloaded client file named anywhere in a path or a shell command, also "client_secret_… (1).json". */
 export const NAMES_CLIENT_FILE = /client_secret_[^/\\]*?\.json/i;

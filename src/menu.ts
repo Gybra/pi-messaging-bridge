@@ -11,9 +11,9 @@ import type { ChatChoice } from "./types/notifications.ts";
 import type { AccountConfig, AccountStatus } from "./types/config.ts";
 import type { Operation, ProviderId } from "./types/provider.ts";
 
-const TITLES: Record<ProviderId, string> = { whatsapp: "WhatsApp", telegram: "Telegram", gmail: "Gmail", asana: "Asana" };
+const TITLES: Record<ProviderId, string> = { whatsapp: "WhatsApp", telegram: "Telegram", gmail: "Gmail", asana: "Asana", slack: "Slack" };
 const BRIDGED = (provider: string) => provider === "whatsapp" || provider === "telegram";
-const CAN_NOTIFY = (provider: string) => BRIDGED(provider) || provider === "gmail";
+const CAN_NOTIFY = (provider: string) => BRIDGED(provider) || provider === "gmail" || provider === "slack";
 const LABELS: Record<Operation, string> = { read: "Read and search", send: "Send (each message reviewed)", draft: "Create drafts", mark_read: "Mark as read", labels: "Change labels" };
 const BACK = "← Back";
 const UNINSTALL = "Uninstall pi-messaging-bridge…";
@@ -172,9 +172,9 @@ async function uninstallPackage(ctx: MenuContext, deps: MenuDeps): Promise<boole
   const accounts = ours();
   const bridged = accounts.filter((a) => BRIDGED(a.provider));
   const remote = accounts.filter((a) => !BRIDGED(a.provider));
-  // Only for servers this package registered: another server of that name would be signed out instead.
+  // Only for MCP-backed servers this package registered (Slack revokes its own OAuth token directly).
   const logouts = remote
-    .filter((a) => bridges.find((b) => b.provider === a.provider)?.usable?.(a.account) !== false)
+    .filter((a) => a.provider !== "slack" && bridges.find((b) => b.provider === a.provider)?.usable?.(a.account) !== false)
     .map((a) => `/mcp logout ${serverName(a.provider, a.account)}`);
   const remoteNames = [...new Set(remote.map((a) => TITLES[a.provider]))].join(" and ");
   const plan = [
@@ -270,7 +270,7 @@ export async function editAccount(
   for (;;) {
     const toggles = OPERATIONS.map((op) => `${entry.permissions.includes(op) ? "[x]" : "[ ]"} ${LABELS[op]}`);
     const notifyLabel = CAN_NOTIFY(status.provider)
-      ? `${entry.notifications ? "[x]" : "[ ]"} In-session notifications (${status.provider === "gmail" ? "new emails, every 5 min" : "new messages"})`
+      ? `${entry.notifications ? "[x]" : "[ ]"} In-session notifications (${status.provider === "gmail" ? "new emails, every 5 min" : status.provider === "slack" ? "new messages, Socket Mode" : "new messages"})`
       : undefined;
     const readFrom = `Read only from: ${entry.readFrom ? entry.readFrom.join(", ") || "no conversations" : "all conversations"}`;
     const notifyFrom = notifyLabel
@@ -298,7 +298,9 @@ export async function editAccount(
           "Enable in-session notifications?",
           status.provider === "gmail"
             ? "While Pi is open, this mailbox is polled every 5 minutes for new unread Inbox emails and shows them as untrusted notifications in chat. Notifications never start a turn, never reply, respect Read only from and Notify only from, and stop when Pi closes."
-            : "While Pi is open, new messages pushed by this account's local bridge appear as untrusted notifications in chat (no polling). Notifications never start a turn, never reply, respect Read only from and Notify only from, and stop when Pi closes.",
+            : status.provider === "slack"
+              ? "While Pi is open, new messages pushed over Slack Socket Mode appear as untrusted notifications in chat (no polling; requires an App-Level Token xapp-). Notifications never start a turn, never reply, respect Read only from and Notify only from, and stop when Pi closes."
+              : "While Pi is open, new messages pushed by this account's local bridge appear as untrusted notifications in chat (no polling). Notifications never start a turn, never reply, respect Read only from and Notify only from, and stop when Pi closes.",
         )
       ) {
         entry.notifications = true;

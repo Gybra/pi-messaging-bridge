@@ -1,0 +1,417 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { setup } from "../extensions/index.ts";
+import { configPath, saveConfig } from "../src/config.ts";
+import { MessagingError } from "../src/errors.ts";
+import { forgetSlackWorkspace, slack } from "../src/providers/slack/index.ts";
+import { createSlackAccounts, SLACK_SECRETS_DIR } from "../src/slack/accounts.ts";
+import { slackSecretStore, slackTokenStore } from "../src/slack/oauth.ts";
+import type { Config } from "../src/types/config.ts";
+import type { SlackFetch, SlackWebSocket } from "../src/types/slack.ts";
+
+const CLIENT_ID = "1234567890.9876543210123";
+const CLIENT_SECRET = "abcdef1234567890abcdef1234567890";
+const APP_TOKEN = "xapp-1-A0123456789-1234567890123-abcdef0123456789abcdef0123456789";
+
+function makeTuiCtx(approve: boolean): ExtensionContext {
+  return {
+    mode: "tui",
+    hasUI: true,
+    ui: {
+      custom: async () => approve,
+      notify: () => undefined,
+      confirm: async () => true,
+      input: async () => "",
+    },
+  } as unknown as ExtensionContext;
+}
+
+test("createSlackAccounts registers signed-in workspaces, runs reads, gates sends via TUI review, and downloads attachments privately", async () => {
+  const agentDir = await mkdtemp(join(tmpdir(), "pi-slack-acc-"));
+  try {
+    const secretsDir = join(agentDir, SLACK_SECRETS_DIR);
+    await slackSecretStore(secretsDir).write("work", { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, appToken: APP_TOKEN });
+    await slackTokenStore(secretsDir).write("work", {
+      clientId: CLIENT_ID,
+      accessToken: "xoxp-test-user-token",
+      teamId: "T01ACME",
+      teamName: "Acme",
+      userId: "U01ALICE",
+      userName: "alice",
+    });
+
+    let cfg: Config = {
+      version: 1,
+      accounts: [{ provider: "slack", account: "work", label: "Acme", permissions: ["read", "send"], clientId: CLIENT_ID }],
+    };
+
+    const posted: Record<string, unknown>[] = [];
+    const fakeFetch: SlackFetch = async (url, init) => {
+      if (url.startsWith("https://slack.com/api/conversations.history")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            messages: [
+              {
+                ts: "1700000100.000100",
+                files: [
+                  {
+                    id: "F01DOC",
+                    name: "notes.txt",
+                    mimetype: "text/plain",
+                    url_private_download: "https://files.slack.com/files-pri/T01-F01/download/notes.txt",
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "https://files.slack.com/files-pri/T01-F01/download/notes.txt") {
+        return new Response("secret attachment body", { status: 200 });
+      }
+      if (url === "https://slack.com/api/chat.postMessage") {
+        posted.push(JSON.parse(String(init?.body ?? "{}")));
+        return new Response(JSON.stringify({ ok: true, ts: "1700000200.000100" }), { status: 200 });
+      }
+      if (url === "https://slack.com/api/auth.revoke") {
+        return new Response(JSON.stringify({ ok: true, revoked: true }), { status: 200 });
+      }
+      throw new Error(`unexpected ${url}`);
+    };
+
+    const accounts = createSlackAccounts({
+      agentDir,
+      config: () => cfg,
+      save: async (next) => {
+        cfg = next;
+      },
+      env: {},
+      fetch: fakeFetch,
+    });
+
+    const tuiApprove = makeTuiCtx(true);
+    await accounts.register(tuiApprove, ["work"]);
+    assert.equal(accounts.usable?.("work"), true);
+    assert.match(await accounts.status("work"), /Acme.*@alice.*Socket Mode token set/);
+
+    // Declined review blocks send
+    await assert.rejects(
+      accounts.call!(makeTuiCtx(false), "work", "chat.postMessage", { channel: "C01GENERAL", text: "Nope" }),
+      (err: unknown) => err instanceof MessagingError && err.code === "not_permitted",
+    );
+    assert.equal(posted.length, 0);
+
+    // Approved review allows send
+    const res = (await accounts.call!(tuiApprove, "work", "chat.postMessage", { channel: "C01GENERAL", text: "Approved" })) as { ts: string };
+    assert.equal(res.ts, "1700000200.000100");
+    assert.equal(posted.length, 1);
+
+    // Download attachment writes a 0600 file inside private downloads dir
+    const file = (await accounts.call!(tuiApprove, "work", "download_attachment", {
+      channel: "C01GENERAL",
+      messageTs: "1700000100.000100",
+      fileId: "F01DOC",
+    })) as { path: string; size: number };
+    assert.equal(file.size, "secret attachment body".length);
+    assert.equal(await readFile(file.path, "utf8"), "secret attachment body");
+    if (process.platform !== "win32") {
+      assert.equal((await stat(file.path)).mode & 0o777, 0o600);
+    }
+
+    // Guard blocks file & shell access to Slack secrets (case-insensitive + bash backslash escaping)
+    assert.ok(accounts.guard({ toolName: "read", input: { path: join(secretsDir, "work.token.json") } }));
+    assert.ok(accounts.guard({ toolName: "read", input: { path: join(agentDir, "PI-MESSAGING-BRIDGE-SLACK", "work.token.json") } }));
+    assert.ok(accounts.guard({ toolName: "bash", input: { command: "cat ~/.pi/agent/PI-MESSAGING-BRIDGE-SLACK/work.token.json" } }));
+    assert.ok(accounts.guard({ toolName: "bash", input: { command: "cat ~/.pi/agent/pi-messaging\\-bridge-slack/work.token.json" } }));
+    assert.ok(accounts.guard({ toolName: "bash", input: { command: "echo $PI_MESSAGING_SLACK_APP_TOKEN" } }));
+    assert.equal(accounts.guard({ toolName: "read", input: { path: "/tmp/normal.txt" } }), undefined);
+
+    // Uninstall revokes and cleans up
+    const result = await accounts.uninstall(tuiApprove, { purge: true, logout: true });
+    assert.equal(result.complete, true);
+    assert.equal(accounts.usable?.("work"), false);
+  } finally {
+    await rm(agentDir, { recursive: true, force: true });
+  }
+});
+
+test("createSlackAccounts downloads attachments from thread replies via conversations.replies", async () => {
+  const agentDir = await mkdtemp(join(tmpdir(), "pi-slack-reply-"));
+  try {
+    const secretsDir = join(agentDir, SLACK_SECRETS_DIR);
+    await slackSecretStore(secretsDir).write("work", { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET });
+    await slackTokenStore(secretsDir).write("work", { clientId: CLIENT_ID, accessToken: "xoxp-test-user-token" });
+    const cfg: Config = { version: 1, accounts: [{ provider: "slack", account: "work", permissions: ["read"], clientId: CLIENT_ID }] };
+
+    const fakeFetch: SlackFetch = async (url) => {
+      if (url.startsWith("https://slack.com/api/conversations.history")) {
+        return new Response(JSON.stringify({ ok: true, messages: [] }), { status: 200 });
+      }
+      if (url.startsWith("https://slack.com/api/conversations.replies")) {
+        const parsed = new URL(url);
+        assert.equal(parsed.searchParams.get("oldest"), "1700000200.000300");
+        assert.equal(parsed.searchParams.get("latest"), "1700000200.000300");
+        assert.equal(parsed.searchParams.get("inclusive"), "true");
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            messages: [
+              { ts: "1700000000.000100", text: "parent" },
+              {
+                ts: "1700000200.000300",
+                thread_ts: "1700000000.000100",
+                files: [
+                  {
+                    id: "F02REPLY",
+                    name: "reply.txt",
+                    mimetype: "text/plain",
+                    url_private_download: "https://files.slack.com/files-pri/T01-F02/download/reply.txt",
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "https://files.slack.com/files-pri/T01-F02/download/reply.txt") {
+        return new Response("reply attachment", { status: 200 });
+      }
+      throw new Error(`unexpected ${url}`);
+    };
+
+    const accounts = createSlackAccounts({ agentDir, config: () => cfg, save: async () => undefined, env: {}, fetch: fakeFetch });
+    const tui = makeTuiCtx(true);
+    await accounts.register(tui, ["work"]);
+    const file = (await accounts.call!(tui, "work", "download_attachment", {
+      channel: "C01GENERAL",
+      messageTs: "1700000200.000300",
+      fileId: "F02REPLY",
+    })) as { path: string; size: number };
+    assert.equal(await readFile(file.path, "utf8"), "reply attachment");
+    assert.equal(file.size, "reply attachment".length);
+
+    // Rate limit from conversations.replies propagates instead of being swallowed
+    const rateLimitedAccounts = createSlackAccounts({
+      agentDir,
+      config: () => cfg,
+      save: async () => undefined,
+      env: {},
+      fetch: async (url) => {
+        if (url.startsWith("https://slack.com/api/conversations.history")) {
+          return new Response(JSON.stringify({ ok: true, messages: [] }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: false, error: "ratelimited" }), { status: 429, headers: { "Retry-After": "5" } });
+      },
+    });
+    await rateLimitedAccounts.register(tui, ["work"]);
+    await assert.rejects(
+      rateLimitedAccounts.call!(tui, "work", "download_attachment", { channel: "C01GENERAL", messageTs: "1700000200.000300" }),
+      (err: unknown) => err instanceof MessagingError && err.code === "provider_error" && /rate limit/i.test(err.message),
+    );
+  } finally {
+    await rm(agentDir, { recursive: true, force: true });
+  }
+});
+
+test("createSlackAccounts.connect never writes env secrets to disk and saves typed secret when env var is malformed", async () => {
+  const agentDir = await mkdtemp(join(tmpdir(), "pi-slack-connect-"));
+  try {
+    const secretsDir = join(agentDir, SLACK_SECRETS_DIR);
+
+    // Case A: valid env Client Secret + user types App-Level Token -> only appToken written to disk, never env clientSecret
+    let cfgA: Config = { version: 1, accounts: [] };
+    const accountsA = createSlackAccounts({
+      agentDir,
+      config: () => cfgA,
+      save: async (next, hooks) => {
+        await hooks?.beforeCommit?.();
+        cfgA = next;
+      },
+      env: { PI_MESSAGING_SLACK_CLIENT_SECRET: CLIENT_SECRET },
+      authorize: async () => ({ clientId: CLIENT_ID, accessToken: "xoxp-tok-a", teamId: "T01", teamName: "Acme", userId: "U01", userName: "alice" }),
+    });
+    const ctxA = {
+      mode: "tui",
+      hasUI: true,
+      ui: {
+        confirm: async () => true,
+        input: async () => CLIENT_ID,
+        custom: async () => APP_TOKEN,
+        notify: () => undefined,
+      },
+    } as unknown as ExtensionContext;
+    await accountsA.connect(ctxA, "default");
+    const savedA = await slackSecretStore(secretsDir).read("default");
+    assert.equal(savedA?.clientSecret, undefined);
+    assert.equal(savedA?.appToken, APP_TOKEN);
+
+    // Case B: malformed env Client Secret + user types valid Client Secret + skips App-Level Token -> typed secret saved on disk
+    let cfgB: Config = { version: 1, accounts: [] };
+    let confirmStep = 0;
+    const accountsB = createSlackAccounts({
+      agentDir,
+      config: () => cfgB,
+      save: async (next, hooks) => {
+        await hooks?.beforeCommit?.();
+        cfgB = next;
+      },
+      env: { PI_MESSAGING_SLACK_WORK_CLIENT_SECRET: "bad!" },
+      authorize: async () => ({ clientId: CLIENT_ID, accessToken: "xoxp-tok-b", teamId: "T02", teamName: "Beta", userId: "U02", userName: "bob" }),
+    });
+    const ctxB = {
+      mode: "tui",
+      hasUI: true,
+      ui: {
+        confirm: async () => {
+          confirmStep += 1;
+          return confirmStep === 1; // accept setup, decline optional appToken
+        },
+        input: async () => CLIENT_ID,
+        custom: async () => CLIENT_SECRET,
+        notify: () => undefined,
+      },
+    } as unknown as ExtensionContext;
+    await accountsB.connect(ctxB, "work");
+    const savedB = await slackSecretStore(secretsDir).read("work");
+    assert.equal(savedB?.clientSecret, CLIENT_SECRET);
+    assert.equal(savedB?.appToken, undefined);
+    assert.match(await accountsB.status("work"), /signed in \(Beta · @bob\)/);
+  } finally {
+    await rm(agentDir, { recursive: true, force: true });
+  }
+});
+
+test("extension setup wires Slack Socket Mode notifications with read permission, notifyFrom and resolveUser", async () => {
+  const agentDir = await mkdtemp(join(tmpdir(), "pi-slack-ext-"));
+  try {
+    forgetSlackWorkspace("slack-work");
+    const secretsDir = join(agentDir, SLACK_SECRETS_DIR);
+    await slackSecretStore(secretsDir).write("work", { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, appToken: APP_TOKEN });
+    await slackTokenStore(secretsDir).write("work", {
+      clientId: CLIENT_ID,
+      accessToken: "xoxp-ext-token",
+      teamId: "T01ACME",
+      teamName: "Acme",
+      userId: "U01ME",
+      userName: "me",
+    });
+    await saveConfig(configPath(agentDir), {
+      version: 1,
+      accounts: [
+        {
+          provider: "slack",
+          account: "work",
+          label: "Acme",
+          permissions: ["read"],
+          clientId: CLIENT_ID,
+          notifications: true,
+          notifyFrom: ["C01ALLOWED"],
+        },
+      ],
+    });
+
+    const handlers = new Map<string, (event: any, ctx: any) => Promise<any>>();
+    const sentMessages: { content: string; triggerTurn: boolean }[] = [];
+    const pi = {
+      on: (name: string, fn: (event: any, ctx: any) => Promise<any>) => handlers.set(name, fn),
+      registerTool: () => undefined,
+      registerCommand: () => undefined,
+      registerMessageRenderer: () => undefined,
+      getCommands: () => [],
+      getAllTools: () => [],
+      sendMessage: (msg: { content: string }, opts: { triggerTurn: boolean }) => sentMessages.push({ content: msg.content, triggerTurn: opts.triggerTurn }),
+    } as unknown as ExtensionAPI;
+
+    const listeners = new Map<string, Array<(ev?: any) => void>>();
+    const fakeWs: SlackWebSocket = {
+      send: () => undefined,
+      close: () => undefined,
+      addEventListener: (type, fn) => {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+    };
+    const fakeFetch: SlackFetch = async (url) => {
+      if (url === "https://slack.com/api/apps.connections.open") {
+        return new Response(JSON.stringify({ ok: true, url: "wss://wss-primary.slack.com/link/?ticket=t" }), { status: 200 });
+      }
+      if (url.startsWith("https://slack.com/api/users.list")) {
+        return new Response(JSON.stringify({ ok: true, members: [{ id: "U02ALICE", name: "alice", real_name: "Alice Rossi" }] }), { status: 200 });
+      }
+      if (url.startsWith("https://slack.com/api/conversations.list")) {
+        return new Response(JSON.stringify({ ok: true, channels: [{ id: "C01ALLOWED", name: "alerts", is_channel: true }] }), { status: 200 });
+      }
+      throw new Error(`unexpected ${url}`);
+    };
+
+    setup(pi, {
+      agentDir,
+      providers: [slack],
+      bridges: (_pi, access) => [createSlackAccounts({ agentDir, ...access, env: {}, fetch: fakeFetch })],
+      slackSocket: {
+        fetch: fakeFetch,
+        createWebSocket: () => {
+          queueMicrotask(() => {
+            for (const fn of listeners.get("open") ?? []) fn();
+          });
+          return fakeWs;
+        },
+        reconnectMs: 20,
+      },
+    });
+
+    // Populate user/channel cache via provider adapter
+    const fakeCall = Object.assign(
+      async (tool: string) => {
+        const res = await fakeFetch(`https://slack.com/api/${tool}`);
+        return res.json();
+      },
+      { server: "slack-work" },
+    );
+    await slack.listConversations!(fakeCall, { limit: 10 });
+    await slack.listContacts!(fakeCall, { query: "", limit: 10 });
+
+    const tui = makeTuiCtx(true);
+    await handlers.get("session_start")!({}, tui);
+    await new Promise((r) => setTimeout(r, 25));
+
+    // Disallowed channel (outside notifyFrom) is ignored
+    for (const fn of listeners.get("message") ?? []) {
+      fn({
+        data: JSON.stringify({
+          type: "events_api",
+          envelope_id: "e1",
+          payload: { team_id: "T01ACME", event: { type: "message", channel: "C99OTHER", user: "U02ALICE", text: "ignored", ts: "1700000100.000100" } },
+        }),
+      });
+    }
+    // Allowed channel resolves both channel name (#alerts) and sender name (Alice Rossi)
+    for (const fn of listeners.get("message") ?? []) {
+      fn({
+        data: JSON.stringify({
+          type: "events_api",
+          envelope_id: "e2",
+          payload: { team_id: "T01ACME", event: { type: "message", channel: "C01ALLOWED", user: "U02ALICE", text: "hello", ts: "1700000101.000100" } },
+        }),
+      });
+    }
+    await new Promise((r) => setTimeout(r, 25));
+
+    assert.equal(sentMessages.length, 1);
+    assert.equal(sentMessages[0]?.triggerTurn, false);
+    assert.match(sentMessages[0]?.content ?? "", /#alerts/);
+    assert.match(sentMessages[0]?.content ?? "", /Alice Rossi/);
+
+    await handlers.get("session_shutdown")!({ reason: "exit" }, tui);
+  } finally {
+    await rm(agentDir, { recursive: true, force: true });
+  }
+});

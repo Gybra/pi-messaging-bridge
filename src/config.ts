@@ -4,13 +4,13 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import type { AccountConfig, AccountSettings, BridgePaths, Config, SaveConfigOptions } from "./types/config.ts";
 import type { Operation, ProviderId } from "./types/provider.ts";
 
-export const PROVIDER_IDS = ["whatsapp", "telegram", "gmail", "asana"] as const;
+export const PROVIDER_IDS = ["whatsapp", "telegram", "gmail", "asana", "slack"] as const;
 export const OPERATIONS = ["read", "send", "draft", "mark_read", "labels"] as const;
 
 // The bridges' instance-name rule: an account name is also a whatsapp-mcp/tg-mcp instance.
 const ACCOUNT_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const BRIDGE_PROVIDERS = ["whatsapp", "telegram"];
-const NOTIFY_PROVIDERS = ["whatsapp", "telegram", "gmail"];
+const NOTIFY_PROVIDERS = ["whatsapp", "telegram", "gmail", "slack"];
 const REQUIRED_KEYS = ["account", "permissions", "provider"];
 const OPTIONAL_KEYS = ["label", "readFrom", "clientId", "notifications", "notifyFrom"];
 // Configs written before the send allowlist was removed; the field is dropped on load.
@@ -350,6 +350,16 @@ export function isAsanaClientId(value: string): boolean {
   return /^[0-9]{5,64}$/.test(value);
 }
 
+/** Whether value looks like a Slack OAuth Client ID (digits.digits). */
+export function isSlackClientId(value: string): boolean {
+  return value.length <= 80 && /^[0-9]{4,32}\.[0-9]{4,32}$/.test(value);
+}
+
+/** Whether value looks like a Slack App-Level Token (xapp-...) for Socket Mode. */
+export function isSlackAppToken(value: string): boolean {
+  return /^xapp-[A-Za-z0-9-]{20,300}$/.test(value);
+}
+
 /** Whether name can be an account name (and so a bridge instance name). */
 export function isAccountName(name: string): boolean {
   return name.length <= 32 && ACCOUNT_NAME.test(name);
@@ -394,14 +404,16 @@ function accountProblem(value: unknown): string | undefined {
   if (value.clientId !== undefined) {
     const valid =
       typeof value.clientId === "string" &&
-      ((value.provider === "gmail" && isGoogleClientId(value.clientId)) || (value.provider === "asana" && isAsanaClientId(value.clientId)));
-    if (!valid) return "clientId must be a Google OAuth Client ID (Gmail) or Asana Client ID (Asana)";
+      ((value.provider === "gmail" && isGoogleClientId(value.clientId)) ||
+        (value.provider === "asana" && isAsanaClientId(value.clientId)) ||
+        (value.provider === "slack" && isSlackClientId(value.clientId)));
+    if (!valid) return "clientId must be a Google OAuth Client ID (Gmail), Asana Client ID (Asana) or Slack Client ID (Slack)";
   }
   if (value.notifications !== undefined && (typeof value.notifications !== "boolean" || !NOTIFY_PROVIDERS.includes(value.provider as string))) {
-    return "notifications must be true or false, for WhatsApp, Telegram and Gmail accounts only";
+    return "notifications must be true or false, for WhatsApp, Telegram, Gmail and Slack accounts only";
   }
   if (value.notifyFrom !== undefined && (!isStringList(value.notifyFrom) || !NOTIFY_PROVIDERS.includes(value.provider as string))) {
-    return "notifyFrom must be a list of non-empty strings, for WhatsApp, Telegram and Gmail accounts only";
+    return "notifyFrom must be a list of non-empty strings, for WhatsApp, Telegram, Gmail and Slack accounts only";
   }
   return undefined;
 }

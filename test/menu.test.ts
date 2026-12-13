@@ -40,7 +40,7 @@ function env(config: Config, managedElsewhere = new Map<string, string>(), faili
   let current = config;
   let onReload: (() => void) | undefined;
   const calls: string[] = [];
-  const bridge = (provider: "whatsapp" | "telegram" | "gmail"): BridgeAccounts => ({
+  const bridge = (provider: "whatsapp" | "telegram" | "gmail" | "slack"): BridgeAccounts => ({
     provider,
     register: async () => {},
     approve: async () => undefined,
@@ -213,6 +213,17 @@ test("uninstalling only Gmail mailboxes asks nothing about local data and names 
   assert.doesNotMatch(u.asked[0], /Stop each WhatsApp/);
   assert.equal(u.shown.length, 1, "no data choice");
   assert.ok(e.calls.includes('uninstall gmail {"purge":false,"logout":false}'));
+  assert.ok(e.calls.includes("removeConfig"));
+});
+
+test("uninstalling a Slack workspace does not tell the user to run /mcp logout", async () => {
+  const e = env({ version: 1, accounts: [{ provider: "slack", account: "work", permissions: ["read"] }] });
+  e.deps.bridges = [...e.deps.bridges, e.bridge("slack")];
+  const u = ui(["Uninstall", undefined], [], [true]);
+  await messagingMenu(u.ctx, e.deps);
+  assert.match(u.asked[0], /Disconnect Slack "work"\./);
+  assert.doesNotMatch(u.asked[0], /\/mcp logout/);
+  assert.ok(e.calls.includes('uninstall slack {"purge":false,"logout":false}'));
   assert.ok(e.calls.includes("removeConfig"));
 });
 

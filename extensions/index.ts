@@ -5,7 +5,7 @@ import { request } from "node:http";
 import { connect as netConnect, type Socket } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { DEFAULT_ACCOUNT, instanceArgs, instanceDir } from "../src/bridges/instance.ts";
+import { DEFAULT_ACCOUNT, instanceArgs, instanceDir, serverName } from "../src/bridges/instance.ts";
 import { createWhatsAppAccounts } from "../src/bridges/whatsapp/accounts.ts";
 import { createSessionSigner } from "../src/bridges/whatsapp/approval.ts";
 import { bridgeStatus } from "../src/bridges/whatsapp/bridge-cli.ts";
@@ -15,6 +15,8 @@ import { createTelegramAccounts } from "../src/bridges/telegram/accounts.ts";
 import { createAsanaAccounts } from "../src/asana/accounts.ts";
 import { createGmailAccounts } from "../src/gmail/accounts.ts";
 import { createGmailPoller } from "../src/gmail/notifications.ts";
+import { createSlackAccounts } from "../src/slack/accounts.ts";
+import { createSlackSocketNotifier } from "../src/slack/notifications.ts";
 import { createSessionSigner as createTelegramSigner } from "../src/bridges/telegram/approval.ts";
 import { bridgeStatus as telegramStatus } from "../src/bridges/telegram/bridge-cli.ts";
 import { createBridgeClient as createTelegramClient } from "../src/bridges/telegram/bridge-client.ts";
@@ -39,6 +41,7 @@ import { BridgeConnectError, createNotifier, listRecentChats, NOTIFICATION_CUSTO
 import { policyBlock } from "../src/policy.ts";
 import { asana } from "../src/providers/asana/index.ts";
 import { gmail } from "../src/providers/gmail/index.ts";
+import { knownChannel, knownUser, slack } from "../src/providers/slack/index.ts";
 import { telegram } from "../src/providers/telegram/index.ts";
 import { whatsapp } from "../src/providers/whatsapp/index.ts";
 import { createRegistry } from "../src/registry.ts";
@@ -47,6 +50,7 @@ import type { BridgeAccounts, ConfigAccess } from "../src/types/bridges.ts";
 import type { Config } from "../src/types/config.ts";
 import type { BridgeEndpoint, GmailPoller, Notifier, NotifyProvider } from "../src/types/notifications.ts";
 import type { FacadeCallContext, Provider, ProviderId } from "../src/types/provider.ts";
+import type { SlackBridgeAccounts, SlackFetch, SlackSocketNotifier, SlackWebSocket } from "../src/types/slack.ts";
 import type { BridgeRelease } from "../src/types/whatsapp.ts";
 
 type BridgeRuntime = {
@@ -444,6 +448,8 @@ type Deps = {
   connectEvents?(provider: NotifyProvider, account: string, config: Config, signal?: AbortSignal): Promise<BridgeEndpoint>;
   /** Poll interval for Gmail notifications (defaults to 5 minutes; shortened in tests). */
   gmailPollIntervalMs?: number;
+  /** Injectable Slack Socket Mode transport for tests. */
+  slackSocket?: { fetch?: SlackFetch; createWebSocket?: (url: string) => SlackWebSocket; reconnectMs?: number };
   /** A lock file beside a bridge instance's data directory, shared by every Pi profile of this OS user; omitted in tests. */
   instanceLockPath?(provider: ProviderId, account: string): string | undefined;
 };
@@ -475,7 +481,7 @@ function defaultDeps(): Deps {
   return {
     agentDir,
     instanceLockPath: (provider, account) => bridgeInstanceLockPath(provider, account),
-    providers: [whatsapp, telegram, gmail, asana],
+    providers: [whatsapp, telegram, gmail, asana, slack],
     bridges: (pi, access) => [
       createWhatsAppAccounts(pi, {
         agentDir,
@@ -508,6 +514,7 @@ function defaultDeps(): Deps {
       }),
       createGmailAccounts({ agentDir, ...access, env: process.env }),
       createAsanaAccounts(pi, { agentDir, ...access, env: process.env }),
+      createSlackAccounts({ agentDir, ...access, env: process.env }),
     ],
     connectEvents: (provider, account, cfg, signal) => resolveBridgeEndpoint(provider, account, cfg, signal),
   };
@@ -550,6 +557,19 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     beforeRead: () => syncNotificationsFromDisk(),
     intervalMs: deps.gmailPollIntervalMs,
   });
+  const slackAccounts = () => bridges.find((b) => b.provider === "slack") as SlackBridgeAccounts | undefined;
+  const slackNotifier: SlackSocketNotifier = createSlackSocketNotifier({
+    getAppToken: async (account) => slackAccounts()?.getAppToken?.(account),
+    getIdentity: async (account) => slackAccounts()?.getIdentity?.(account),
+    resolveChannel: async (account, channelId) => knownChannel(serverName("slack", account), channelId)?.name,
+    resolveUser: async (account, userId) => knownUser(serverName("slack", account), userId),
+    emit: (message) => {
+      // Notify-only: never starts a turn, never calls a tool.
+      pi.sendMessage(message, { triggerTurn: false });
+    },
+    beforeRead: () => syncNotificationsFromDisk(),
+    ...deps.slackSocket,
+  });
   // Calls made by the messaging_* tools (carrying dispatch-time readFrom context for single-conversation writes).
   const facadeCalls = new Map<string, FacadeCallContext>();
   const registry = createRegistry(deps.providers, {
@@ -583,23 +603,26 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
         }));
       notifier.sync(targets);
     }
-    const gmailBridge = bridges.find((b) => b.provider === "gmail");
-    const gmailTargets = source.accounts
-      .filter(
-        (a): a is typeof a & { provider: "gmail" } =>
-          a.provider === "gmail" &&
-          a.notifications === true &&
-          a.permissions.includes("read") &&
-          Boolean(gmailBridge?.call) &&
-          (gmailBridge?.usable?.(a.account) ?? true),
-      )
-      .map((a) => ({
-        provider: "gmail" as const,
-        account: a.account,
-        label: a.label,
-        readFrom: notificationScope(a),
-      }));
-    gmailPoller.sync(gmailTargets);
+    function directNotificationTargets<P extends "gmail" | "slack">(provider: P) {
+      const bridge = bridges.find((b) => b.provider === provider);
+      return source.accounts
+        .filter(
+          (a): a is typeof a & { provider: P } =>
+            a.provider === provider &&
+            a.notifications === true &&
+            a.permissions.includes("read") &&
+            Boolean(bridge?.call) &&
+            (bridge?.usable?.(a.account) ?? true),
+        )
+        .map((a) => ({
+          provider,
+          account: a.account,
+          label: a.label,
+          readFrom: notificationScope(a),
+        }));
+    }
+    gmailPoller.sync(directNotificationTargets("gmail"));
+    slackNotifier.sync(directNotificationTargets("slack"));
   }
 
   /**
@@ -797,6 +820,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
     configWatcher = undefined;
     notifier?.stop();
     gmailPoller.stop();
+    slackNotifier.stop();
     session = undefined;
     for (const bridge of bridges) await bridge.shutdown(event.reason);
   });
@@ -804,7 +828,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   pi.registerMessageRenderer(NOTIFICATION_CUSTOM_TYPE, renderNotificationMessage);
 
   pi.registerCommand("messaging", {
-    description: "Messaging accounts: connect or disconnect WhatsApp, Telegram, Gmail and Asana accounts, check them, choose what the model may do, or uninstall",
+    description: "Messaging accounts: connect or disconnect WhatsApp, Telegram, Gmail, Asana and Slack accounts, check them, choose what the model may do, or uninstall",
     handler: async (_args, ctx) => {
       session = ctx;
       const removeConfig = async () => {
@@ -823,9 +847,11 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
       const notificationStatus = (provider: Provider["id"], account: string) =>
         provider === "gmail"
           ? gmailPoller.status(account)
-          : notifier && (provider === "whatsapp" || provider === "telegram")
-            ? notifier.status(provider, account)
-            : undefined;
+          : provider === "slack"
+            ? slackNotifier.status(account)
+            : notifier && (provider === "whatsapp" || provider === "telegram")
+              ? notifier.status(provider, account)
+              : undefined;
       const restartNotifications = (provider: Provider["id"], account: string) => {
         if (notifier && (provider === "whatsapp" || provider === "telegram")) notifier.retry(provider, account);
       };
