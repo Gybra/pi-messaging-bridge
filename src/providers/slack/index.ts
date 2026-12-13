@@ -2,6 +2,7 @@
 // A conversation is a channel, private channel, group DM or 1:1 DM; threads use thread_ts.
 import { serverName } from "../../bridges/instance.ts";
 import { MessagingError } from "../../errors.ts";
+import { slackScheduleProblem } from "../../review.ts";
 import type { AttachmentRef, Conversation, DownloadedFile, Message, Participant } from "../../types/messaging.ts";
 import type { Call, Provider } from "../../types/provider.ts";
 import type { SlackKnownChannel } from "../../types/slack.ts";
@@ -9,7 +10,6 @@ import { num, record, records, str, unsupported } from "../bridge.ts";
 
 const MAX_CACHE_ENTRIES = 1000;
 const ISO_WITH_TZ = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
-const SLACK_MAX_SCHEDULE_SECONDS = 120 * 24 * 60 * 60;
 
 type WorkspaceCache = {
   selfUserId?: string;
@@ -78,13 +78,8 @@ function parseScheduleTime(value: string): number {
     throw new MessagingError("invalid_request", "sendAt is not a valid date/time.");
   }
   const postAt = Math.floor(ms / 1000);
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (postAt <= nowSec) {
-    throw new MessagingError("invalid_request", "sendAt must be in the future.");
-  }
-  if (postAt > nowSec + SLACK_MAX_SCHEDULE_SECONDS) {
-    throw new MessagingError("invalid_request", "Slack only allows scheduling messages up to 120 days in the future.");
-  }
+  const problem = slackScheduleProblem(postAt);
+  if (problem) throw new MessagingError("invalid_request", problem);
   return postAt;
 }
 

@@ -61,6 +61,7 @@ test("slackReviewLines shows schedule heading and formatted timestamp for chat.s
   const joined = lines.map((l) => l.text).join("\n");
   assert.match(joined, /Schedule this Slack message/);
   assert.match(joined, /Scheduled for: .*2027-01-15T08:00:00\.000Z/);
+  assert.match(joined, /Slack sends it at that time even if Pi is closed\. To cancel it, open Slack › Scheduled messages\./);
   assert.match(joined, /Morning update/);
 });
 

@@ -249,6 +249,20 @@ function formatScheduledTime(epochSeconds: number): string {
   return `${local} ${tz} (${date.toISOString()})`;
 }
 
+/** Why a Slack post_at timestamp is outside Slack's scheduling window, or undefined. */
+export function slackScheduleProblem(postAt: unknown, nowSeconds = Math.floor(Date.now() / 1000)): string | undefined {
+  if (typeof postAt !== "number" || !Number.isSafeInteger(postAt)) {
+    return "post_at must be a Unix timestamp in whole seconds. Nothing was scheduled.";
+  }
+  if (postAt <= nowSeconds) {
+    return "post_at must be in the future. Nothing was scheduled.";
+  }
+  if (postAt > nowSeconds + SLACK_MAX_SCHEDULE_SECONDS) {
+    return "post_at must be within 120 days from now. Nothing was scheduled.";
+  }
+  return undefined;
+}
+
 /** Why a Slack message cannot be reviewed as given, or undefined. */
 export function slackWriteProblem(tool: SlackWrite, input: Record<string, unknown>, nowSeconds = Math.floor(Date.now() / 1000)): string | undefined {
   const scheduling = tool === "chat.scheduleMessage";
@@ -268,15 +282,7 @@ export function slackWriteProblem(tool: SlackWrite, input: Record<string, unknow
     return `thread_ts must be a Slack message timestamp (for example 1700000000.000100). ${tail}`;
   }
   if (scheduling) {
-    if (typeof input.post_at !== "number" || !Number.isSafeInteger(input.post_at)) {
-      return "post_at must be a Unix timestamp in whole seconds. Nothing was scheduled.";
-    }
-    if (input.post_at <= nowSeconds) {
-      return "post_at must be in the future. Nothing was scheduled.";
-    }
-    if (input.post_at > nowSeconds + SLACK_MAX_SCHEDULE_SECONDS) {
-      return "post_at must be within 120 days from now. Nothing was scheduled.";
-    }
+    return slackScheduleProblem(input.post_at, nowSeconds);
   }
   return undefined;
 }
@@ -299,7 +305,10 @@ export function slackReviewLines(tool: SlackWrite, input: Record<string, unknown
   ];
   if (!channel) lines.push({ text: "Channel name was not loaded in this session: verify the Channel ID before approving.", tone: "muted" });
   if (scheduling && typeof input.post_at === "number" && Number.isSafeInteger(input.post_at)) {
-    lines.push({ text: `Scheduled for: ${formatScheduledTime(input.post_at)}` });
+    lines.push(
+      { text: `Scheduled for: ${formatScheduledTime(input.post_at)}` },
+      { text: "Slack sends it at that time even if Pi is closed. To cancel it, open Slack › Scheduled messages.", tone: "muted" },
+    );
   }
   if (typeof input.thread_ts === "string") lines.push({ text: `Reply in thread ${shown(input.thread_ts)}`, tone: "muted" });
   const body = shown(String(input.text));
