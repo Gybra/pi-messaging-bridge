@@ -350,10 +350,5 @@ export function promptSecret(ctx: ExtensionContext, title: string, prompt: strin
 }
 
 /** Long setup instructions (such as a JSON manifest) in the scrollable review screen. */
-export const confirmScrollable = (
-  ctx: ExtensionContext,
-  title: string,
-  body: string,
-  copy?: { label: string; text: string; write?: (text: string) => Promise<void> },
-): Promise<boolean> =>
+export const confirmScrollable = (ctx: ExtensionContext, title: string, body: string, copy?: CopyAction): Promise<boolean> =>
   showReview(ctx, body.split("\n").map((text) => ({ text })), title, "Continue", ctx.signal, copy);
