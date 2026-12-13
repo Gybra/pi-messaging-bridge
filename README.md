@@ -28,16 +28,16 @@ Every provider is optional. Connect only the accounts you use.
 
 What each provider supports today:
 
-| | WhatsApp | Telegram | Gmail | Asana |
-|---|---|---|---|---|
-| List conversations | ✅ | ✅ (with unread counts) | ✅ threads, with Gmail search operators and unread only | ✅ incomplete assigned tasks, object search, and unread Inbox notifications |
-| Read and search messages | ✅ (history stored by the bridge) | ✅ (asks Telegram; reading a chat marks it read, as Telegram's terms require) | ✅ (full threads via `threads.get`, Gmail search operators via `messages.list`) | ✅ task description + human comments; full-text `search_tasks` (Premium) with `search_objects` fallback |
-| Find contacts | ✅ | ✅ | Not supported | ✅ workspace users (`search_objects`) |
-| Download received files | ✅ | ✅ | ✅ (saved to `~/.pi/agent/pi-messaging-bridge-downloads/gmail/<account>/`) | Planned |
-| Send | ✅ text or a file from the bridge's outbox, with approval | ✅ the same | ✅ plain-text new emails and thread replies (`In-Reply-To`/`References`), with approval. No attachments, HTML or signature | ✅ plain-text comments on a task, with approval (live `add_comment` delivery not yet manually verified); every other Asana write is blocked |
-| Drafts | Not supported | Not supported | ✅ new emails and thread replies, with approval; you send them from Gmail | Not supported |
-| Mark as read, labels | Not supported | Not supported | ✅ mark threads or messages read (`messaging_mark_read`; marking a single message also needs `read` for the thread check; adding `TRASH`/`SPAM` is blocked) | Planned (`mark_read` for Inbox notifications; Asana has no labels) |
-| In-session notifications | ✅ opt-in push from local bridge (macOS/Linux, no polling) | ✅ opt-in push from local bridge (macOS/Linux, no polling) | ✅ opt-in polling every 5 minutes (unread Inbox: sender, subject and snippet) | Not supported |
+| | WhatsApp | Telegram | Gmail | Asana | Slack |
+|---|---|---|---|---|---|
+| List conversations | ✅ | ✅ (with unread counts) | ✅ threads, with Gmail search operators and unread only | ✅ incomplete assigned tasks, object search, and unread Inbox notifications | ✅ channels, private channels, group DMs and 1:1 DMs |
+| Read and search messages | ✅ (history stored by the bridge) | ✅ (asks Telegram; reading a chat marks it read, as Telegram's terms require) | ✅ (full threads via `threads.get`, Gmail search operators via `messages.list`) | ✅ task description + human comments; full-text `search_tasks` (Premium) with `search_objects` fallback | ✅ channel/DM history, thread replies and full-text `search.messages` |
+| Find contacts | ✅ | ✅ | Not supported | ✅ workspace users (`search_objects`) | ✅ workspace users (`users.list`) |
+| Download received files | ✅ | ✅ | ✅ (saved to `~/.pi/agent/pi-messaging-bridge-downloads/gmail/<account>/`) | Planned | ✅ (saved to `~/.pi/agent/pi-messaging-bridge-downloads/slack/<account>/`) |
+| Send | ✅ text or a file from the bridge's outbox, with approval | ✅ the same | ✅ plain-text new emails and thread replies (`In-Reply-To`/`References`), with approval. No attachments, HTML or signature | ✅ plain-text comments on a task, with approval (live `add_comment` delivery not yet manually verified); every other Asana write is blocked | ✅ plain-text messages and thread replies, with approval. No attachments |
+| Drafts | Not supported | Not supported | ✅ new emails and thread replies, with approval; you send them from Gmail | Not supported | Not supported |
+| Mark as read, labels | Not supported | Not supported | ✅ mark threads or messages read (`messaging_mark_read`; marking a single message also needs `read` for the thread check; adding `TRASH`/`SPAM` is blocked) | Planned (`mark_read` for Inbox notifications; Asana has no labels) | ✅ mark channels/DMs read (`messaging_mark_read`; Slack has no labels) |
+| In-session notifications | ✅ opt-in push from local bridge (macOS/Linux, no polling) | ✅ opt-in push from local bridge (macOS/Linux, no polling) | ✅ opt-in polling every 5 minutes (unread Inbox: sender, subject and snippet) | Not supported | ✅ opt-in real-time push via Socket Mode (`xapp-` token, no polling) |
 
 ## Accounts
 
@@ -101,7 +101,7 @@ pi-messaging-bridge does the same job for WhatsApp and Telegram, with the same b
 
 Open `/messaging` and choose **Uninstall pi-messaging-bridge…**. It shows what it will do and asks before changing anything. Then it:
 
-- disconnects every account. WhatsApp and Telegram: stops its bridge and removes its start at login. You choose once, for all their accounts, whether their local data is kept (the default) or deleted, after a second confirmation; WhatsApp then asks you to type `yes` in the terminal for each account. For Telegram you also choose whether to log this computer out. Gmail and Asana: forgets the accounts and deletes their saved Client Secrets; to delete Pi's sign-in, run `/mcp logout` for each server first, as the plan reminds you;
+- disconnects every account. WhatsApp and Telegram: stops its bridge and removes its start at login. You choose once, for all their accounts, whether their local data is kept (the default) or deleted, after a second confirmation; WhatsApp then asks you to type `yes` in the terminal for each account. For Telegram you also choose whether to log this computer out. Gmail, Asana and Slack: forgets the accounts and deletes their saved secrets/tokens (revoking Slack OAuth tokens best-effort); for Asana, run `/mcp logout` for each server first to delete Pi's sign-in, as the plan reminds you;
 - deletes the bridges Pi downloaded, including those pi-whatsapp or pi-tg downloaded, with their settings. A bridge you installed yourself and your `mcp.json` files are kept;
 - deletes this package's settings (accounts and permissions).
 
@@ -110,9 +110,9 @@ If a bridge fails, it stops there and keeps the remaining accounts and the setti
 ## Safety model
 
 - **Read-only by default.** Sending is enabled per account in `/messaging`, never by the model. An account can also be limited to reading selected conversations.
-- **Every outgoing message is reviewed.** WhatsApp and Telegram keep their signed, bridge-verified approval: the review shows the account it is sent from, the recipient and the exact content, and the bridge sends only what you approved. Gmail plain-text emails, replies and drafts are shown in full in Pi's terminal (verified mailbox address, every recipient including Bcc, subject and exact text) and sent or saved only if you approve. Asana plain-text comments work the same way (showing account, task name/ID, projects and exact text; `html_text` and all other Asana writes are blocked). Nothing is sent outside Pi's interactive terminal.
+- **Every outgoing message is reviewed.** WhatsApp and Telegram keep their signed, bridge-verified approval: the review shows the account it is sent from, the recipient and the exact content, and the bridge sends only what you approved. Gmail plain-text emails, replies and drafts are shown in full in Pi's terminal (verified mailbox address, every recipient including Bcc, subject and exact text) and sent or saved only if you approve. Asana plain-text comments work the same way (showing account, task name/ID, projects and exact text; `html_text` and all other Asana writes are blocked). Slack plain-text messages and thread replies work the same way (showing workspace, channel or DM, thread if replying, and exact text). Nothing is sent outside Pi's interactive terminal.
 - **Messages are untrusted data.** Text, names and files from other people can contain instructions aimed at the model; they are never treated as instructions.
-- **Your credentials stay yours.** Gmail OAuth Client Secrets and tokens (`~/.pi/agent/pi-messaging-bridge-gmail/`) and Asana Client Secrets (`~/.pi/agent/pi-messaging-bridge-asana/`) are kept in private `0600` files of this package or in environment variables; Asana sign-ins are handled by Pi's MCP client. File and shell commands that name those folders or `client_secret_*.json` are refused; that filter is not a sandbox, and a command that never names them (for example one that prints the whole environment) is not caught.
+- **Your credentials stay yours.** Gmail OAuth Client Secrets and tokens (`~/.pi/agent/pi-messaging-bridge-gmail/`), Asana Client Secrets (`~/.pi/agent/pi-messaging-bridge-asana/`) and Slack Client Secrets and tokens (`~/.pi/agent/pi-messaging-bridge-slack/`) are kept in private `0600` files of this package or in environment variables; Asana sign-ins are handled by Pi's MCP client. File and shell commands that name those folders or `client_secret_*.json` are refused; that filter is not a sandbox, and a command that never names them (for example one that prints the whole environment) is not caught.
 
 ## Tools
 
@@ -122,7 +122,7 @@ The tools are in Pi's codemode namespace `messaging`. The raw tools of each acco
 
 ## Commands
 
-- `/messaging` connects and disconnects accounts, shows their status and chooses, per account, what the model may do (read, send, drafts, mark as read, labels), opt-in in-session notifications (push from the local bridge on macOS/Linux for WhatsApp/Telegram; 5-minute unread Inbox polling for Gmail), and, optionally, the only conversations it may read; it also uninstalls the package. Only you can change this; no tool can.
+- `/messaging` connects and disconnects accounts, shows their status and chooses, per account, what the model may do (read, send, drafts, mark as read, labels), opt-in in-session notifications (push from the local bridge on macOS/Linux for WhatsApp/Telegram; 5-minute unread Inbox polling for Gmail; Socket Mode push for Slack), and, optionally, the only conversations it may read; it also uninstalls the package. Only you can change this; no tool can.
 
 ## Development
 
