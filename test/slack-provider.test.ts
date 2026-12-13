@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { MessagingError } from "../src/errors.ts";
+import { asana } from "../src/providers/asana/index.ts";
+import { gmail } from "../src/providers/gmail/index.ts";
 import { forgetSlackWorkspace, knownChannel, slack } from "../src/providers/slack/index.ts";
+import { whatsapp } from "../src/providers/whatsapp/index.ts";
 import type { Call } from "../src/types/provider.ts";
 
 function fakeCall(handler: (tool: string, args: Record<string, unknown>) => Promise<unknown>, server = "slack-work"): Call {
@@ -220,6 +223,60 @@ test("slack.send sends plain text with optional thread_ts and rejects drafts or 
     slack.send!(call, { conversationId: "C01GEN", text: "Hi", attachment: "/tmp/a.txt", mode: "send" }),
     (err: unknown) => err instanceof MessagingError && err.code === "unsupported",
   );
+});
+
+test("slack.send schedules messages with sendAt via chat.scheduleMessage and validates timestamps", async () => {
+  const scheduled: Record<string, unknown>[] = [];
+  const call = fakeCall(async (tool, args) => {
+    if (tool === "chat.scheduleMessage") {
+      scheduled.push(args);
+      return { ok: true, channel: args.channel, scheduled_message_id: "Q01SCHED", post_at: args.post_at };
+    }
+    throw new Error(`unexpected ${tool}`);
+  });
+
+  const futureMs = Date.now() + 3600 * 1000;
+  const futureIso = new Date(futureMs).toISOString();
+  const expectedPostAt = Math.floor(futureMs / 1000);
+  const receipt = await slack.send!(call, {
+    conversationId: "C01GEN",
+    text: "Standup reminder",
+    replyTo: "1700000000.000100",
+    sendAt: futureIso,
+    mode: "send",
+  });
+  assert.equal(receipt.status, "scheduled");
+  assert.equal(receipt.id, "Q01SCHED");
+  assert.equal(receipt.scheduledFor, new Date(expectedPostAt * 1000).toISOString());
+  assert.deepEqual(scheduled[0], {
+    channel: "C01GEN",
+    text: "Standup reminder",
+    thread_ts: "1700000000.000100",
+    post_at: expectedPostAt,
+  });
+
+  await assert.rejects(
+    slack.send!(call, { conversationId: "C01GEN", text: "Hi", sendAt: "2026-12-20T09:00:00", mode: "send" }),
+    (err: unknown) => err instanceof MessagingError && err.code === "invalid_request" && /timezone/i.test(err.message),
+  );
+  await assert.rejects(
+    slack.send!(call, { conversationId: "C01GEN", text: "Hi", sendAt: new Date(Date.now() - 60_000).toISOString(), mode: "send" }),
+    (err: unknown) => err instanceof MessagingError && err.code === "invalid_request" && /future/i.test(err.message),
+  );
+  await assert.rejects(
+    slack.send!(call, { conversationId: "C01GEN", text: "Hi", sendAt: new Date(Date.now() + 121 * 86400 * 1000).toISOString(), mode: "send" }),
+    (err: unknown) => err instanceof MessagingError && err.code === "invalid_request" && /120 days/i.test(err.message),
+  );
+
+  const neverCall = fakeCall(async (tool) => {
+    throw new Error(`unexpected ${tool}`);
+  });
+  for (const provider of [whatsapp, gmail, asana]) {
+    await assert.rejects(
+      provider.send!(neverCall, { conversationId: "123", to: ["a@example.com"], text: "Later", sendAt: futureIso, mode: "send" }),
+      (err: unknown) => err instanceof MessagingError && err.code === "unsupported",
+    );
+  }
 });
 
 test("slack.markRead marks given messageId or latest message ts", async () => {

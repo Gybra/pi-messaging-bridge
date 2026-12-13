@@ -167,6 +167,7 @@ export const gmail: Provider = {
   },
 
   async send(call, r) {
+    if (r.sendAt) throw unsupported("Gmail does not support scheduled messages.");
     if (r.attachment) throw unsupported("Gmail attachments are not supported yet: send the text only.");
     if (!r.to?.length) throw new MessagingError("invalid_request", "Gmail needs to: the recipients' email addresses.");
     const args: Record<string, unknown> = { to: r.to, cc: r.cc, bcc: r.bcc, subject: r.subject, body: r.text };

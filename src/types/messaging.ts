@@ -49,10 +49,11 @@ export type SendRequest = {
   text: string;
   replyTo?: string;
   attachment?: string;
+  sendAt?: string;
   mode: "send" | "draft";
 };
 
-export type SendReceipt = { status: "sent" | "draft"; id?: string; viewUrl?: string; note?: string };
+export type SendReceipt = { status: "sent" | "draft" | "scheduled"; id?: string; scheduledFor?: string; viewUrl?: string; note?: string };
 
 export type AttachmentRequest = { conversationId: string; messageId: string; attachmentId?: string };
 

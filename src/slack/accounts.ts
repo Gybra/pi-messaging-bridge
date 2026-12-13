@@ -119,9 +119,10 @@ export function createSlackAccounts(deps: SlackDeps): SlackBridgeAccounts {
       return { block: true, reason: `The Slack account "${account}" is not signed in through pi-messaging-bridge, so its tools are blocked. The user can check it with /messaging.` };
     }
     if (!isSlackWrite(tool)) return undefined;
-    const problem = slackWriteProblem(input);
+    const problem = slackWriteProblem(tool, input);
     if (problem) return { block: true, reason: problem };
-    if (!interactive(ctx)) return { block: true, reason: "Slack messages are reviewed in Pi's interactive terminal, which this session does not have. Nothing was sent." };
+    const tail = tool === "chat.scheduleMessage" ? "Nothing was scheduled." : "Nothing was sent.";
+    if (!interactive(ctx)) return { block: true, reason: `Slack messages are reviewed in Pi's interactive terminal, which this session does not have. ${tail}` };
     const controller = new AbortController();
     const stop = () => controller.abort();
     if (signal?.aborted) stop();
@@ -131,10 +132,10 @@ export function createSlackAccounts(deps: SlackDeps): SlackBridgeAccounts {
     const who = [info?.teamName, info?.userName ? `@${info.userName}` : undefined].filter(Boolean).join(" · ");
     const from = who ? `Slack workspace "${named(account)}" (${who})` : `Slack workspace "${named(account)}"`;
     const channel = knownChannel(serverName("slack", account), String(input.channel));
-    const approved = await enqueueReview(() => reviewSlack(ctx, input, from, channel, controller.signal)).catch(() => false);
+    const approved = await enqueueReview(() => reviewSlack(ctx, tool, input, from, channel, controller.signal)).catch(() => false);
     open.delete(controller);
     signal?.removeEventListener("abort", stop);
-    return approved ? undefined : { block: true, reason: "The user did not approve this Slack message. Nothing was sent. Do not retry unless the user asks." };
+    return approved ? undefined : { block: true, reason: `The user did not approve this Slack message. ${tail} Do not retry unless the user asks.` };
   }
 
   async function findMessage(account: string, channel: string, messageTs: string, signal?: AbortSignal): Promise<Record<string, unknown> | undefined> {

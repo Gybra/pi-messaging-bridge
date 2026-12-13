@@ -80,6 +80,11 @@ test("createSlackAccounts registers signed-in workspaces, runs reads, gates send
         posted.push(JSON.parse(String(init?.body ?? "{}")));
         return new Response(JSON.stringify({ ok: true, ts: "1700000200.000100" }), { status: 200 });
       }
+      if (url === "https://slack.com/api/chat.scheduleMessage") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { post_at?: number };
+        posted.push(body);
+        return new Response(JSON.stringify({ ok: true, scheduled_message_id: "Q01SCHED", post_at: body.post_at }), { status: 200 });
+      }
       if (url === "https://slack.com/api/auth.revoke") {
         return new Response(JSON.stringify({ ok: true, revoked: true }), { status: 200 });
       }
@@ -112,6 +117,22 @@ test("createSlackAccounts registers signed-in workspaces, runs reads, gates send
     const res = (await accounts.call!(tuiApprove, "work", "chat.postMessage", { channel: "C01GENERAL", text: "Approved" })) as { ts: string };
     assert.equal(res.ts, "1700000200.000100");
     assert.equal(posted.length, 1);
+
+    // Declined review blocks schedule; approved review allows chat.scheduleMessage
+    const futurePostAt = Math.floor(Date.now() / 1000) + 3600;
+    await assert.rejects(
+      accounts.call!(makeTuiCtx(false), "work", "chat.scheduleMessage", { channel: "C01GENERAL", text: "Later", post_at: futurePostAt }),
+      (err: unknown) => err instanceof MessagingError && err.code === "not_permitted",
+    );
+    assert.equal(posted.length, 1);
+    const sched = (await accounts.call!(tuiApprove, "work", "chat.scheduleMessage", {
+      channel: "C01GENERAL",
+      text: "Later approved",
+      post_at: futurePostAt,
+    })) as { scheduled_message_id: string; post_at: number };
+    assert.equal(sched.scheduled_message_id, "Q01SCHED");
+    assert.equal(sched.post_at, futurePostAt);
+    assert.equal(posted.length, 2);
 
     // Download attachment writes a 0600 file inside private downloads dir
     const file = (await accounts.call!(tuiApprove, "work", "download_attachment", {
