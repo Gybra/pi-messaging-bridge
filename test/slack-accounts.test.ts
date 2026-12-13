@@ -7,8 +7,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { setup } from "../extensions/index.ts";
 import { configPath, saveConfig } from "../src/config.ts";
 import { MessagingError } from "../src/errors.ts";
-import { DraftReview } from "../src/bridges/telegram/review.ts";
 import { forgetSlackWorkspace, slack } from "../src/providers/slack/index.ts";
+import { confirmScrollable, SecretPrompt } from "../src/review.ts";
 import { createSlackAccounts, SLACK_SECRETS_DIR } from "../src/slack/accounts.ts";
 import { slackSecretStore, slackTokenStore } from "../src/slack/oauth.ts";
 import type { Config } from "../src/types/config.ts";
@@ -247,12 +247,13 @@ test("createSlackAccounts.connect never writes env secrets to disk and saves typ
         confirm: async () => true,
         input: async () => CLIENT_ID,
         custom: async (factory: (tui: unknown, theme: unknown, kb: unknown, done: (v: unknown) => void) => unknown) => {
-          const component = factory({ terminal: { rows: 12 }, requestRender: () => {} }, plainTheme, {}, () => {});
-          if (component instanceof DraftReview) {
+          const component = factory({ terminal: { rows: 12 }, requestRender: () => {} }, plainTheme, {}, () => {}) as { render: (w: number) => string[] };
+          if (!(component instanceof SecretPrompt)) {
             sawScrollableSetup = true;
             const rendered = component.render(80);
             assert.ok(rendered.length <= 12);
             assert.ok(rendered.some((l) => l.includes("Lines 1-")));
+            assert.ok(rendered.some((l) => l.includes("Press c to copy manifest")));
             assert.ok(!rendered.some((l) => l.startsWith("│ ")), "manifest lines have no quote gutter");
             return true;
           }
@@ -287,7 +288,7 @@ test("createSlackAccounts.connect never writes env secrets to disk and saves typ
         input: async () => CLIENT_ID,
         custom: async (factory: (tui: unknown, theme: unknown, kb: unknown, done: (v: unknown) => void) => unknown) => {
           const component = factory({ terminal: { rows: 20 }, requestRender: () => {} }, plainTheme, {}, () => {});
-          return component instanceof DraftReview ? true : CLIENT_SECRET;
+          return component instanceof SecretPrompt ? CLIENT_SECRET : true;
         },
         notify: () => undefined,
       },
@@ -300,6 +301,61 @@ test("createSlackAccounts.connect never writes env secrets to disk and saves typ
   } finally {
     await rm(agentDir, { recursive: true, force: true });
   }
+});
+
+test("confirmScrollable with copy shortcut copies full text on c and handles failure", async () => {
+  const plainTheme = { fg: (_: string, s: string) => s, bold: (s: string) => s, inverse: (s: string) => s };
+  const copied: string[] = [];
+  let shouldFail = false;
+  let renders = 0;
+
+  const run = async (text: string) => {
+    let component!: {
+      render: (w: number) => string[];
+      handleInput: (data: string) => void;
+      handleMouse: (e: { type: string; wheelDelta?: number }) => unknown;
+      dispose: () => void;
+    };
+    const ctx = {
+      mode: "tui",
+      hasUI: true,
+      ui: {
+        custom: async (factory: (tui: unknown, theme: unknown, kb: unknown, done: (v: unknown) => void) => unknown) => {
+          component = factory({ terminal: { rows: 10 }, requestRender: () => renders++ }, plainTheme, {}, () => {}) as typeof component;
+          return true;
+        },
+      },
+    } as unknown as ExtensionContext;
+    await confirmScrollable(ctx, "Connect a Slack workspace", Array.from({ length: 25 }, (_, i) => `row-${i + 1}`).join("\n"), {
+      label: "manifest",
+      text,
+      write: async (v) => {
+        if (shouldFail) throw new Error("no clipboard");
+        copied.push(v);
+      },
+    });
+    return component;
+  };
+
+  const okView = await run('{"ok":true}');
+  const initial = okView.render(80);
+  assert.ok(initial.length <= 10);
+  assert.ok(initial.at(-1)?.includes("Press c to copy manifest"));
+  assert.deepEqual(okView.handleMouse({ type: "wheel", wheelDelta: 2 }), { handled: true });
+
+  okView.handleInput("c");
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(copied, ['{"ok":true}']);
+  assert.ok(okView.render(80).at(-1)?.includes("Copied manifest to clipboard"));
+  assert.ok(renders > 0);
+  okView.dispose();
+
+  shouldFail = true;
+  const errView = await run('{"ok":false}');
+  errView.handleInput("C");
+  await new Promise((r) => setImmediate(r));
+  assert.ok(errView.render(80).at(-1)?.includes("Could not copy manifest: no clipboard"));
+  errView.dispose();
 });
 
 test("extension setup wires Slack Socket Mode notifications with read permission, notifyFrom and resolveUser", async () => {

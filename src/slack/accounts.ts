@@ -234,6 +234,7 @@ export function createSlackAccounts(deps: SlackDeps): SlackBridgeAccounts {
             '3. (Optional, for push notifications) Under "Basic Information" → "App-Level Tokens", create a token with scope connections:write (starts with xapp-).',
             "Continue when your Slack App is ready.",
           ].join("\n"),
+          { label: "manifest", text: manifestJson },
         );
         if (!readyToStart) return ctx.ui.notify("Nothing was changed.", "info");
       }
