@@ -50,7 +50,7 @@ Opening an account shows its status and what the model may do. From there you ed
 **Limiting what the model reads and what notifies you** (in `/messaging` › provider › account › edit permissions):
 
 - **Read only from** limits the conversations the model may read; leave it on "all conversations" to allow every chat.
-- **Notify only from** (WhatsApp, Telegram and Slack) limits the chats whose new messages notify you, without limiting what the model may read. Leave it on "all readable chats" to be notified for every chat. A chat outside `Read only from` never notifies.
+- **Notify only from** (WhatsApp, Telegram, Gmail and Slack) limits the chats whose new messages notify you, without limiting what the model may read. Leave it on "all readable chats" to be notified for every chat. A chat outside `Read only from` never notifies.
 - For WhatsApp and Telegram both open a picker of the account's recent chats (name, kind and ID): tick the chats you want, search by name, add a chat by ID or, on WhatsApp, a contact by phone number with its country code, then choose **Done** and **Save**. **All chats** removes the filter; unticking every chat and choosing Done keeps a filter that allows no chat. For the picker Pi receives chat metadata (such as names, IDs and kinds), never message text (the Telegram bridge may refresh a chat from Telegram to name it, without marking it read), and for Notify only from it asks only about the chats in Read only from, all of which are offered. Pi stores the chats' IDs, which do not change when a chat is renamed. Gmail, Asana and Slack take IDs typed in, comma-separated (for Slack, channel or DM IDs from `messaging_list_conversations`).
 
 ### Gmail
