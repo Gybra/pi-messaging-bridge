@@ -51,6 +51,7 @@ test("createSlackAccounts registers signed-in workspaces, runs reads, gates send
     };
 
     const posted: Record<string, unknown>[] = [];
+    let failScheduledList = false;
     const fakeFetch: SlackFetch = async (url, init) => {
       if (url.startsWith("https://slack.com/api/conversations.history")) {
         return new Response(
@@ -86,6 +87,9 @@ test("createSlackAccounts registers signed-in workspaces, runs reads, gates send
         return new Response(JSON.stringify({ ok: true, scheduled_message_id: "Q01SCHED", post_at: body.post_at }), { status: 200 });
       }
       if (url === "https://slack.com/api/chat.scheduledMessages.list") {
+        if (failScheduledList) {
+          return new Response(JSON.stringify({ ok: false, error: "ratelimited" }), { status: 200 });
+        }
         return new Response(
           JSON.stringify({
             ok: true,
@@ -148,6 +152,28 @@ test("createSlackAccounts registers signed-in workspaces, runs reads, gates send
     assert.equal(sched.scheduled_message_id, "Q01SCHED");
     assert.equal(sched.post_at, futurePostAt);
     assert.equal(posted.length, 2);
+
+    // API failure when loading scheduled preview fails closed before opening review
+    failScheduledList = true;
+    let openedOnListFailure = false;
+    const spyTui = {
+      mode: "tui",
+      hasUI: true,
+      ui: {
+        custom: async () => {
+          openedOnListFailure = true;
+          return true;
+        },
+        notify: () => undefined,
+      },
+    } as unknown as ExtensionContext;
+    await assert.rejects(
+      accounts.call!(spyTui, "work", "chat.deleteScheduledMessage", { channel: "C01GENERAL", scheduled_message_id: "Q01SCHED" }),
+      (err: unknown) => err instanceof MessagingError && err.code === "not_permitted" && /Could not load the scheduled message/.test(err.message),
+    );
+    assert.equal(openedOnListFailure, false);
+    assert.equal(posted.length, 2);
+    failScheduledList = false;
 
     // Missing scheduled message blocks cancel before opening review
     await assert.rejects(
