@@ -11,7 +11,7 @@ import { PROVIDER_IDS } from "./config.ts";
 
 const NAMESPACE = {
   name: "messaging",
-  description: "Read and search the user's WhatsApp, Telegram and Gmail conversations and Asana tasks; send only with the user's approval.",
+  description: "Read and search the user's WhatsApp, Telegram, Gmail and Slack conversations and Asana tasks; send only with the user's approval.",
   instructions: [
     "Every tool takes provider and, when the user has several accounts of that provider, account. messaging_status lists them.",
     "Identifiers are the provider's own: pass back conversationId, messageId and threadId exactly as returned.",
@@ -20,7 +20,7 @@ const NAMESPACE = {
   ].join("\n"),
 };
 
-const provider = Type.Union(PROVIDER_IDS.map((id) => Type.Literal(id)), { description: "whatsapp, telegram, gmail or asana" });
+const provider = Type.Union(PROVIDER_IDS.map((id) => Type.Literal(id)), { description: "whatsapp, telegram, gmail, asana or slack" });
 const account = Type.Optional(Type.String({ description: "account name from messaging_status; needed only when the provider has several" }));
 const limit = Type.Optional(Type.Integer({ minimum: 1, maximum: 100, description: "maximum results, default 20" }));
 const cursor = Type.Optional(Type.String({ description: "nextCursor of the previous page, with the same filters" }));
