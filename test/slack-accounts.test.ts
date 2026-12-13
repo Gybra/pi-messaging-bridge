@@ -659,6 +659,8 @@ test("facade messaging_list_scheduled respects readFrom and messaging_cancel_sch
     );
     assert.match(cancelRes.content[0]?.text ?? "", /"cancelled":true/);
     assert.deepEqual(deleted, [{ channel: "C01ALLOWED", scheduled_message_id: "Q01ALLOWED" }]);
+
+    await handlers.get("session_shutdown")!({ reason: "exit" }, tui);
   } finally {
     await rm(agentDir, { recursive: true, force: true });
   }
