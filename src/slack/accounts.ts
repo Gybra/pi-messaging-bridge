@@ -143,14 +143,15 @@ export function createSlackAccounts(deps: SlackDeps): SlackBridgeAccounts {
     const exact = histMsgs.find((m) => str(m.ts) === messageTs);
     if (exact) return exact;
 
-    // Thread replies are not returned by conversations.history; look up via conversations.replies.
-    try {
-      const replies = (await api.call(account, "conversations.replies", { channel, ts: messageTs, limit: 100 }, signal)) as Record<string, unknown>;
-      const replyMsgs = Array.isArray(replies.messages) ? replies.messages.filter(isRecord) : [];
-      return replyMsgs.find((m) => str(m.ts) === messageTs);
-    } catch {
-      return undefined;
-    }
+    // Thread replies are not returned by conversations.history; look up the exact ts via conversations.replies.
+    const replies = (await api.call(
+      account,
+      "conversations.replies",
+      { channel, ts: messageTs, oldest: messageTs, latest: messageTs, inclusive: true, limit: 2 },
+      signal,
+    )) as Record<string, unknown>;
+    const replyMsgs = Array.isArray(replies.messages) ? replies.messages.filter(isRecord) : [];
+    return replyMsgs.find((m) => str(m.ts) === messageTs);
   }
 
   async function downloadAttachment(account: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>> {

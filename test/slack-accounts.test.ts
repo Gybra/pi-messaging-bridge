@@ -154,6 +154,10 @@ test("createSlackAccounts downloads attachments from thread replies via conversa
         return new Response(JSON.stringify({ ok: true, messages: [] }), { status: 200 });
       }
       if (url.startsWith("https://slack.com/api/conversations.replies")) {
+        const parsed = new URL(url);
+        assert.equal(parsed.searchParams.get("oldest"), "1700000200.000300");
+        assert.equal(parsed.searchParams.get("latest"), "1700000200.000300");
+        assert.equal(parsed.searchParams.get("inclusive"), "true");
         return new Response(
           JSON.stringify({
             ok: true,
@@ -192,6 +196,25 @@ test("createSlackAccounts downloads attachments from thread replies via conversa
     })) as { path: string; size: number };
     assert.equal(await readFile(file.path, "utf8"), "reply attachment");
     assert.equal(file.size, "reply attachment".length);
+
+    // Rate limit from conversations.replies propagates instead of being swallowed
+    const rateLimitedAccounts = createSlackAccounts({
+      agentDir,
+      config: () => cfg,
+      save: async () => undefined,
+      env: {},
+      fetch: async (url) => {
+        if (url.startsWith("https://slack.com/api/conversations.history")) {
+          return new Response(JSON.stringify({ ok: true, messages: [] }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: false, error: "ratelimited" }), { status: 429, headers: { "Retry-After": "5" } });
+      },
+    });
+    await rateLimitedAccounts.register(tui, ["work"]);
+    await assert.rejects(
+      rateLimitedAccounts.call!(tui, "work", "download_attachment", { channel: "C01GENERAL", messageTs: "1700000200.000300" }),
+      (err: unknown) => err instanceof MessagingError && err.code === "provider_error" && /rate limit/i.test(err.message),
+    );
   } finally {
     await rm(agentDir, { recursive: true, force: true });
   }
