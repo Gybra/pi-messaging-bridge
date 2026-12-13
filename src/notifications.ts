@@ -14,7 +14,7 @@ import type { BridgeEndpoint, BridgeEvent, ChatChoice, ConnectErrorCode, Notific
 
 export const NOTIFICATION_CUSTOM_TYPE = "pi-messaging-bridge:notification";
 
-const TITLES: Record<NotificationProvider, string> = { whatsapp: "WhatsApp", telegram: "Telegram", gmail: "Gmail" };
+const TITLES: Record<NotificationProvider, string> = { whatsapp: "WhatsApp", telegram: "Telegram", gmail: "Gmail", slack: "Slack" };
 const KNOWN_STATES: Record<NotifyProvider, readonly string[]> = { whatsapp: WA_STATES, telegram: TG_STATES };
 const STATUS_BROADCAST = "status@broadcast";
 const MAX_LINE_BYTES = 64 * 1024;

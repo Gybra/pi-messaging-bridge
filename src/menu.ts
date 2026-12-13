@@ -11,9 +11,9 @@ import type { ChatChoice } from "./types/notifications.ts";
 import type { AccountConfig, AccountStatus } from "./types/config.ts";
 import type { Operation, ProviderId } from "./types/provider.ts";
 
-const TITLES: Record<ProviderId, string> = { whatsapp: "WhatsApp", telegram: "Telegram", gmail: "Gmail", asana: "Asana" };
+const TITLES: Record<ProviderId, string> = { whatsapp: "WhatsApp", telegram: "Telegram", gmail: "Gmail", asana: "Asana", slack: "Slack" };
 const BRIDGED = (provider: string) => provider === "whatsapp" || provider === "telegram";
-const CAN_NOTIFY = (provider: string) => BRIDGED(provider) || provider === "gmail";
+const CAN_NOTIFY = (provider: string) => BRIDGED(provider) || provider === "gmail" || provider === "slack";
 const LABELS: Record<Operation, string> = { read: "Read and search", send: "Send (each message reviewed)", draft: "Create drafts", mark_read: "Mark as read", labels: "Change labels" };
 const BACK = "← Back";
 const UNINSTALL = "Uninstall pi-messaging-bridge…";
