@@ -7,8 +7,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { setup } from "../extensions/index.ts";
 import { configPath, saveConfig } from "../src/config.ts";
 import { MessagingError } from "../src/errors.ts";
+import { DraftReview } from "../src/bridges/telegram/review.ts";
 import { forgetSlackWorkspace, slack } from "../src/providers/slack/index.ts";
-import { ScrollableConfirm } from "../src/review.ts";
 import { createSlackAccounts, SLACK_SECRETS_DIR } from "../src/slack/accounts.ts";
 import { slackSecretStore, slackTokenStore } from "../src/slack/oauth.ts";
 import type { Config } from "../src/types/config.ts";
@@ -239,6 +239,7 @@ test("createSlackAccounts.connect never writes env secrets to disk and saves typ
       authorize: async () => ({ clientId: CLIENT_ID, accessToken: "xoxp-tok-a", teamId: "T01", teamName: "Acme", userId: "U01", userName: "alice" }),
     });
     const plainTheme = { fg: (_: string, s: string) => s, bold: (s: string) => s, inverse: (s: string) => s };
+    let sawScrollableSetup = false;
     const ctxA = {
       mode: "tui",
       hasUI: true,
@@ -246,13 +247,22 @@ test("createSlackAccounts.connect never writes env secrets to disk and saves typ
         confirm: async () => true,
         input: async () => CLIENT_ID,
         custom: async (factory: (tui: unknown, theme: unknown, kb: unknown, done: (v: unknown) => void) => unknown) => {
-          const component = factory({ terminal: { rows: 20 }, requestRender: () => {} }, plainTheme, {}, () => {});
-          return component instanceof ScrollableConfirm ? true : APP_TOKEN;
+          const component = factory({ terminal: { rows: 12 }, requestRender: () => {} }, plainTheme, {}, () => {});
+          if (component instanceof DraftReview) {
+            sawScrollableSetup = true;
+            const rendered = component.render(80);
+            assert.ok(rendered.length <= 12);
+            assert.ok(rendered.some((l) => l.includes("Lines 1-")));
+            assert.ok(!rendered.some((l) => l.startsWith("│ ")), "manifest lines have no quote gutter");
+            return true;
+          }
+          return APP_TOKEN;
         },
         notify: () => undefined,
       },
     } as unknown as ExtensionContext;
     await accountsA.connect(ctxA, "default");
+    assert.equal(sawScrollableSetup, true);
     const savedA = await slackSecretStore(secretsDir).read("default");
     assert.equal(savedA?.clientSecret, undefined);
     assert.equal(savedA?.appToken, APP_TOKEN);
@@ -277,7 +287,7 @@ test("createSlackAccounts.connect never writes env secrets to disk and saves typ
         input: async () => CLIENT_ID,
         custom: async (factory: (tui: unknown, theme: unknown, kb: unknown, done: (v: unknown) => void) => unknown) => {
           const component = factory({ terminal: { rows: 20 }, requestRender: () => {} }, plainTheme, {}, () => {});
-          return component instanceof ScrollableConfirm ? true : CLIENT_SECRET;
+          return component instanceof DraftReview ? true : CLIENT_SECRET;
         },
         notify: () => undefined,
       },
@@ -290,50 +300,6 @@ test("createSlackAccounts.connect never writes env secrets to disk and saves typ
   } finally {
     await rm(agentDir, { recursive: true, force: true });
   }
-});
-
-test("ScrollableConfirm scrolls long JSON manifests in small terminals and handles keyboard/mouse input", () => {
-  const theme = { fg: (_: string, s: string) => s, bold: (s: string) => s, inverse: (s: string) => `[${s}]` };
-  const body = Array.from({ length: 40 }, (_, i) => `line-${i + 1}`).join("\n");
-  let result: boolean | undefined;
-  let renders = 0;
-  const view = new ScrollableConfirm({
-    title: "Connect a Slack workspace",
-    body,
-    theme,
-    rows: () => 12,
-    finish: (v) => (result = v),
-    requestRender: () => renders++,
-  });
-
-  const first = view.render(80);
-  assert.ok(first.length <= 12, `fits terminal height (got ${first.length})`);
-  assert.ok(first.includes("line-1"));
-  assert.ok(!first.includes("line-40"));
-  assert.ok(first.some((l) => l.includes("Lines 1-")));
-
-  // Arrow down / j / mouse wheel scroll forward
-  view.handleInput("\x1b[B");
-  view.handleInput("j");
-  assert.deepEqual(view.handleMouse({ type: "wheel", wheelDelta: 3 } as never), { handled: true });
-  const scrolled = view.render(80);
-  assert.ok(!scrolled.includes("line-1"));
-  assert.ok(scrolled.includes("line-6"));
-
-  // End jumps to the bottom, Home jumps back to the top
-  view.handleInput("\x1b[F");
-  const bottom = view.render(80);
-  assert.ok(bottom.includes("line-40"));
-  view.handleInput("\x1b[H");
-  assert.ok(view.render(80).includes("line-1"));
-
-  // Continue is focused by default; Tab switches to Cancel, Enter confirms false
-  assert.ok(view.render(80).at(-1)!.includes("[Continue]"));
-  view.handleInput("\t");
-  assert.ok(view.render(80).at(-1)!.includes("[Cancel]"));
-  view.handleInput("\r");
-  assert.equal(result, false);
-  assert.ok(renders > 0);
 });
 
 test("extension setup wires Slack Socket Mode notifications with read permission, notifyFrom and resolveUser", async () => {

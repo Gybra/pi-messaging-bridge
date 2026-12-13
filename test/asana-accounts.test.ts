@@ -7,7 +7,8 @@ import { ASANA_MCP_URL, createAsanaAccounts, SECRETS_DIR, secretVariable } from 
 import { createGmailAccounts } from "../src/gmail/accounts.ts";
 import { readSmallJson } from "../src/gmail/client-file.ts";
 import { asana, forgetWorkspace } from "../src/providers/asana/index.ts";
-import { asanaReviewLines, asanaWriteProblem, ScrollableConfirm, SecretPrompt } from "../src/review.ts";
+import { DraftReview } from "../src/bridges/telegram/review.ts";
+import { asanaReviewLines, asanaWriteProblem, SecretPrompt } from "../src/review.ts";
 import type { Config } from "../src/types/config.ts";
 import { runSaveHooks } from "./helpers.ts";
 
@@ -41,9 +42,12 @@ function fakeCtx(answers: { input?: (string | undefined)[]; secret?: (string | u
       custom: async (factory: (tui: unknown, theme: unknown, kb: unknown, done: (v: unknown) => void) => unknown) => {
         const plainTheme = { fg: (_: string, s: string) => s, bold: (s: string) => s, inverse: (s: string) => s };
         const component = factory({ terminal: { rows: 100 }, requestRender: () => {} }, plainTheme, {}, () => {});
-        if (component instanceof ScrollableConfirm) {
-          shown.push(component.render(200).join("\n"));
-          return answers.intro ?? true;
+        if (component instanceof DraftReview) {
+          const rendered = component.render(200).join("\n");
+          if (rendered.startsWith("Connect an Asana workspace\n")) {
+            shown.push(rendered);
+            return answers.intro ?? true;
+          }
         }
         return answers.secret?.length ? answers.secret.shift() : (answers.review?.shift() ?? false);
       },
