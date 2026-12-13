@@ -1,8 +1,8 @@
 // The review of an outgoing Gmail email/draft or Asana comment in Pi's terminal, before the
 // API or MCP call runs. Neither has a bridge that verifies approvals: this review is the only confirmation
 // (architecture C1(a)), so a call is allowed only with arguments the review shows in full.
-import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { decodePrintableKey, Key, matchesKey, truncateToWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
+import { copyToClipboard, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
+import { decodePrintableKey, Key, matchesKey, truncateToWidth, wrapTextWithAnsi, type Component, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { DraftReview, escapeReviewText } from "./bridges/telegram/review.ts";
 import type { KnownTask } from "./types/asana.ts";
 import type { SlackKnownChannel } from "./types/slack.ts";
@@ -107,7 +107,16 @@ export function gmailReviewLines(tool: GmailWrite, input: Record<string, unknown
   return lines;
 }
 
-function showReview(ctx: ExtensionContext, lines: ReviewLine[], title: string, approveLabel: string, signal?: AbortSignal): Promise<boolean> {
+type CopyAction = { label: string; text: string; write?: (text: string) => Promise<void> };
+
+function showReview(
+  ctx: ExtensionContext,
+  lines: ReviewLine[],
+  title: string,
+  approveLabel: string,
+  signal?: AbortSignal,
+  copy?: CopyAction,
+): Promise<boolean> {
   if (ctx.mode !== "tui" || !ctx.hasUI || signal?.aborted) return Promise.resolve(false);
   return ctx.ui.custom<boolean>((tui, theme, _keybindings, done) => {
     let finished = false;
@@ -119,16 +128,50 @@ function showReview(ctx: ExtensionContext, lines: ReviewLine[], title: string, a
     };
     const onAbort = () => finish(false);
     signal?.addEventListener("abort", onAbort, { once: true });
-    return new DraftReview({
+    const inner = new DraftReview({
       lines,
       theme,
       title,
       approveLabel,
-      rows: () => tui.terminal.rows,
+      rows: () => (copy ? Math.max(1, tui.terminal.rows - 1) : tui.terminal.rows),
       finish,
       requestRender: () => tui.requestRender(),
       dispose: () => signal?.removeEventListener("abort", onAbort),
     });
+    if (!copy) return inner;
+    let status: { tone: "muted" | "success" | "warning"; text: string } = {
+      tone: "muted",
+      text: `Press c to copy ${copy.label}`,
+    };
+    let disposed = false;
+    return {
+      render: (width: number) => [...inner.render(width), truncateToWidth(theme.fg(status.tone, status.text), width)],
+      handleInput: (data: string) => {
+        if ((decodePrintableKey(data) ?? data).toLowerCase() === "c") {
+          void (copy.write ?? copyToClipboard)(copy.text).then(
+            () => {
+              if (disposed) return;
+              status = { tone: "success", text: `✓ Copied ${copy.label} to clipboard` };
+              tui.requestRender();
+            },
+            (err: unknown) => {
+              if (disposed) return;
+              const reason = err instanceof Error && err.message ? `: ${err.message}` : "";
+              status = { tone: "warning", text: `Could not copy ${copy.label}${reason}` };
+              tui.requestRender();
+            },
+          );
+          return;
+        }
+        inner.handleInput(data);
+      },
+      handleMouse: (event: TuiMouseEvent) => inner.handleMouse(event),
+      invalidate: () => inner.invalidate(),
+      dispose: () => {
+        disposed = true;
+        inner.dispose();
+      },
+    };
   }, REVIEW_OVERLAY);
 }
 
@@ -307,5 +350,5 @@ export function promptSecret(ctx: ExtensionContext, title: string, prompt: strin
 }
 
 /** Long setup instructions (such as a JSON manifest) in the scrollable review screen. */
-export const confirmScrollable = (ctx: ExtensionContext, title: string, body: string): Promise<boolean> =>
-  showReview(ctx, body.split("\n").map((text) => ({ text })), title, "Continue", ctx.signal);
+export const confirmScrollable = (ctx: ExtensionContext, title: string, body: string, copy?: CopyAction): Promise<boolean> =>
+  showReview(ctx, body.split("\n").map((text) => ({ text })), title, "Continue", ctx.signal, copy);
