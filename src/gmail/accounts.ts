@@ -7,7 +7,7 @@ import { isAbsolute, join } from "node:path";
 import { DEFAULT_ACCOUNT } from "../bridges/instance.ts";
 import { isGoogleClientId, withAccount, withoutAccount } from "../config.ts";
 import { MessagingError } from "../errors.ts";
-import { enqueueReview, gmailWriteProblem, isGmailWrite, reviewGmail } from "../review.ts";
+import { confirmScrollable, enqueueReview, gmailWriteProblem, isGmailWrite, reviewGmail } from "../review.ts";
 import type { BridgeAccounts, SaveHooks } from "../types/bridges.ts";
 import type { Config } from "../types/config.ts";
 import type { GmailClient, GmailFetch, GmailOAuthOptions, GmailToken } from "../types/gmail.ts";
@@ -163,7 +163,8 @@ export function createGmailAccounts(deps: GmailDeps): BridgeAccounts {
       const variable = secretVariable(account);
       const current = entry(account)?.clientId;
       if (!current) {
-        const readyToStart = await ctx.ui.confirm(
+        const readyToStart = await confirmScrollable(
+          ctx,
           "Connect a Gmail account",
           [
             "Gmail uses the Gmail REST API directly with your own Google OAuth Desktop client. In a browser:",

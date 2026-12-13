@@ -7,6 +7,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { setup } from "../extensions/index.ts";
 import { configPath, saveConfig } from "../src/config.ts";
 import { MessagingError } from "../src/errors.ts";
+import { DraftReview } from "../src/bridges/telegram/review.ts";
 import { forgetSlackWorkspace, slack } from "../src/providers/slack/index.ts";
 import { createSlackAccounts, SLACK_SECRETS_DIR } from "../src/slack/accounts.ts";
 import { slackSecretStore, slackTokenStore } from "../src/slack/oauth.ts";
@@ -237,24 +238,37 @@ test("createSlackAccounts.connect never writes env secrets to disk and saves typ
       env: { PI_MESSAGING_SLACK_CLIENT_SECRET: CLIENT_SECRET },
       authorize: async () => ({ clientId: CLIENT_ID, accessToken: "xoxp-tok-a", teamId: "T01", teamName: "Acme", userId: "U01", userName: "alice" }),
     });
+    const plainTheme = { fg: (_: string, s: string) => s, bold: (s: string) => s, inverse: (s: string) => s };
+    let sawScrollableSetup = false;
     const ctxA = {
       mode: "tui",
       hasUI: true,
       ui: {
         confirm: async () => true,
         input: async () => CLIENT_ID,
-        custom: async () => APP_TOKEN,
+        custom: async (factory: (tui: unknown, theme: unknown, kb: unknown, done: (v: unknown) => void) => unknown) => {
+          const component = factory({ terminal: { rows: 12 }, requestRender: () => {} }, plainTheme, {}, () => {});
+          if (component instanceof DraftReview) {
+            sawScrollableSetup = true;
+            const rendered = component.render(80);
+            assert.ok(rendered.length <= 12);
+            assert.ok(rendered.some((l) => l.includes("Lines 1-")));
+            assert.ok(!rendered.some((l) => l.startsWith("│ ")), "manifest lines have no quote gutter");
+            return true;
+          }
+          return APP_TOKEN;
+        },
         notify: () => undefined,
       },
     } as unknown as ExtensionContext;
     await accountsA.connect(ctxA, "default");
+    assert.equal(sawScrollableSetup, true);
     const savedA = await slackSecretStore(secretsDir).read("default");
     assert.equal(savedA?.clientSecret, undefined);
     assert.equal(savedA?.appToken, APP_TOKEN);
 
     // Case B: malformed env Client Secret + user types valid Client Secret + skips App-Level Token -> typed secret saved on disk
     let cfgB: Config = { version: 1, accounts: [] };
-    let confirmStep = 0;
     const accountsB = createSlackAccounts({
       agentDir,
       config: () => cfgB,
@@ -269,12 +283,12 @@ test("createSlackAccounts.connect never writes env secrets to disk and saves typ
       mode: "tui",
       hasUI: true,
       ui: {
-        confirm: async () => {
-          confirmStep += 1;
-          return confirmStep === 1; // accept setup, decline optional appToken
-        },
+        confirm: async () => false, // decline optional appToken
         input: async () => CLIENT_ID,
-        custom: async () => CLIENT_SECRET,
+        custom: async (factory: (tui: unknown, theme: unknown, kb: unknown, done: (v: unknown) => void) => unknown) => {
+          const component = factory({ terminal: { rows: 20 }, requestRender: () => {} }, plainTheme, {}, () => {});
+          return component instanceof DraftReview ? true : CLIENT_SECRET;
+        },
         notify: () => undefined,
       },
     } as unknown as ExtensionContext;

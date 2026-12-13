@@ -305,3 +305,7 @@ export function promptSecret(ctx: ExtensionContext, title: string, prompt: strin
     return new SecretPrompt({ title, prompt, theme, finish, requestRender: () => tui.requestRender() });
   }, REVIEW_OVERLAY);
 }
+
+/** Long setup instructions (such as a JSON manifest) in the scrollable review screen. */
+export const confirmScrollable = (ctx: ExtensionContext, title: string, body: string): Promise<boolean> =>
+  showReview(ctx, body.split("\n").map((text) => ({ text })), title, "Continue", ctx.signal);
