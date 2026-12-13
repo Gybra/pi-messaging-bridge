@@ -40,7 +40,7 @@ function env(config: Config, managedElsewhere = new Map<string, string>(), faili
   let current = config;
   let onReload: (() => void) | undefined;
   const calls: string[] = [];
-  const bridge = (provider: "whatsapp" | "telegram" | "gmail" | "slack"): BridgeAccounts => ({
+  const bridge = (provider: "whatsapp" | "telegram" | "gmail" | "asana" | "slack"): BridgeAccounts => ({
     provider,
     register: async () => {},
     approve: async () => undefined,
@@ -202,27 +202,30 @@ test("a settings file that cannot be deleted still shows what was kept", async (
   assert.match(u.notices.at(-1)!, /^Data kept\.\nThe accounts and bridges were removed, but the uninstall did not finish \(EACCES\)/);
 });
 
-test("uninstalling only Gmail mailboxes asks nothing about local data and names their logout", async () => {
-  const e = env({ version: 1, accounts: [{ provider: "gmail", account: "default", permissions: ["read"] }, { provider: "gmail", account: "work", permissions: ["read"] }] });
+test("uninstalling only Asana workspaces asks nothing about local data and names their logout", async () => {
+  const e = env({ version: 1, accounts: [{ provider: "asana", account: "default", permissions: ["read"] }, { provider: "asana", account: "work", permissions: ["read"] }] });
   // "work" is blocked by another server of that name: signing it out would sign out that server.
-  e.deps.bridges = [...e.deps.bridges, { ...e.bridge("gmail"), usable: (account: string) => account !== "work" }];
+  e.deps.bridges = [...e.deps.bridges, { ...e.bridge("asana"), usable: (account: string) => account !== "work" }];
   const u = ui(["Uninstall", undefined], [], [true]);
   await messagingMenu(u.ctx, e.deps);
-  assert.match(u.asked[0], /Disconnect Gmail "default", Gmail "work"\.\n.*cancel and run \/mcp logout gmail first/s);
-  assert.doesNotMatch(u.asked[0], /gmail-work/);
+  assert.match(u.asked[0], /Disconnect Asana "default", Asana "work"\.\n.*cancel and run \/mcp logout asana first/s);
+  assert.doesNotMatch(u.asked[0], /asana-work/);
   assert.doesNotMatch(u.asked[0], /Stop each WhatsApp/);
   assert.equal(u.shown.length, 1, "no data choice");
-  assert.ok(e.calls.includes('uninstall gmail {"purge":false,"logout":false}'));
+  assert.ok(e.calls.includes('uninstall asana {"purge":false,"logout":false}'));
   assert.ok(e.calls.includes("removeConfig"));
 });
 
-test("uninstalling a Slack workspace does not tell the user to run /mcp logout", async () => {
-  const e = env({ version: 1, accounts: [{ provider: "slack", account: "work", permissions: ["read"] }] });
-  e.deps.bridges = [...e.deps.bridges, e.bridge("slack")];
+test("uninstalling direct Gmail and Slack accounts does not tell the user to run /mcp logout", async () => {
+  const e = env({ version: 1, accounts: [{ provider: "gmail", account: "default", permissions: ["read"] }, { provider: "slack", account: "work", permissions: ["read"] }] });
+  e.deps.bridges = [...e.deps.bridges, e.bridge("gmail"), e.bridge("slack")];
   const u = ui(["Uninstall", undefined], [], [true]);
   await messagingMenu(u.ctx, e.deps);
-  assert.match(u.asked[0], /Disconnect Slack "work"\./);
+  assert.match(u.asked[0], /Disconnect Gmail "default", Slack "work"\./);
   assert.doesNotMatch(u.asked[0], /\/mcp logout/);
+  assert.doesNotMatch(u.asked[0], /Stop each WhatsApp/);
+  assert.equal(u.shown.length, 1, "no data choice");
+  assert.ok(e.calls.includes('uninstall gmail {"purge":false,"logout":false}'));
   assert.ok(e.calls.includes('uninstall slack {"purge":false,"logout":false}'));
   assert.ok(e.calls.includes("removeConfig"));
 });
