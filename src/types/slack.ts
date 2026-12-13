@@ -44,6 +44,11 @@ export type SlackKnownChannel = {
   kind?: "direct" | "group" | "channel";
 };
 
+export type SlackScheduledPreview = {
+  postAt: number;
+  text: string;
+};
+
 export type SlackNotificationTarget = {
   provider: "slack";
   account: string;

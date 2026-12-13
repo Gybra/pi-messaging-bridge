@@ -85,6 +85,21 @@ test("createSlackAccounts registers signed-in workspaces, runs reads, gates send
         posted.push(body);
         return new Response(JSON.stringify({ ok: true, scheduled_message_id: "Q01SCHED", post_at: body.post_at }), { status: 200 });
       }
+      if (url === "https://slack.com/api/chat.scheduledMessages.list") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            scheduled_messages: [
+              { id: "Q01SCHED", channel_id: "C01GENERAL", post_at: 1_800_000_000, text: "Scheduled body from Slack" },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "https://slack.com/api/chat.deleteScheduledMessage") {
+        posted.push(JSON.parse(String(init?.body ?? "{}")));
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
       if (url === "https://slack.com/api/auth.revoke") {
         return new Response(JSON.stringify({ ok: true, revoked: true }), { status: 200 });
       }
@@ -133,6 +148,42 @@ test("createSlackAccounts registers signed-in workspaces, runs reads, gates send
     assert.equal(sched.scheduled_message_id, "Q01SCHED");
     assert.equal(sched.post_at, futurePostAt);
     assert.equal(posted.length, 2);
+
+    // Missing scheduled message blocks cancel before opening review
+    await assert.rejects(
+      accounts.call!(tuiApprove, "work", "chat.deleteScheduledMessage", { channel: "C01GENERAL", scheduled_message_id: "Q99MISSING" }),
+      (err: unknown) => err instanceof MessagingError && err.code === "not_permitted" && /was not found/.test(err.message),
+    );
+    assert.equal(posted.length, 2);
+
+    // Declined review blocks cancel
+    await assert.rejects(
+      accounts.call!(makeTuiCtx(false), "work", "chat.deleteScheduledMessage", { channel: "C01GENERAL", scheduled_message_id: "Q01SCHED" }),
+      (err: unknown) => err instanceof MessagingError && err.code === "not_permitted",
+    );
+    assert.equal(posted.length, 2);
+
+    // Approved review renders Slack-fetched text & time and calls chat.deleteScheduledMessage
+    let renderedReview = "";
+    const plainTheme = { fg: (_: string, s: string) => s, bold: (s: string) => s, inverse: (s: string) => s };
+    const inspectApprove = {
+      mode: "tui",
+      hasUI: true,
+      ui: {
+        custom: async (factory: (tui: unknown, theme: unknown, kb: unknown, done: (v: unknown) => void) => { render: (w: number) => string[] }) => {
+          const comp = factory({ terminal: { rows: 30 }, requestRender: () => {} }, plainTheme, {}, () => {});
+          renderedReview = comp.render(100).join("\n");
+          return true;
+        },
+        notify: () => undefined,
+      },
+    } as unknown as ExtensionContext;
+    await accounts.call!(inspectApprove, "work", "chat.deleteScheduledMessage", { channel: "C01GENERAL", scheduled_message_id: "Q01SCHED" });
+    assert.match(renderedReview, /Cancel this scheduled Slack message/);
+    assert.match(renderedReview, /Scheduled body from Slack/);
+    assert.match(renderedReview, /2027-01-15T08:00:00\.000Z/);
+    assert.equal(posted.length, 3);
+    assert.deepEqual(posted[2], { channel: "C01GENERAL", scheduled_message_id: "Q01SCHED" });
 
     // Download attachment writes a 0600 file inside private downloads dir
     const file = (await accounts.call!(tuiApprove, "work", "download_attachment", {
@@ -502,6 +553,86 @@ test("extension setup wires Slack Socket Mode notifications with read permission
     assert.match(sentMessages[0]?.content ?? "", /Alice Rossi/);
 
     await handlers.get("session_shutdown")!({ reason: "exit" }, tui);
+  } finally {
+    await rm(agentDir, { recursive: true, force: true });
+  }
+});
+
+test("facade messaging_list_scheduled respects readFrom and messaging_cancel_scheduled requires send + TUI approval", async () => {
+  const agentDir = await mkdtemp(join(tmpdir(), "pi-slack-sched-facade-"));
+  const secretsDir = join(agentDir, SLACK_SECRETS_DIR);
+  try {
+    await saveConfig(configPath(agentDir), {
+      version: 1,
+      accounts: [{ provider: "slack", account: "work", clientId: CLIENT_ID, permissions: ["read", "send"], readFrom: ["C01ALLOWED"] }],
+    });
+    await slackSecretStore(secretsDir).write("work", { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET });
+    await slackTokenStore(secretsDir).write("work", { clientId: CLIENT_ID, accessToken: "xoxp-tok", teamId: "T01", teamName: "Acme", userId: "U01", userName: "alice" });
+
+    const tools = new Map<string, { execute: (id: string, params: Record<string, unknown>, signal: undefined, onUpdate: undefined, ctx: ExtensionContext) => Promise<{ content: Array<{ text: string }> }> }>();
+    const handlers = new Map<string, (event: any, ctx: any) => Promise<any>>();
+    const deleted: Record<string, unknown>[] = [];
+    const pi = {
+      on: (name: string, fn: (event: any, ctx: any) => Promise<any>) => handlers.set(name, fn),
+      registerTool: (t: any) => tools.set(t.name, t),
+      registerCommand: () => undefined,
+      registerMessageRenderer: () => undefined,
+      getCommands: () => [],
+      getAllTools: () => [],
+      sendMessage: () => undefined,
+    } as unknown as ExtensionAPI;
+
+    const fakeFetch: SlackFetch = async (url, init) => {
+      if (url === "https://slack.com/api/auth.test") {
+        return new Response(JSON.stringify({ ok: true, team_id: "T01", team: "Acme", user_id: "U01", user: "alice" }), { status: 200 });
+      }
+      if (url === "https://slack.com/api/chat.scheduledMessages.list") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            scheduled_messages: [
+              { id: "Q01ALLOWED", channel_id: "C01ALLOWED", post_at: 1_800_000_000, text: "Allowed scheduled" },
+              { id: "Q02BLOCKED", channel_id: "C99BLOCKED", post_at: 1_800_000_100, text: "Secret scheduled" },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "https://slack.com/api/chat.deleteScheduledMessage") {
+        deleted.push(JSON.parse(String(init?.body ?? "{}")));
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      throw new Error(`unexpected ${url}`);
+    };
+
+    setup(pi, {
+      agentDir,
+      providers: [slack],
+      bridges: (_pi, access) => [createSlackAccounts({ agentDir, ...access, env: {}, fetch: fakeFetch })],
+    });
+    const tui = makeTuiCtx(true);
+    await handlers.get("session_start")!({}, tui);
+
+    const listTool = tools.get("messaging_list_scheduled")!;
+    const listRes = await listTool.execute("1", { provider: "slack", account: "work" }, undefined, undefined, tui);
+    const listText = listRes.content[0]?.text ?? "";
+    assert.match(listText, /Q01ALLOWED/);
+    assert.doesNotMatch(listText, /Q02BLOCKED/);
+    assert.doesNotMatch(listText, /Secret scheduled/);
+
+    const blockedRes = await listTool.execute("2", { provider: "slack", account: "work", conversationId: "C99BLOCKED" }, undefined, undefined, tui);
+    assert.match(blockedRes.content[0]?.text ?? "", /selected conversations/);
+
+    const cancelTool = tools.get("messaging_cancel_scheduled")!;
+    const cancelRes = await cancelTool.execute(
+      "3",
+      { provider: "slack", account: "work", conversationId: "C01ALLOWED", scheduledMessageId: "Q01ALLOWED" },
+      undefined,
+      undefined,
+      tui,
+    );
+    assert.match(cancelRes.content[0]?.text ?? "", /"cancelled":true/);
+    assert.deepEqual(deleted, [{ channel: "C01ALLOWED", scheduled_message_id: "Q01ALLOWED" }]);
   } finally {
     await rm(agentDir, { recursive: true, force: true });
   }

@@ -60,3 +60,15 @@ export type AttachmentRequest = { conversationId: string; messageId: string; att
 export type DownloadedFile = { path: string; name?: string; mime?: string; size?: number };
 
 export type ConversationRef = { conversationId: string; messageId?: string };
+
+export type ScheduledMessage = {
+  id: string;
+  conversationId: string;
+  text: string;
+  scheduledFor: string;
+  dateCreated?: string;
+};
+
+export type ScheduledMessageQuery = { conversationId?: string; limit: number; cursor?: string };
+
+export type ScheduledMessageRef = { conversationId: string; scheduledMessageId: string };

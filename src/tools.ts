@@ -162,6 +162,36 @@ const SPECS: Spec[] = [
       return JSON.stringify({ provider: target.provider.id, account: target.account, conversationId, ...(p.messageId !== undefined ? { messageId: String(p.messageId) } : {}), marked: true });
     },
   },
+  {
+    name: "messaging_list_scheduled",
+    description: "List pending scheduled messages of one account (Slack only), optionally in one conversation.",
+    capability: "listScheduledMessages",
+    permissions: ["read"],
+    parameters: { provider, account, conversationId: Type.Optional(Type.String()), limit, cursor },
+    async run(target, call, p, current) {
+      const conversationId = p.conversationId === undefined ? undefined : requireReadable(target, String(p.conversationId));
+      const page = await target.provider.listScheduledMessages!(call, { conversationId, limit: num(p.limit), cursor: str(p.cursor) });
+      return pageResult(target, allowedPage(current(), page, (m) => m.conversationId));
+    },
+  },
+  {
+    name: "messaging_cancel_scheduled",
+    description: "Cancel a pending scheduled message (Slack only). Needs the send permission, and the user reviews the message before it is cancelled.",
+    capability: "cancelScheduledMessage",
+    permissions: ["send"],
+    parameters: {
+      provider,
+      account,
+      conversationId: Type.String({ description: "channel or DM ID where the message is scheduled" }),
+      scheduledMessageId: Type.String({ description: "scheduled message ID from messaging_send or messaging_list_scheduled" }),
+    },
+    async run(target, call, p) {
+      const conversationId = String(p.conversationId);
+      const scheduledMessageId = String(p.scheduledMessageId);
+      await target.provider.cancelScheduledMessage!(call, { conversationId, scheduledMessageId });
+      return JSON.stringify({ provider: target.provider.id, account: target.account, conversationId, scheduledMessageId, cancelled: true });
+    },
+  },
 ];
 
 /**

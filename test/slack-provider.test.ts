@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { MessagingError } from "../src/errors.ts";
+import { policyBlock } from "../src/policy.ts";
 import { asana } from "../src/providers/asana/index.ts";
 import { gmail } from "../src/providers/gmail/index.ts";
 import { forgetSlackWorkspace, knownChannel, slack } from "../src/providers/slack/index.ts";
@@ -277,6 +278,56 @@ test("slack.send schedules messages with sendAt via chat.scheduleMessage and val
       (err: unknown) => err instanceof MessagingError && err.code === "unsupported",
     );
   }
+});
+
+test("slack.listScheduledMessages and cancelScheduledMessage map API payloads and policy gates them", async () => {
+  const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
+  const call = fakeCall(async (tool, args) => {
+    calls.push({ tool, args });
+    if (tool === "chat.scheduledMessages.list") {
+      return {
+        ok: true,
+        scheduled_messages: [
+          { id: "Q0CS6AARBT3", channel_id: "C01GEN", post_at: 1_800_000_000, date_created: 1_799_990_000, text: "Tomorrow 09:00" },
+        ],
+        response_metadata: { next_cursor: "cursor-2" },
+      };
+    }
+    if (tool === "chat.deleteScheduledMessage") {
+      return { ok: true };
+    }
+    throw new Error(`unexpected ${tool}`);
+  });
+
+  const page = await slack.listScheduledMessages!(call, { conversationId: "C01GEN", limit: 20 });
+  assert.equal(page.source, "live");
+  assert.equal(page.nextCursor, "cursor-2");
+  assert.deepEqual(page.items, [
+    {
+      id: "Q0CS6AARBT3",
+      conversationId: "C01GEN",
+      text: "Tomorrow 09:00",
+      scheduledFor: "2027-01-15T08:00:00.000Z",
+      dateCreated: "2027-01-15T05:13:20.000Z",
+    },
+  ]);
+
+  await slack.cancelScheduledMessage!(call, { conversationId: "C01GEN", scheduledMessageId: "Q0CS6AARBT3" });
+  assert.deepEqual(calls[1], {
+    tool: "chat.deleteScheduledMessage",
+    args: { channel: "C01GEN", scheduled_message_id: "Q0CS6AARBT3" },
+  });
+
+  const target = (permissions: ("read" | "send")[], readFrom?: string[]) => ({
+    provider: slack,
+    account: "work",
+    server: "slack-work",
+    settings: { permissions, ...(readFrom ? { readFrom } : {}) },
+  });
+  assert.equal(policyBlock({ ...target(["read"], ["C01GEN"]), tool: "chat.scheduledMessages.list" }, { channel: "C01GEN" }, false), undefined);
+  assert.match(policyBlock({ ...target(["read"], ["C01GEN"]), tool: "chat.scheduledMessages.list" }, { channel: "C99OTHER" }, false) ?? "", /selected conversations/);
+  assert.match(policyBlock({ ...target(["read"]), tool: "chat.deleteScheduledMessage" }, { channel: "C01GEN", scheduled_message_id: "Q0CS6AARBT3" }, true) ?? "", /Sending is not enabled/);
+  assert.equal(policyBlock({ ...target(["send"]), tool: "chat.deleteScheduledMessage" }, { channel: "C01GEN", scheduled_message_id: "Q0CS6AARBT3" }, true), undefined);
 });
 
 test("slack.markRead marks given messageId or latest message ts", async () => {

@@ -12,7 +12,7 @@ import { forgetSlackWorkspace, knownChannel } from "../providers/slack/index.ts"
 import { confirmScrollable, enqueueReview, isSlackWrite, promptSecret, reviewSlack, slackWriteProblem } from "../review.ts";
 import type { SaveHooks } from "../types/bridges.ts";
 import type { Config } from "../types/config.ts";
-import type { SlackBridgeAccounts, SlackClient, SlackFetch, SlackOAuthOptions, SlackSecretRecord, SlackToken } from "../types/slack.ts";
+import type { SlackBridgeAccounts, SlackClient, SlackFetch, SlackOAuthOptions, SlackScheduledPreview, SlackSecretRecord, SlackToken } from "../types/slack.ts";
 import { createSlackApi } from "./api.ts";
 import { authorizeSlack, revokeSlackToken, slackAppManifest, slackSecretStore, slackTokenStore } from "./oauth.ts";
 
@@ -121,8 +121,22 @@ export function createSlackAccounts(deps: SlackDeps): SlackBridgeAccounts {
     if (!isSlackWrite(tool)) return undefined;
     const problem = slackWriteProblem(tool, input);
     if (problem) return { block: true, reason: problem };
-    const tail = tool === "chat.scheduleMessage" ? "Nothing was scheduled." : "Nothing was sent.";
+    const tail = tool === "chat.deleteScheduledMessage" ? "Nothing was cancelled." : tool === "chat.scheduleMessage" ? "Nothing was scheduled." : "Nothing was sent.";
     if (!interactive(ctx)) return { block: true, reason: `Slack messages are reviewed in Pi's interactive terminal, which this session does not have. ${tail}` };
+    let scheduled: SlackScheduledPreview | undefined;
+    if (tool === "chat.deleteScheduledMessage") {
+      try {
+        scheduled = await findScheduledMessage(account, String(input.channel), String(input.scheduled_message_id), signal);
+      } catch {
+        return { block: true, reason: "Could not load the scheduled message from Slack to review before cancelling. Nothing was cancelled." };
+      }
+      if (!scheduled) {
+        return {
+          block: true,
+          reason: `Scheduled message ${String(input.scheduled_message_id)} was not found in channel ${String(input.channel)} (it may have already been sent or cancelled). Nothing was cancelled.`,
+        };
+      }
+    }
     const controller = new AbortController();
     const stop = () => controller.abort();
     if (signal?.aborted) stop();
@@ -132,10 +146,33 @@ export function createSlackAccounts(deps: SlackDeps): SlackBridgeAccounts {
     const who = [info?.teamName, info?.userName ? `@${info.userName}` : undefined].filter(Boolean).join(" · ");
     const from = who ? `Slack workspace "${named(account)}" (${who})` : `Slack workspace "${named(account)}"`;
     const channel = knownChannel(serverName("slack", account), String(input.channel));
-    const approved = await enqueueReview(() => reviewSlack(ctx, tool, input, from, channel, controller.signal)).catch(() => false);
+    const approved = await enqueueReview(() => reviewSlack(ctx, tool, input, from, channel, controller.signal, scheduled)).catch(() => false);
     open.delete(controller);
     signal?.removeEventListener("abort", stop);
-    return approved ? undefined : { block: true, reason: `The user did not approve this Slack message. ${tail} Do not retry unless the user asks.` };
+    return approved ? undefined : { block: true, reason: `The user did not approve this Slack action. ${tail} Do not retry unless the user asks.` };
+  }
+
+  async function findScheduledMessage(account: string, channel: string, scheduledMessageId: string, signal?: AbortSignal): Promise<SlackScheduledPreview | undefined> {
+    let cursor: string | undefined;
+    for (let page = 0; page < 10; page++) {
+      const res = (await api.call(
+        account,
+        "chat.scheduledMessages.list",
+        { channel, limit: 100, ...(cursor ? { cursor } : {}) },
+        signal,
+      )) as Record<string, unknown>;
+      const list = Array.isArray(res.scheduled_messages) ? res.scheduled_messages.filter(isRecord) : [];
+      const found = list.find((m) => str(m.id) === scheduledMessageId);
+      if (found) {
+        const postAt = typeof found.post_at === "number" && Number.isSafeInteger(found.post_at) ? found.post_at : 0;
+        const text = typeof found.text === "string" ? found.text : "";
+        return { postAt, text };
+      }
+      const meta = isRecord(res.response_metadata) ? res.response_metadata : undefined;
+      cursor = str(meta?.next_cursor);
+      if (!cursor) break;
+    }
+    return undefined;
   }
 
   async function findMessage(account: string, channel: string, messageTs: string, signal?: AbortSignal): Promise<Record<string, unknown> | undefined> {
