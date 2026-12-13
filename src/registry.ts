@@ -3,7 +3,17 @@ import { MessagingError } from "./errors.ts";
 import type { AccountStatus, Config } from "./types/config.ts";
 import type { Capability, Provider, Registry, ResolvedAccount } from "./types/provider.ts";
 
-const CAPABILITIES: Capability[] = ["listConversations", "getMessages", "search", "listContacts", "send", "downloadAttachment", "markRead"];
+const CAPABILITIES: Capability[] = [
+  "listConversations",
+  "getMessages",
+  "search",
+  "listContacts",
+  "send",
+  "downloadAttachment",
+  "markRead",
+  "listScheduledMessages",
+  "cancelScheduledMessage",
+];
 
 /** Pi's name prefix for the tools of an MCP server (every character other than letters, digits and _ becomes _). */
 export function toolPrefix(server: string): string {

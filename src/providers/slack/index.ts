@@ -3,7 +3,7 @@
 import { serverName } from "../../bridges/instance.ts";
 import { MessagingError } from "../../errors.ts";
 import { slackScheduleProblem } from "../../review.ts";
-import type { AttachmentRef, Conversation, DownloadedFile, Message, Participant } from "../../types/messaging.ts";
+import type { AttachmentRef, Conversation, DownloadedFile, Message, Participant, ScheduledMessage } from "../../types/messaging.ts";
 import type { Call, Provider } from "../../types/provider.ts";
 import type { SlackKnownChannel } from "../../types/slack.ts";
 import { num, record, records, str, unsupported } from "../bridge.ts";
@@ -184,6 +184,8 @@ export const slack: Provider = {
     download_attachment: { operation: "read", conversationArg: "channel" },
     "chat.postMessage": { operation: "send", conversationArg: "channel" },
     "chat.scheduleMessage": { operation: "send", conversationArg: "channel" },
+    "chat.scheduledMessages.list": { operation: "read", conversationArg: "channel" },
+    "chat.deleteScheduledMessage": { operation: "send", conversationArg: "channel" },
     "conversations.mark": { operation: "mark_read", conversationArg: "channel" },
   },
 
@@ -391,5 +393,36 @@ export const slack: Provider = {
       if (!ts) return;
     }
     await call("conversations.mark", { channel: ref.conversationId, ts });
+  },
+
+  async listScheduledMessages(call, query) {
+    const raw = record(
+      await call("chat.scheduledMessages.list", {
+        limit: Math.min(Math.max(query.limit, 1), 100),
+        ...(query.conversationId ? { channel: query.conversationId } : {}),
+        ...(query.cursor ? { cursor: query.cursor } : {}),
+      }),
+    );
+    const items: ScheduledMessage[] = records(raw, "scheduled_messages").map((m) => {
+      const postAt = num(m.post_at) ?? 0;
+      const dateCreated = num(m.date_created);
+      return {
+        id: str(m.id) ?? "",
+        conversationId: str(m.channel_id) ?? query.conversationId ?? "",
+        text: str(m.text) ?? "",
+        scheduledFor: new Date(postAt * 1000).toISOString(),
+        ...(dateCreated !== undefined ? { dateCreated: new Date(dateCreated * 1000).toISOString() } : {}),
+      };
+    });
+    return { items, nextCursor: nextCursorOf(raw), source: "live" };
+  },
+
+  async cancelScheduledMessage(call, ref) {
+    if (!ref.conversationId.trim()) throw new MessagingError("invalid_request", "conversationId (Slack channel or DM ID) is required.");
+    if (!ref.scheduledMessageId.trim()) throw new MessagingError("invalid_request", "scheduledMessageId is required.");
+    await call("chat.deleteScheduledMessage", {
+      channel: ref.conversationId,
+      scheduled_message_id: ref.scheduledMessageId,
+    });
   },
 };

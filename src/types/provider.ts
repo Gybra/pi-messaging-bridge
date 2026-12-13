@@ -11,6 +11,9 @@ import type {
   MessageQuery,
   Page,
   Participant,
+  ScheduledMessage,
+  ScheduledMessageQuery,
+  ScheduledMessageRef,
   SearchQuery,
   SendReceipt,
   SendRequest,
@@ -62,10 +65,21 @@ export type Provider = {
   send?(call: Call, request: SendRequest): Promise<SendReceipt>;
   downloadAttachment?(call: Call, request: AttachmentRequest): Promise<DownloadedFile>;
   markRead?(call: Call, ref: ConversationRef): Promise<void>;
+  listScheduledMessages?(call: Call, query: ScheduledMessageQuery): Promise<Page<ScheduledMessage>>;
+  cancelScheduledMessage?(call: Call, ref: ScheduledMessageRef): Promise<void>;
 };
 
 /** Facade operations a provider may implement. */
-export type Capability = "listConversations" | "getMessages" | "search" | "listContacts" | "send" | "downloadAttachment" | "markRead";
+export type Capability =
+  | "listConversations"
+  | "getMessages"
+  | "search"
+  | "listContacts"
+  | "send"
+  | "downloadAttachment"
+  | "markRead"
+  | "listScheduledMessages"
+  | "cancelScheduledMessage";
 
 /** An account the facade or the policy acts on. */
 export type ResolvedAccount = { provider: Provider; account: string; server: string; settings: AccountSettings };

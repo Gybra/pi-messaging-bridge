@@ -5,10 +5,10 @@ import { copyToClipboard, type ExtensionContext, type Theme } from "@earendil-wo
 import { decodePrintableKey, Key, matchesKey, truncateToWidth, wrapTextWithAnsi, type Component, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { DraftReview, escapeReviewText } from "./bridges/telegram/review.ts";
 import type { KnownTask } from "./types/asana.ts";
-import type { SlackKnownChannel } from "./types/slack.ts";
+import type { SlackKnownChannel, SlackScheduledPreview } from "./types/slack.ts";
 
 type GmailWrite = "send_message" | "create_draft";
-type SlackWrite = "chat.postMessage" | "chat.scheduleMessage";
+type SlackWrite = "chat.postMessage" | "chat.scheduleMessage" | "chat.deleteScheduledMessage";
 type ReviewLine = ConstructorParameters<typeof DraftReview>[0]["lines"][number];
 
 const REVIEW_OVERLAY = { overlay: true, overlayOptions: { width: "100%", maxHeight: "100%", anchor: "bottom-left" } } as const;
@@ -19,16 +19,19 @@ const ASANA_ALLOWED = ["task_id", "text", "is_pinned"];
 const ASANA_GID = /^[0-9]{1,32}$/;
 const SLACK_ALLOWED = ["channel", "text", "thread_ts"];
 const SLACK_SCHEDULE_ALLOWED = [...SLACK_ALLOWED, "post_at"];
+const SLACK_DELETE_SCHEDULED_ALLOWED = ["channel", "scheduled_message_id"];
 const SLACK_MAX_SCHEDULE_SECONDS = 120 * 24 * 60 * 60;
 const SLACK_CHANNEL = /^[CGDUW][A-Z0-9]{4,32}$/;
 const SLACK_TS = /^[0-9]{1,20}\.[0-9]{1,10}$/;
+const SLACK_SCHEDULED_ID = /^[A-Za-z0-9_-]{4,64}$/;
 // A plain address: anything that could add a header, a display name or a second address is refused.
 const EMAIL = /^[^\s@<>()[\]\\,;:"]+@[^\s@<>()[\]\\,;:".]+(\.[^\s@<>()[\]\\,;:".]+)+$/;
 const MAX_RECIPIENTS = 100;
 
 export const isGmailWrite = (tool: string): tool is GmailWrite => tool === "send_message" || tool === "create_draft";
 export const isAsanaWrite = (tool: string): tool is "add_comment" => tool === "add_comment";
-export const isSlackWrite = (tool: string): tool is SlackWrite => tool === "chat.postMessage" || tool === "chat.scheduleMessage";
+export const isSlackWrite = (tool: string): tool is SlackWrite =>
+  tool === "chat.postMessage" || tool === "chat.scheduleMessage" || tool === "chat.deleteScheduledMessage";
 
 // Shared across Gmail and Asana so two interactive reviews never open on top of each other (T14).
 let pendingReviews: Promise<unknown> = Promise.resolve();
@@ -266,14 +269,23 @@ export function slackScheduleProblem(postAt: unknown, nowSeconds = Math.floor(Da
 /** Why a Slack message cannot be reviewed as given, or undefined. */
 export function slackWriteProblem(tool: SlackWrite, input: Record<string, unknown>, nowSeconds = Math.floor(Date.now() / 1000)): string | undefined {
   const scheduling = tool === "chat.scheduleMessage";
-  const tail = scheduling ? "Nothing was scheduled." : "Nothing was sent.";
-  const allowed = scheduling ? SLACK_SCHEDULE_ALLOWED : SLACK_ALLOWED;
+  const cancelling = tool === "chat.deleteScheduledMessage";
+  const tail = cancelling ? "Nothing was cancelled." : scheduling ? "Nothing was scheduled." : "Nothing was sent.";
+  const allowed = cancelling ? SLACK_DELETE_SCHEDULED_ALLOWED : scheduling ? SLACK_SCHEDULE_ALLOWED : SLACK_ALLOWED;
   const extra = Object.keys(input).filter((key) => !allowed.includes(key));
   if (extra.length) {
-    return `pi-messaging-bridge reviews only plain-text Slack messages, so ${formatRejectedKeys(extra)} is not allowed (blocks, attachments and extra fields are not supported). ${tail}`;
+    return cancelling
+      ? `pi-messaging-bridge cancels scheduled Slack messages with only channel and scheduled_message_id, so ${formatRejectedKeys(extra)} is not allowed. ${tail}`
+      : `pi-messaging-bridge reviews only plain-text Slack messages, so ${formatRejectedKeys(extra)} is not allowed (blocks, attachments and extra fields are not supported). ${tail}`;
   }
   if (typeof input.channel !== "string" || !SLACK_CHANNEL.test(input.channel)) {
     return `channel must be a Slack channel or DM ID (for example C01234567 or D01234567). ${tail}`;
+  }
+  if (cancelling) {
+    if (typeof input.scheduled_message_id !== "string" || !SLACK_SCHEDULED_ID.test(input.scheduled_message_id)) {
+      return "scheduled_message_id must be a valid Slack scheduled message ID (for example Q0123456789). Nothing was cancelled.";
+    }
+    return undefined;
   }
   if (typeof input.text !== "string" || input.text.trim() === "") {
     return `text must be the plain text of the Slack message. ${tail}`;
@@ -288,7 +300,13 @@ export function slackWriteProblem(tool: SlackWrite, input: Record<string, unknow
 }
 
 /** What the Slack message review shows, every value escaped. */
-export function slackReviewLines(tool: SlackWrite, input: Record<string, unknown>, from: string, channel?: SlackKnownChannel): ReviewLine[] {
+export function slackReviewLines(
+  tool: SlackWrite,
+  input: Record<string, unknown>,
+  from: string,
+  channel?: SlackKnownChannel,
+  scheduled?: SlackScheduledPreview,
+): ReviewLine[] {
   let hidden = 0;
   const shown = (value: string) => {
     const escaped = escapeReviewText(value);
@@ -298,20 +316,27 @@ export function slackReviewLines(tool: SlackWrite, input: Record<string, unknown
   const oneLine = (value: string) => shown(value.replace(/\s+/g, " "));
   const channelId = String(input.channel);
   const scheduling = tool === "chat.scheduleMessage";
+  const cancelling = tool === "chat.deleteScheduledMessage";
+  const heading = cancelling ? "Cancel this scheduled Slack message" : scheduling ? "Schedule this Slack message" : "Send this Slack message";
   const lines: ReviewLine[] = [
-    { text: scheduling ? "Schedule this Slack message" : "Send this Slack message", tone: "title" },
+    { text: heading, tone: "title" },
     { text: `From your ${oneLine(from)}`, tone: "muted" },
     { text: channel ? `To: ${oneLine(channel.name)} (${shown(channelId)})` : `To channel ID: ${shown(channelId)}` },
   ];
   if (!channel) lines.push({ text: "Channel name was not loaded in this session: verify the Channel ID before approving.", tone: "muted" });
-  if (scheduling && typeof input.post_at === "number" && Number.isSafeInteger(input.post_at)) {
+  if (cancelling) {
+    lines.push({ text: `Scheduled message ID: ${shown(String(input.scheduled_message_id))}`, tone: "muted" });
+    if (scheduled && Number.isSafeInteger(scheduled.postAt)) {
+      lines.push({ text: `Scheduled for: ${formatScheduledTime(scheduled.postAt)}` });
+    }
+  } else if (scheduling && typeof input.post_at === "number" && Number.isSafeInteger(input.post_at)) {
     lines.push(
       { text: `Scheduled for: ${formatScheduledTime(input.post_at)}` },
-      { text: "Slack sends it at that time even if Pi is closed. To cancel it, open Slack › Scheduled messages.", tone: "muted" },
+      { text: "Slack sends it at that time even if Pi is closed. Slack's app UI does not list API-scheduled messages; to view or cancel it, ask Pi.", tone: "muted" },
     );
   }
-  if (typeof input.thread_ts === "string") lines.push({ text: `Reply in thread ${shown(input.thread_ts)}`, tone: "muted" });
-  const body = shown(String(input.text));
+  if (!cancelling && typeof input.thread_ts === "string") lines.push({ text: `Reply in thread ${shown(input.thread_ts)}`, tone: "muted" });
+  const body = shown(cancelling ? (scheduled?.text ?? "") : String(input.text));
   if (hidden > 0) lines.push({ text: `⚠ Contains ${hidden} hidden or control characters, shown as ⟨U+…⟩. Check them before approving.`, tone: "warning" });
   lines.push({ text: "" }, { text: "Message:", tone: "muted" });
   for (const line of body.split("\n")) lines.push({ text: line, quoted: true });
@@ -326,15 +351,13 @@ export async function reviewSlack(
   from: string,
   channel?: SlackKnownChannel,
   signal?: AbortSignal,
+  scheduled?: SlackScheduledPreview,
 ): Promise<boolean> {
   const scheduling = tool === "chat.scheduleMessage";
-  return showReview(
-    ctx,
-    slackReviewLines(tool, input, from, channel),
-    scheduling ? "Review scheduled Slack message" : "Review outgoing Slack message",
-    scheduling ? "Approve and schedule" : "Approve and send",
-    signal,
-  );
+  const cancelling = tool === "chat.deleteScheduledMessage";
+  const title = cancelling ? "Review Slack scheduled message cancellation" : scheduling ? "Review scheduled Slack message" : "Review outgoing Slack message";
+  const approveLabel = cancelling ? "Approve and cancel" : scheduling ? "Approve and schedule" : "Approve and send";
+  return showReview(ctx, slackReviewLines(tool, input, from, channel, scheduled), title, approveLabel, signal);
 }
 
 const MAX_SECRET_INPUT = 256;
