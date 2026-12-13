@@ -20,7 +20,7 @@ const GET_METHODS = new Set([
   "files.info",
 ]);
 
-const POST_METHODS = new Set(["chat.postMessage", "conversations.mark", "auth.test"]);
+const POST_METHODS = new Set(["chat.postMessage", "chat.scheduleMessage", "conversations.mark", "auth.test"]);
 
 const AUTH_ERRORS = new Set(["not_authed", "invalid_auth", "account_inactive", "token_revoked", "token_expired"]);
 

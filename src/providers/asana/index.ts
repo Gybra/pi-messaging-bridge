@@ -375,6 +375,7 @@ export const asana: Provider = {
   },
 
   async send(call, r) {
+    if (r.sendAt) throw unsupported("Asana does not support scheduled comments.");
     if (r.attachment) throw unsupported("Asana attachments are not supported yet: post a plain-text comment only.");
     if (r.mode === "draft") throw unsupported("Asana has no drafts: post a comment on a task instead.");
     if (r.to?.length || r.cc?.length || r.bcc?.length || r.subject || r.replyTo) {

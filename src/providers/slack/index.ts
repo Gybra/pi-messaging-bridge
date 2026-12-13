@@ -8,6 +8,8 @@ import type { SlackKnownChannel } from "../../types/slack.ts";
 import { num, record, records, str, unsupported } from "../bridge.ts";
 
 const MAX_CACHE_ENTRIES = 1000;
+const ISO_WITH_TZ = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
+const SLACK_MAX_SCHEDULE_SECONDS = 120 * 24 * 60 * 60;
 
 type WorkspaceCache = {
   selfUserId?: string;
@@ -64,6 +66,26 @@ function isoToTs(value: string | undefined, name: "after" | "before"): string | 
   const ms = Date.parse(value);
   if (Number.isNaN(ms)) throw new MessagingError("invalid_request", `${name} must be an ISO-8601 time or date.`);
   return (ms / 1000).toFixed(6);
+}
+
+function parseScheduleTime(value: string): number {
+  const trimmed = value.trim();
+  if (!ISO_WITH_TZ.test(trimmed)) {
+    throw new MessagingError("invalid_request", "sendAt must be an ISO-8601 timestamp with a timezone (for example 2026-12-14T09:00:00Z or 2026-12-14T09:00:00+01:00).");
+  }
+  const ms = Date.parse(trimmed);
+  if (Number.isNaN(ms)) {
+    throw new MessagingError("invalid_request", "sendAt is not a valid date/time.");
+  }
+  const postAt = Math.floor(ms / 1000);
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (postAt <= nowSec) {
+    throw new MessagingError("invalid_request", "sendAt must be in the future.");
+  }
+  if (postAt > nowSec + SLACK_MAX_SCHEDULE_SECONDS) {
+    throw new MessagingError("invalid_request", "Slack only allows scheduling messages up to 120 days in the future.");
+  }
+  return postAt;
 }
 
 const optRecord = (value: unknown): Record<string, unknown> =>
@@ -166,6 +188,7 @@ export const slack: Provider = {
     "auth.test": { operation: "read" },
     download_attachment: { operation: "read", conversationArg: "channel" },
     "chat.postMessage": { operation: "send", conversationArg: "channel" },
+    "chat.scheduleMessage": { operation: "send", conversationArg: "channel" },
     "conversations.mark": { operation: "mark_read", conversationArg: "channel" },
   },
 
@@ -334,6 +357,16 @@ export const slack: Provider = {
       text: request.text,
       ...(parentTs ? { thread_ts: parentTs } : {}),
     };
+    if (request.sendAt !== undefined) {
+      const postAt = parseScheduleTime(request.sendAt);
+      const raw = record(await call("chat.scheduleMessage", { ...args, post_at: postAt }));
+      const scheduledPostAt = num(raw.post_at) ?? postAt;
+      return {
+        status: "scheduled",
+        id: str(raw.scheduled_message_id),
+        scheduledFor: new Date(scheduledPostAt * 1000).toISOString(),
+      };
+    }
     const raw = record(await call("chat.postMessage", args));
     return { status: "sent", id: str(raw.ts) };
   },
