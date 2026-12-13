@@ -9,7 +9,7 @@ import { isSlackAppToken, isSlackClientId, withAccount, withoutAccount } from ".
 import { MessagingError } from "../errors.ts";
 import { isClientSecret, safeAttachmentName, shownPath, writeDownloadedFile } from "../gmail/client-file.ts";
 import { forgetSlackWorkspace, knownChannel } from "../providers/slack/index.ts";
-import { enqueueReview, isSlackWrite, promptSecret, reviewSlack, slackWriteProblem } from "../review.ts";
+import { confirmScrollable, enqueueReview, isSlackWrite, promptSecret, reviewSlack, slackWriteProblem } from "../review.ts";
 import type { SaveHooks } from "../types/bridges.ts";
 import type { Config } from "../types/config.ts";
 import type { SlackBridgeAccounts, SlackClient, SlackFetch, SlackOAuthOptions, SlackSecretRecord, SlackToken } from "../types/slack.ts";
@@ -223,7 +223,8 @@ export function createSlackAccounts(deps: SlackDeps): SlackBridgeAccounts {
       const current = entry(account)?.clientId;
       if (!current) {
         const manifestJson = JSON.stringify(slackAppManifest(), null, 2);
-        const readyToStart = await ctx.ui.confirm(
+        const readyToStart = await confirmScrollable(
+          ctx,
           "Connect a Slack workspace",
           [
             "Slack uses the Slack Web API directly with your own Slack App (and Socket Mode for push notifications). In a browser:",

@@ -9,7 +9,7 @@ import { DEFAULT_ACCOUNT } from "../bridges/instance.ts";
 import { isAsanaClientId, withAccount, withoutAccount } from "../config.ts";
 import { isClientSecret, secretStore } from "../gmail/client-file.ts";
 import { asana, forgetWorkspace, knownTask } from "../providers/asana/index.ts";
-import { asanaWriteProblem, enqueueReview, isAsanaWrite, promptSecret, reviewAsana } from "../review.ts";
+import { asanaWriteProblem, confirmScrollable, enqueueReview, isAsanaWrite, promptSecret, reviewAsana } from "../review.ts";
 import type { BridgeAccounts, SaveHooks } from "../types/bridges.ts";
 import type { Config } from "../types/config.ts";
 
@@ -179,7 +179,8 @@ export function createAsanaAccounts(pi: ExtensionAPI, deps: AsanaDeps): BridgeAc
       const variable = secretVariable(account);
       const current = entry(account)?.clientId;
       if (!current) {
-        const ready = await ctx.ui.confirm(
+        const ready = await confirmScrollable(
+          ctx,
           "Connect an Asana workspace",
           [
             "Asana uses Asana's official MCP server with your own Asana MCP app. In a browser:",

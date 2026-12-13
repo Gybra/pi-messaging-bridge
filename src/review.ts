@@ -2,7 +2,16 @@
 // API or MCP call runs. Neither has a bridge that verifies approvals: this review is the only confirmation
 // (architecture C1(a)), so a call is allowed only with arguments the review shows in full.
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { decodePrintableKey, Key, matchesKey, truncateToWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
+import {
+  decodePrintableKey,
+  Key,
+  matchesKey,
+  truncateToWidth,
+  wrapTextWithAnsi,
+  type Component,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
+} from "@earendil-works/pi-tui";
 import { DraftReview, escapeReviewText } from "./bridges/telegram/review.ts";
 import type { KnownTask } from "./types/asana.ts";
 import type { SlackKnownChannel } from "./types/slack.ts";
@@ -303,5 +312,134 @@ export function promptSecret(ctx: ExtensionContext, title: string, prompt: strin
       done(value);
     };
     return new SecretPrompt({ title, prompt, theme, finish, requestRender: () => tui.requestRender() });
+  }, REVIEW_OVERLAY);
+}
+
+type ScrollableConfirmOptions = {
+  title: string;
+  body: string;
+  confirmLabel?: string;
+  theme: Pick<Theme, "fg" | "bold" | "inverse">;
+  rows: () => number;
+  finish: (confirmed: boolean) => void;
+  requestRender: () => void;
+  dispose?: () => void;
+};
+
+/** Full-height scrollable confirmation dialog for long setup instructions (such as JSON manifests). */
+export class ScrollableConfirm implements Component {
+  private readonly options: ScrollableConfirmOptions;
+  private offset = 0;
+  private pageSize = 1;
+  private confirmFocused = true;
+
+  constructor(options: ScrollableConfirmOptions) {
+    this.options = options;
+  }
+
+  render(width: number): string[] {
+    const { theme, rows } = this.options;
+    const w = Math.max(width, 10);
+    const content = this.options.body.split("\n").flatMap((line) => {
+      const parts = wrapTextWithAnsi(line, w);
+      return parts.length > 0 ? parts : [""];
+    });
+    const height = rows();
+    let withHelp = true;
+    let reserve = this.footer(w, content.length, content.length, 0, true).length;
+    if (height - 2 - reserve < 1) {
+      withHelp = false;
+      reserve = this.footer(w, content.length, content.length, 0, false).length;
+    }
+    this.pageSize = Math.max(1, height - 2 - reserve);
+    const last = Math.max(0, content.length - this.pageSize);
+    this.offset = Math.min(Math.max(this.offset, 0), last);
+    const visible = content.slice(this.offset, this.offset + this.pageSize);
+    const footer = this.footer(w, content.length, this.offset, visible.length, withHelp);
+    return [theme.fg("accent", theme.bold(this.options.title)), ...visible, ...footer, this.buttons()].map((row) =>
+      truncateToWidth(row, width),
+    );
+  }
+
+  handleInput(data: string): void {
+    if (matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl("c"))) return this.options.finish(false);
+    if (matchesKey(data, Key.enter)) return this.options.finish(this.confirmFocused);
+    if (matchesKey(data, Key.tab) || matchesKey(data, Key.left) || matchesKey(data, Key.right)) {
+      this.confirmFocused = !this.confirmFocused;
+    } else if (matchesKey(data, Key.up) || data === "k") {
+      this.offset--;
+    } else if (matchesKey(data, Key.down) || data === "j") {
+      this.offset++;
+    } else if (matchesKey(data, Key.pageUp)) {
+      this.offset -= Math.max(1, this.pageSize - 1);
+    } else if (matchesKey(data, Key.pageDown) || data === " ") {
+      this.offset += Math.max(1, this.pageSize - 1);
+    } else if (matchesKey(data, Key.home)) {
+      this.offset = 0;
+    } else if (matchesKey(data, Key.end)) {
+      this.offset = Number.MAX_SAFE_INTEGER;
+    } else {
+      return;
+    }
+    this.options.requestRender();
+  }
+
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    if (event.type !== "wheel" || !event.wheelDelta) return undefined;
+    this.offset += event.wheelDelta;
+    return { handled: true };
+  }
+
+  invalidate(): void {}
+
+  dispose(): void {
+    this.options.dispose?.();
+  }
+
+  private footer(width: number, total: number, offset: number, shown: number, withHelp: boolean): string[] {
+    const { theme } = this.options;
+    const lines: string[] = [];
+    if (shown < total) {
+      lines.push(theme.fg("muted", `Lines ${offset + 1}-${offset + shown} of ${total}`));
+    }
+    if (withHelp) {
+      lines.push(theme.fg("muted", "↑↓ PgUp PgDn Home End scroll · Tab switch · Enter choose · Esc cancel"));
+    }
+    return lines.flatMap((line) => wrapTextWithAnsi(line, width));
+  }
+
+  private buttons(): string {
+    const { theme } = this.options;
+    const label = this.options.confirmLabel ?? "Continue";
+    const confirm = this.confirmFocused ? theme.inverse(label) : label;
+    const cancel = this.confirmFocused ? "Cancel" : theme.inverse("Cancel");
+    return `  ${confirm}   ${cancel}`;
+  }
+}
+
+/** Shows a scrollable confirmation screen in Pi's TUI overlay; falls back to ctx.ui.confirm when custom UI is unavailable. */
+export function confirmScrollable(ctx: ExtensionContext, title: string, body: string, confirmLabel = "Continue"): Promise<boolean> {
+  if (ctx.mode !== "tui" || !ctx.hasUI || ctx.signal?.aborted) return Promise.resolve(false);
+  if (typeof ctx.ui.custom !== "function") return ctx.ui.confirm(title, body);
+  return ctx.ui.custom<boolean>((tui, theme, _keybindings, done) => {
+    let finished = false;
+    const finish = (confirmed: boolean) => {
+      if (finished) return;
+      finished = true;
+      ctx.signal?.removeEventListener("abort", onAbort);
+      done(confirmed);
+    };
+    const onAbort = () => finish(false);
+    ctx.signal?.addEventListener("abort", onAbort, { once: true });
+    return new ScrollableConfirm({
+      title,
+      body,
+      confirmLabel,
+      theme,
+      rows: () => tui.terminal.rows,
+      finish,
+      requestRender: () => tui.requestRender(),
+      dispose: () => ctx.signal?.removeEventListener("abort", onAbort),
+    });
   }, REVIEW_OVERLAY);
 }
