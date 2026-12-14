@@ -143,7 +143,11 @@ function formatClockTime(timestamp: string | undefined): string | undefined {
 /** Renders a notification custom message cleanly in Pi's TUI while keeping the untrusted JSON envelope intact for the LLM. */
 export const renderNotificationMessage: MessageRenderer<NotificationDetails> = (message, options, theme) => {
   const details = message.details;
-  if (!isRecord(details) || (details.provider !== "whatsapp" && details.provider !== "telegram" && details.provider !== "gmail") || typeof details.account !== "string") {
+  if (
+    !isRecord(details) ||
+    (details.provider !== "whatsapp" && details.provider !== "telegram" && details.provider !== "gmail" && details.provider !== "slack") ||
+    typeof details.account !== "string"
+  ) {
     return undefined;
   }
   const payload = parseNotificationPayload(message.content);
