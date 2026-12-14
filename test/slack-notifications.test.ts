@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { NOTIFICATION_CUSTOM_TYPE } from "../src/notifications.ts";
+import { NOTIFICATION_CUSTOM_TYPE, renderNotificationMessage } from "../src/notifications.ts";
 import { createSlackSocketNotifier } from "../src/slack/notifications.ts";
 import type { NotificationDetails } from "../src/types/notifications.ts";
 import type { SlackFetch, SlackWebSocket } from "../src/types/slack.ts";
@@ -183,4 +183,37 @@ test("createSlackSocketNotifier reports missing App-Level Token clearly", async 
   await flush();
   assert.match(notifier.status("work") ?? "", /xapp-/i);
   notifier.stop();
+});
+
+test("renderNotificationMessage renders Slack notification cards cleanly", () => {
+  const theme = {
+    fg: (_color: string, text: string) => text,
+    bold: (text: string) => text,
+    bg: (_color: string, text: string) => text,
+  };
+  const component = renderNotificationMessage(
+    {
+      role: "custom",
+      customType: NOTIFICATION_CUSTOM_TYPE,
+      content:
+        'New Slack message on default (notification only):\n<untrusted-data source="slack/default">\n{"accountLabel":"Acme","chat":"#general","sender":"Alice Rossi","message":"Deploy ready"}\n</untrusted-data>',
+      display: true,
+      timestamp: 1_700_000_000_000,
+      details: {
+        provider: "slack",
+        account: "default",
+        label: "Acme",
+        conversationId: "C01GEN",
+        messageId: "1700000100.000100",
+        timestamp: "2026-01-02T10:15:00.000Z",
+      },
+    },
+    { expanded: false } as never,
+    theme as never,
+  );
+  assert.ok(component, "Slack notifications render a TUI card");
+  const text = component.render(100).join("\n");
+  assert.match(text, /Slack · Acme/);
+  assert.match(text, /#general \(Alice Rossi\)/);
+  assert.match(text, /Deploy ready/);
 });

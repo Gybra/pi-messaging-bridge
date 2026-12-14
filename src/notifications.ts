@@ -143,7 +143,11 @@ function formatClockTime(timestamp: string | undefined): string | undefined {
 /** Renders a notification custom message cleanly in Pi's TUI while keeping the untrusted JSON envelope intact for the LLM. */
 export const renderNotificationMessage: MessageRenderer<NotificationDetails> = (message, options, theme) => {
   const details = message.details;
-  if (!isRecord(details) || (details.provider !== "whatsapp" && details.provider !== "telegram" && details.provider !== "gmail") || typeof details.account !== "string") {
+  const title =
+    isRecord(details) && typeof details.provider === "string" && Object.hasOwn(TITLES, details.provider)
+      ? TITLES[details.provider as NotificationProvider]
+      : undefined;
+  if (!title || !isRecord(details) || typeof details.account !== "string") {
     return undefined;
   }
   const payload = parseNotificationPayload(message.content);
@@ -158,7 +162,7 @@ export const renderNotificationMessage: MessageRenderer<NotificationDetails> = (
   const body = sanitize(payload?.message ?? "(new message)", MAX_PREVIEW_CHARS);
   const time = formatClockTime(str(details.timestamp));
 
-  let header = theme.fg("accent", theme.bold(`${TITLES[details.provider]} · ${account}`));
+  let header = theme.fg("accent", theme.bold(`${title} · ${account}`));
   if (who) header += theme.fg("muted", " · ") + theme.fg("customMessageText", theme.bold(who));
   if (time) header += theme.fg("dim", ` · ${time}`);
 
