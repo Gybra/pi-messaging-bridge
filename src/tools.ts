@@ -103,6 +103,7 @@ const SPECS: Spec[] = [
       text: Type.String({ description: "the exact text to send" }),
       replyTo: Type.Optional(Type.String({ description: "messageId to reply to, where the provider supports it; for Gmail, a message of conversationId (default: its newest)" })),
       attachment: Type.Optional(Type.String({ description: "file name in the provider's outbox folder" })),
+      attachments: Type.Optional(Type.Array(Type.String(), { description: "file names in the Gmail outbox folder (Gmail only, 1 or more)" })),
       sendAt: Type.Optional(Type.String({ description: "ISO-8601 timestamp with timezone to schedule sending in the future (Slack only, up to 120 days ahead)" })),
       mode: Type.Optional(Type.Union([Type.Literal("send"), Type.Literal("draft")], { description: "send (default) or draft" })),
     },
@@ -124,6 +125,7 @@ const SPECS: Spec[] = [
         text: String(p.text),
         replyTo: str(p.replyTo),
         attachment: str(p.attachment),
+        attachments: list(p.attachments),
         sendAt: str(p.sendAt),
         mode: p.mode === "draft" ? "draft" : "send",
       });

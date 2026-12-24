@@ -49,6 +49,7 @@ export type SendRequest = {
   text: string;
   replyTo?: string;
   attachment?: string;
+  attachments?: string[];
   sendAt?: string;
   mode: "send" | "draft";
 };

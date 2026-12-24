@@ -172,7 +172,7 @@ type Call = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
 | download | ✅ | ✅ | later | later |
 | send / reply | ✅ / – | ✅ / – | ✅ / ✅ | ✅ comment / – |
 | draft | – | – | ✅ | – |
-| attach (outbound) | ✅ outbox | ✅ outbox | later | – |
+| attach (outbound) | ✅ outbox | ✅ outbox | ✅ outbox (1+) | – |
 | labels | – | – | ✅ (raw tools) | – |
 
 ## 6. Common data model and identifiers

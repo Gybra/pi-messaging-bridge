@@ -1,14 +1,18 @@
 // Direct Gmail REST API v1 client with single-flight OAuth token refresh and 401 retry.
+import { randomBytes } from "node:crypto";
 import { MessagingError } from "../errors.ts";
-import { buildRawEmail } from "./mime.ts";
+import { buildRawEmail, rawEmailInputFromArgs } from "./mime.ts";
 import { refreshAccessToken, type tokenStore } from "./oauth.ts";
 import type { GmailClient, GmailFetch } from "../types/gmail.ts";
 
 const GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
+const GMAIL_UPLOAD_BASE = "https://gmail.googleapis.com/upload/gmail/v1/users/me";
 const REFRESH_SKEW_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
+const UPLOAD_TIMEOUT_MS = 300_000;
 
-const withTimeout = (signal?: AbortSignal) => (signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS));
+const withTimeout = (timeoutMs: number, signal?: AbortSignal) =>
+  signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
 
 function listQuery(args: Record<string, unknown>): URLSearchParams {
   const query = new URLSearchParams();
@@ -19,21 +23,32 @@ function listQuery(args: Record<string, unknown>): URLSearchParams {
 }
 
 function buildMessageRaw(args: Record<string, unknown>): string {
-  return buildRawEmail({
-    to: args.to as string[],
-    cc: args.cc as string[] | undefined,
-    bcc: args.bcc as string[] | undefined,
-    subject: args.subject as string | undefined,
-    body: String(args.body ?? ""),
-    inReplyTo: typeof args.inReplyTo === "string" ? args.inReplyTo : undefined,
-    references: typeof args.references === "string" ? args.references : undefined,
-  });
+  return buildRawEmail(rawEmailInputFromArgs(args));
+}
+
+function buildMultipartRelated(metadata: Record<string, unknown>, rfc822: string): { contentType: string; body: string } {
+  const boundary = `----=_PiUpload_${randomBytes(16).toString("hex")}`;
+  const body = [
+    `--${boundary}`,
+    "Content-Type: application/json; charset=UTF-8",
+    "",
+    JSON.stringify(metadata),
+    `--${boundary}`,
+    "Content-Type: message/rfc822",
+    "",
+    rfc822,
+    `--${boundary}--`,
+    "",
+  ].join("\r\n");
+  return { contentType: `multipart/related; boundary="${boundary}"`, body };
 }
 
 type GmailApiDeps = {
   getClient(account: string): Promise<GmailClient | undefined>;
   tokens: ReturnType<typeof tokenStore>;
   fetch?: GmailFetch;
+  requestTimeoutMs?: number;
+  uploadTimeoutMs?: number;
 };
 
 function apiErrorMessage(status: number, body: unknown): string {
@@ -46,6 +61,8 @@ function apiErrorMessage(status: number, body: unknown): string {
 
 export function createGmailApi(deps: GmailApiDeps) {
   const fetchFn: GmailFetch = deps.fetch ?? fetch;
+  const requestTimeoutMs = deps.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
+  const uploadTimeoutMs = deps.uploadTimeoutMs ?? UPLOAD_TIMEOUT_MS;
   const refreshing = new Map<string, Promise<string>>();
 
   async function getAccessToken(account: string, forceRefresh = false): Promise<string> {
@@ -66,7 +83,7 @@ export function createGmailApi(deps: GmailApiDeps) {
     const promise = (async () => {
       try {
         // Never bind the shared single-flight refresh to one caller's signal.
-        const fresh = await refreshAccessToken(client, saved.refreshToken, fetchFn, AbortSignal.timeout(REQUEST_TIMEOUT_MS));
+        const fresh = await refreshAccessToken(client, saved.refreshToken, fetchFn, AbortSignal.timeout(requestTimeoutMs));
         // Re-check disk before writing so a concurrent disconnect or re-sign-in is never overwritten.
         const current = await deps.tokens.read(account);
         if (current && current.clientId === saved.clientId && current.refreshToken === saved.refreshToken) {
@@ -96,10 +113,13 @@ export function createGmailApi(deps: GmailApiDeps) {
     account: string,
     method: "GET" | "POST",
     path: string,
-    options: { query?: URLSearchParams; body?: Record<string, unknown>; signal?: AbortSignal } = {},
+    options: { query?: URLSearchParams; body?: Record<string, unknown>; rawBody?: string; contentType?: string; base?: string; timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<unknown> {
     const qs = options.query?.toString();
-    const url = `${GMAIL_API_BASE}${path}${qs ? `?${qs}` : ""}`;
+    const url = `${options.base ?? GMAIL_API_BASE}${path}${qs ? `?${qs}` : ""}`;
+    const payload = options.rawBody !== undefined ? options.rawBody : options.body ? JSON.stringify(options.body) : undefined;
+    const contentType = options.contentType ?? (options.body ? "application/json" : undefined);
+    const timeoutMs = options.timeoutMs ?? requestTimeoutMs;
 
     const run = async (forceRefresh: boolean) => {
       const token = await getAccessToken(account, forceRefresh);
@@ -107,10 +127,10 @@ export function createGmailApi(deps: GmailApiDeps) {
         method,
         headers: {
           Authorization: `Bearer ${token}`,
-          ...(options.body ? { "Content-Type": "application/json" } : {}),
+          ...(contentType ? { "Content-Type": contentType } : {}),
         },
-        ...(options.body ? { body: JSON.stringify(options.body) } : {}),
-        signal: withTimeout(options.signal),
+        ...(payload !== undefined ? { body: payload } : {}),
+        signal: withTimeout(timeoutMs, options.signal),
       });
     };
 
@@ -161,11 +181,37 @@ export function createGmailApi(deps: GmailApiDeps) {
         return request(account, "GET", `/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`, { signal });
       }
       case "send_message": {
+        const rawMime = typeof args.rawMime === "string" ? args.rawMime : undefined;
+        if (rawMime !== undefined) {
+          const metadata: Record<string, unknown> = typeof args.threadId === "string" && args.threadId ? { threadId: args.threadId } : {};
+          const { contentType, body } = buildMultipartRelated(metadata, rawMime);
+          return request(account, "POST", "/messages/send", {
+            base: GMAIL_UPLOAD_BASE,
+            query: new URLSearchParams({ uploadType: "multipart" }),
+            rawBody: body,
+            contentType,
+            timeoutMs: uploadTimeoutMs,
+            signal,
+          });
+        }
         const body: Record<string, unknown> = { raw: buildMessageRaw(args) };
         if (typeof args.threadId === "string" && args.threadId) body.threadId = args.threadId;
         return request(account, "POST", "/messages/send", { body, signal });
       }
       case "create_draft": {
+        const rawMime = typeof args.rawMime === "string" ? args.rawMime : undefined;
+        if (rawMime !== undefined) {
+          const message: Record<string, unknown> = typeof args.threadId === "string" && args.threadId ? { threadId: args.threadId } : {};
+          const { contentType, body } = buildMultipartRelated({ message }, rawMime);
+          return request(account, "POST", "/drafts", {
+            base: GMAIL_UPLOAD_BASE,
+            query: new URLSearchParams({ uploadType: "multipart" }),
+            rawBody: body,
+            contentType,
+            timeoutMs: uploadTimeoutMs,
+            signal,
+          });
+        }
         const message: Record<string, unknown> = { raw: buildMessageRaw(args) };
         if (typeof args.threadId === "string" && args.threadId) message.threadId = args.threadId;
         return request(account, "POST", "/drafts", { body: { message }, signal });

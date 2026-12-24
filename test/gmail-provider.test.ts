@@ -180,10 +180,27 @@ test("send supports new emails, direct replies in threads, and draft replies wit
     /does not belong to this Gmail thread/,
   );
 
-  // 4. Attachments rejected
+  // 4. Single and multiple attachments are forwarded to send_message / create_draft
+  await gmail.send!(call, { to: ["ada@example.com"], text: "One file", attachment: "a.pdf", mode: "send" });
+  assert.deepEqual(calls.at(-1), {
+    tool: "send_message",
+    args: { to: ["ada@example.com"], cc: undefined, bcc: undefined, subject: undefined, body: "One file", attachments: ["a.pdf"] },
+  });
+
+  await gmail.send!(call, { to: ["ada@example.com"], text: "Two files", attachments: ["a.pdf", "b.txt"], mode: "draft" });
+  assert.deepEqual(calls.at(-1), {
+    tool: "create_draft",
+    args: { to: ["ada@example.com"], cc: undefined, bcc: undefined, subject: undefined, body: "Two files", attachments: ["a.pdf", "b.txt"] },
+  });
+
   await assert.rejects(
-    () => gmail.send!(call, { to: ["ada@example.com"], text: "Hi", attachment: "a.pdf", mode: "send" }),
-    /attachments are not supported/,
+    () => gmail.send!(call, { to: ["ada@example.com"], text: "Both", attachment: "a.pdf", attachments: ["b.txt"], mode: "send" }),
+    (err: unknown) => err instanceof MessagingError && err.code === "invalid_request",
+  );
+
+  await assert.rejects(
+    () => gmail.send!(call, { to: ["ada@example.com"], text: "Empty", attachments: [], mode: "send" }),
+    (err: unknown) => err instanceof MessagingError && err.code === "invalid_request",
   );
 });
 

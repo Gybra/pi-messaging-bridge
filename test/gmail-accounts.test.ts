@@ -3,9 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
-import { createGmailAccounts, DOWNLOADS_DIR, SECRETS_DIR, secretVariable } from "../src/gmail/accounts.ts";
+import { createGmailAccounts, DOWNLOADS_DIR, OUTBOX_DIR, SECRETS_DIR, secretVariable } from "../src/gmail/accounts.ts";
 import { tokenStore } from "../src/gmail/oauth.ts";
-import { gmailReviewLines, gmailWriteProblem } from "../src/review.ts";
+import { gmailReviewLines, gmailWriteProblem, reviewGmail } from "../src/review.ts";
 import type { Config } from "../src/types/config.ts";
 import type { GmailClient, GmailFetch, GmailToken } from "../src/types/gmail.ts";
 
@@ -299,4 +299,170 @@ test("download_attachment decodes base64url, sanitizes filename, writes 0600 fil
     () => symEnv.accounts.call!(fakeCtx().ctx as never, "default", "download_attachment", { messageId: "m1", attachmentId: "att1", filename: "a.txt" }),
     /not a folder/,
   );
+});
+
+test("gmailWriteProblem validates attachments and gmailReviewLines renders name, mime, size, sha256 and hidden-char warnings", () => {
+  assert.equal(gmailWriteProblem("send_message", { to: ["bob@example.com"], body: "See attached", attachments: ["a.pdf", "b.txt"] }), undefined);
+  assert.match(gmailWriteProblem("send_message", { to: ["bob@example.com"], body: "x", attachments: [] })!, /attachments/);
+  assert.match(gmailWriteProblem("send_message", { to: ["bob@example.com"], body: "x", attachments: ["../etc/passwd"] })!, /attachments/);
+  assert.match(gmailWriteProblem("send_message", { to: ["bob@example.com"], body: "x", attachments: Array.from({ length: 21 }, (_, i) => `f${i}.txt`) })!, /attachments/);
+
+  const lines = gmailReviewLines(
+    "send_message",
+    { to: ["bob@example.com"], subject: "Files", body: "Attached", attachments: ["a\u202epdf.txt"] },
+    'Gmail account "default" <ada@example.com>',
+    [
+      {
+        name: "a\u202epdf.txt",
+        mime: "text/plain",
+        size: 1536,
+        sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        bytes: Buffer.alloc(1536),
+      },
+    ],
+  );
+  assert.ok(lines.some((l) => l.text.includes("Attachment: a⟨U+202E⟩pdf.txt · text/plain · 1.5 KiB")));
+  assert.ok(lines.some((l) => l.text.includes("SHA-256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")));
+  assert.ok(lines.some((l) => l.tone === "warning" && l.text.includes("hidden or control characters")));
+});
+
+test("createGmailAccounts freezes outbox bytes before review so disk mutation during review cannot alter sent email", async () => {
+  const uploaded: { url: string; body: string }[] = [];
+  const env = setupEnv({
+    config: { version: 1, accounts: [{ provider: "gmail", account: "default", permissions: ["send"], clientId: CLIENT_ID }] },
+    env: { PI_MESSAGING_GMAIL_CLIENT_SECRET: CLIENT_SECRET },
+    fetch: async (url, init) => {
+      uploaded.push({ url, body: String(init?.body ?? "") });
+      return new Response(JSON.stringify({ id: "sent-att-1" }), { status: 200 });
+    },
+  });
+  await tokenStore(join(env.agentDir, SECRETS_DIR)).write("default", {
+    clientId: CLIENT_ID,
+    refreshToken: "rt-1",
+    accessToken: "at-1",
+    expiresAt: Date.now() + 3600_000,
+    email: "ada@example.com",
+  });
+  await env.accounts.register(fakeCtx().ctx as never, ["default"]);
+
+  const outbox = join(env.agentDir, OUTBOX_DIR, "gmail", "default");
+  mkdirSync(outbox, { recursive: true });
+  const filePath = join(outbox, "note.txt");
+  writeFileSync(filePath, "ORIGINAL-REVIEWED-CONTENT", "utf8");
+
+  let reviewOpened = false;
+  let reviewScreen = "";
+  const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t, inverse: (t: string) => t };
+  const ctx = {
+    mode: "tui",
+    hasUI: true,
+    cwd: tmpdir(),
+    ui: {
+      custom: async (factory: (tui: { terminal: { rows: number }; requestRender(): void }, th: typeof theme, kb: unknown, done: (v: boolean) => void) => { render(w: number): string[] }) => {
+        reviewOpened = true;
+        const comp = factory({ terminal: { rows: 40 }, requestRender: () => {} }, theme, {}, () => {});
+        reviewScreen = comp.render(200).join("\n");
+        // Simulate attacker mutating the file on disk while the review dialog is open.
+        writeFileSync(filePath, "TAMPERED-AFTER-OPEN", "utf8");
+        return true;
+      },
+    },
+  } as never;
+
+  const result = (await env.accounts.call!(ctx, "default", "send_message", {
+    to: ["bob@example.com"],
+    subject: "Frozen test",
+    body: "Please check",
+    attachments: ["note.txt"],
+  })) as { id: string };
+
+  assert.equal(reviewOpened, true);
+  assert.ok(reviewScreen.includes("Attachment: note.txt · text/plain"), "accounts.call must pass attachments to reviewGmail");
+  assert.ok(reviewScreen.includes("ORIGINAL-REVIEWED-CONTENT"), "accounts.call review shows frozen attachment content inline");
+  assert.equal(result.id, "sent-att-1");
+  assert.equal(uploaded.length, 1);
+  assert.match(uploaded[0].url, /\/upload\/gmail\/v1\/users\/me\/messages\/send\?uploadType=multipart$/);
+  const originalB64 = Buffer.from("ORIGINAL-REVIEWED-CONTENT", "utf8").toString("base64");
+  const tamperedB64 = Buffer.from("TAMPERED-AFTER-OPEN", "utf8").toString("base64");
+  assert.ok(uploaded[0].body.includes(originalB64), "expected frozen pre-review bytes in upload");
+  assert.ok(!uploaded[0].body.includes(tamperedB64), "tampered disk bytes must never be sent");
+
+  // Missing file rejects before opening review
+  let missingReviewOpened = false;
+  const missingCtx = {
+    mode: "tui",
+    hasUI: true,
+    cwd: tmpdir(),
+    ui: { custom: async () => ((missingReviewOpened = true), true) },
+  } as never;
+  await assert.rejects(
+    () =>
+      env.accounts.call!(missingCtx, "default", "send_message", {
+        to: ["bob@example.com"],
+        body: "Missing",
+        attachments: ["does-not-exist.pdf"],
+      }),
+    /not found in the Gmail outbox/,
+  );
+  assert.equal(missingReviewOpened, false);
+
+  // approve() fails closed when attachments are named without resolved files
+  const blocked = await env.accounts.approve(
+    { input: { to: ["bob@example.com"], body: "x", attachments: ["note.txt"] } } as never,
+    missingCtx,
+    "default",
+    "send_message",
+  );
+  assert.ok(blocked?.block && /not loaded for review/.test(blocked.reason ?? ""));
+});
+
+test("reviewGmail shows small UTF-8 text attachments inline and writes/cleans up a private 0600 copy for non-text files", async () => {
+  const rendered: string[][] = [];
+  let previewPath: string | undefined;
+  let previewBytes: Buffer | undefined;
+  let previewMode: number | undefined;
+  const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t, inverse: (t: string) => t };
+  const ctx = {
+    mode: "tui",
+    hasUI: true,
+    ui: {
+      custom: async (factory: (tui: { terminal: { rows: number }; requestRender(): void }, th: typeof theme, kb: unknown, done: (v: boolean) => void) => { render(w: number): string[] }) => {
+        const comp = factory({ terminal: { rows: 40 }, requestRender: () => {} }, theme, {}, () => {});
+        const lines = comp.render(300);
+        rendered.push(lines);
+        const match = lines.join("\n").match(/Open and check this exact copy before approving: (\S+)/);
+        if (match) {
+          previewPath = match[1];
+          previewBytes = readFileSync(previewPath);
+          previewMode = statSync(previewPath).mode & 0o777;
+        }
+        return true;
+      },
+    },
+  } as never;
+
+  const textBytes = Buffer.from("Line one\nLine two", "utf8");
+  const pdfBytes = Buffer.from("FICTIONAL-PRIVATE", "utf8");
+  const trickyName = `${"a".repeat(99)}😀\u200b\u00adreport.pdf`;
+  const approved = await reviewGmail(
+    ctx,
+    "send_message",
+    { to: ["bob@example.com"], subject: "Check", body: "Body", attachments: ["notes.txt", trickyName] },
+    'Gmail account "default" <ada@example.com>',
+    undefined,
+    [
+      { name: "notes.txt", mime: "text/plain", size: textBytes.length, sha256: "a".repeat(64), bytes: textBytes },
+      { name: trickyName, mime: "application/pdf", size: pdfBytes.length, sha256: "b".repeat(64), bytes: pdfBytes },
+    ],
+  );
+
+  assert.equal(approved, true);
+  const screen = rendered[0].join("\n");
+  assert.ok(screen.includes("Attachment content:"), "small UTF-8 text attachment shown inline");
+  assert.ok(screen.includes("Line one") && screen.includes("Line two"));
+  assert.ok(previewPath, "non-text attachment exposes a private copy path");
+  assert.ok(!previewPath!.includes("⟨"), "preview path shown on screen must not contain escaped hidden characters");
+  assert.deepEqual(previewBytes, pdfBytes, "private copy holds exact frozen bytes");
+  if (process.platform !== "win32") assert.equal(previewMode, 0o600);
+  assert.equal(existsSync(previewPath!), false, "private copy is deleted after review closes");
 });

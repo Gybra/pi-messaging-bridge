@@ -341,7 +341,7 @@ export const slack: Provider = {
 
   async send(call, request) {
     if (request.mode === "draft") throw unsupported("Slack does not support creating drafts via the Web API.");
-    if (request.attachment) throw unsupported("Sending Slack attachments is not supported; send plain text instead.");
+    if (request.attachment || request.attachments !== undefined) throw unsupported("Sending Slack attachments is not supported; send plain text instead.");
     if (request.to?.length || request.cc?.length || request.bcc?.length || request.subject) {
       throw unsupported("Slack uses conversationId (channel or DM ID), not email recipients or subject.");
     }

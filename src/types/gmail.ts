@@ -24,6 +24,17 @@ export type GmailOAuthOptions = {
   signal?: AbortSignal;
 };
 
+export type GmailAttachment = {
+  name: string;
+  mime: string;
+  bytes: Uint8Array;
+};
+
+export type ResolvedGmailAttachment = GmailAttachment & {
+  size: number;
+  sha256: string;
+};
+
 export type RawEmailInput = {
   to: string[];
   cc?: string[];
@@ -32,4 +43,5 @@ export type RawEmailInput = {
   body: string;
   inReplyTo?: string;
   references?: string;
+  attachments?: readonly GmailAttachment[];
 };

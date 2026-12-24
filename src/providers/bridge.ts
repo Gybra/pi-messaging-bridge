@@ -31,6 +31,7 @@ export function bridgeToolClasses(chatArg: string): Record<string, ToolClass> {
 export async function bridgeSend(call: Call, request: SendRequest, name: string): Promise<SendReceipt> {
   if (request.mode === "draft") throw unsupported(`${name} has no drafts.`);
   if (request.sendAt) throw unsupported(`${name} does not support scheduled messages.`);
+  if (request.attachments !== undefined) throw unsupported(`${name} supports a single file via attachment, not attachments.`);
   if (request.replyTo) throw unsupported(`${name} replies are sent as normal messages to the chat; leave out replyTo.`);
   if (request.to?.length || request.cc?.length || request.bcc?.length || request.subject) throw unsupported(`${name} messages go to one conversationId; to, cc, bcc and subject are for email.`);
   const recipient = request.conversationId;

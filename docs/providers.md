@@ -22,9 +22,9 @@ Legend: ✅ supported and reliable today · 🟡 technically possible, not suppo
 | Threads | ❌ (quoted replies not exposed) | 🟡 `reply_to_message_id` read; forum topics read-only | ✅ native threads | ❌ (comments are flat) |
 | Send / reply | ✅ text, file, voice; signed approval | ✅ text, file, voice; signed approval; no reply-to | ✅ plain-text new emails, direct thread replies (`In-Reply-To`/`References`) and drafts, each reviewed in TUI | ✅ any write, including comments (no scopes). Package policy: comments only, each reviewed; every other write blocked |
 | Attachments in | ✅ `download_media` to private folder | ✅ `download_media` | ✅ `users.messages.attachments.get` to private downloads folder | 🟡 later |
-| Attachments out | ✅ from `outbox/`, frozen bytes | ✅ from `outbox/`, frozen bytes | ❌ blocked (plain-text only) | ❌ |
+| Attachments out | ✅ from `outbox/`, frozen bytes | ✅ from `outbox/`, frozen bytes | ✅ 1 or more from `outbox/`, frozen bytes (≤ 25 MB) | ❌ |
 | Labels / organisation | ❌ | 🟡 archived flag only | ✅ `modify_thread_labels` / `modify_message_labels` (`TRASH`/`SPAM` blocked) | ❌ (projects, sections and tags read as task data) |
-| Main limits | Passkey-locked accounts unsupported; device unlinked after long offline | Forum groups not sendable; ToS §1.5 on AI | Testing-mode External OAuth apps expire refresh tokens after 7 days; no outbound attachments or HTML | No scopes: every write must be blocked by this package; search needs Premium |
+| Main limits | Passkey-locked accounts unsupported; device unlinked after long offline | Forum groups not sendable; ToS §1.5 on AI | Testing-mode External OAuth apps expire refresh tokens after 7 days; no HTML | No scopes: every write must be blocked by this package; search needs Premium |
 | Suspension risk | **High** (unofficial client, ToS) | Low–medium (own credentials; abuse → API ban) | Low (official) | Low (official) |
 | Dependency licenses | MIT + MPL-2.0 + GPL-3.0 (binary, separate process) | MIT | none (remote service) | none (remote service) |
 | Integration complexity | **Low** (already built) | **Low** (already built) | Medium (Cloud project, OAuth client, verification rules) | Low–medium (app registration, OAuth, story normalization) |
@@ -74,7 +74,7 @@ Two different products must stay separate:
 | External, "In production", public | Restricted-scope verification + possibly CASA assessment | Long-lived | Only for a future hosted/public client; avoided by "bring your own client" |
 
 - **Model fit:** Gmail is not a chat. Conversation = **thread**, message = **email**, participants = From/To/Cc/Bcc, plus subject, labels, drafts.
-- **Capabilities:** full threads (`threads.get`), Gmail search operators (`messages.list`), plain-text new emails, direct thread replies (`In-Reply-To`/`References` + `threadId`, trimmed per RFC 5322 §3.6.4) and drafts (each reviewed in Pi's TUI with verified mailbox address), `mark_read` and `labels` (`TRASH`/`SPAM` additions blocked), inbound attachment download (`users.messages.attachments.get` into `~/.pi/agent/pi-messaging-bridge-downloads/gmail/<account>/`), and opt-in 5-minute unread Inbox polling notifications (`format=metadata`). Outbound attachments and HTML remain blocked.
+- **Capabilities:** full threads (`threads.get`), Gmail search operators (`messages.list`), plain-text new emails, direct thread replies (`In-Reply-To`/`References` + `threadId`, trimmed per RFC 5322 §3.6.4) and drafts (each reviewed in Pi's TUI with verified mailbox address), outbound attachments (1 or more files from `~/.pi/agent/pi-messaging-bridge-outbox/gmail/<account>/`, frozen before review with name, MIME, size and SHA-256, uploaded via `uploadType=multipart` up to 25 MB), `mark_read` and `labels` (`TRASH`/`SPAM` additions blocked), inbound attachment download (`users.messages.attachments.get` into `~/.pi/agent/pi-messaging-bridge-downloads/gmail/<account>/`), and opt-in 5-minute unread Inbox polling notifications (`format=metadata`). HTML remains blocked.
 
 ## Asana
 

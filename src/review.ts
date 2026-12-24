@@ -1,10 +1,15 @@
 // The review of an outgoing Gmail email/draft or Asana comment in Pi's terminal, before the
 // API or MCP call runs. Neither has a bridge that verifies approvals: this review is the only confirmation
 // (architecture C1(a)), so a call is allowed only with arguments the review shows in full.
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { copyToClipboard, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
 import { decodePrintableKey, Key, matchesKey, truncateToWidth, wrapTextWithAnsi, type Component, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { DraftReview, escapeReviewText } from "./bridges/telegram/review.ts";
+import { isOutboxFilename, MAX_GMAIL_ATTACHMENTS } from "./gmail/outbox.ts";
 import type { KnownTask } from "./types/asana.ts";
+import type { ResolvedGmailAttachment } from "./types/gmail.ts";
 import type { SlackKnownChannel, SlackScheduledPreview } from "./types/slack.ts";
 
 type GmailWrite = "send_message" | "create_draft";
@@ -13,7 +18,7 @@ type ReviewLine = ConstructorParameters<typeof DraftReview>[0]["lines"][number];
 
 const REVIEW_OVERLAY = { overlay: true, overlayOptions: { width: "100%", maxHeight: "100%", anchor: "bottom-left" } } as const;
 const RECIPIENTS = ["to", "cc", "bcc"] as const;
-const ALLOWED = [...RECIPIENTS, "subject", "body", "threadId", "replyToMessageId", "inReplyTo", "references"];
+const ALLOWED = [...RECIPIENTS, "subject", "body", "threadId", "replyToMessageId", "inReplyTo", "references", "attachments"];
 const GMAIL_ID = /^[0-9a-f]{8,32}$/;
 const ASANA_ALLOWED = ["task_id", "text", "is_pinned"];
 const ASANA_GID = /^[0-9]{1,32}$/;
@@ -51,7 +56,7 @@ export function gmailWriteProblem(tool: GmailWrite, input: Record<string, unknow
   const extra = Object.keys(input).filter((key) => !ALLOWED.includes(key));
   const nothing = tool === "send_message" ? "Nothing was sent." : "No draft was saved.";
   if (extra.length) {
-    return `pi-messaging-bridge reviews only plain-text Gmail messages, so ${formatRejectedKeys(extra)} is not allowed (HTML, attachments, signatures and sending existing drafts are not supported). ${nothing}`;
+    return `pi-messaging-bridge reviews only plain-text Gmail messages (with optional outbox attachments), so ${formatRejectedKeys(extra)} is not allowed (HTML, signatures and sending existing drafts are not supported). ${nothing}`;
   }
   if (input.threadId !== undefined && (typeof input.threadId !== "string" || !GMAIL_ID.test(input.threadId))) {
     return `threadId must be a Gmail thread id. ${nothing}`;
@@ -78,11 +83,65 @@ export function gmailWriteProblem(tool: GmailWrite, input: Record<string, unknow
   if (input.subject !== undefined && (typeof input.subject !== "string" || input.subject.length > 500 || escapeReviewText(input.subject).hidden > 0 || /[\t\n]/.test(input.subject))) {
     return `subject must be one line of text without control characters. ${nothing}`;
   }
+  if (input.attachments !== undefined) {
+    if (
+      !Array.isArray(input.attachments) ||
+      input.attachments.length === 0 ||
+      input.attachments.length > MAX_GMAIL_ATTACHMENTS ||
+      !input.attachments.every((name) => typeof name === "string" && isOutboxFilename(name))
+    ) {
+      return `attachments must be a non-empty list of up to ${MAX_GMAIL_ATTACHMENTS} plain file names from the Gmail outbox. ${nothing}`;
+    }
+  }
   return undefined;
 }
 
+const INLINE_TEXT_LIMIT = 4096;
+type GmailAttachmentPreview = { inline?: string; path?: string; cleanup: () => Promise<void> };
+
+function safePreviewName(name: string): string {
+  const cleaned = Array.from(basename(name.replaceAll("\\", "/")))
+    .filter((ch) => escapeReviewText(ch).hidden === 0 && !/[/\\:*?"<>|]/.test(ch))
+    .slice(0, 100)
+    .join("")
+    .trim();
+  return cleaned === "" || cleaned === "." || cleaned === ".." ? "attachment" : cleaned;
+}
+
+/** Small valid UTF-8 plain-text attachments are shown inline; anything else is written to a private 0600 copy. */
+async function prepareGmailPreview(att: ResolvedGmailAttachment): Promise<GmailAttachmentPreview> {
+  if (att.mime === "text/plain" && att.bytes.length <= INLINE_TEXT_LIMIT) {
+    try {
+      return { inline: new TextDecoder("utf-8", { fatal: true }).decode(att.bytes), cleanup: async () => {} };
+    } catch {
+      // Not valid UTF-8: fall back to private file preview.
+    }
+  }
+  const dir = await mkdtemp(join(tmpdir(), "pi-gmail-"));
+  const filePath = join(dir, safePreviewName(att.name));
+  try {
+    await writeFile(filePath, att.bytes, { mode: 0o600, flag: "wx" });
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true });
+    throw error;
+  }
+  return { path: filePath, cleanup: () => rm(dir, { recursive: true, force: true }) };
+}
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
 /** What the review shows, every value escaped. */
-export function gmailReviewLines(tool: GmailWrite, input: Record<string, unknown>, from: string): ReviewLine[] {
+export function gmailReviewLines(
+  tool: GmailWrite,
+  input: Record<string, unknown>,
+  from: string,
+  attachments?: readonly ResolvedGmailAttachment[],
+  previews?: readonly (Pick<GmailAttachmentPreview, "inline" | "path"> | undefined)[],
+): ReviewLine[] {
   let hidden = 0;
   const shown = (value: string) => {
     const escaped = escapeReviewText(value);
@@ -105,6 +164,21 @@ export function gmailReviewLines(tool: GmailWrite, input: Record<string, unknown
       typeof input.replyToMessageId === "string" ? `message ${shown(input.replyToMessageId)}` : undefined,
     ].filter(Boolean);
     lines.push({ text: `Reply in ${parts.join(" · ")}`, tone: "muted" });
+  }
+  if (attachments?.length) {
+    for (let i = 0; i < attachments.length; i++) {
+      const att = attachments[i];
+      const preview = previews?.[i];
+      lines.push({ text: `Attachment: ${shown(att.name)} · ${shown(att.mime)} · ${formatSize(att.size)}` });
+      lines.push({ text: `SHA-256: ${att.sha256}`, tone: "muted" });
+      if (preview?.path) {
+        lines.push({ text: `Open and check this exact copy before approving: ${shown(preview.path)}`, tone: "warning" });
+      } else if (preview?.inline !== undefined) {
+        const content = shown(preview.inline);
+        lines.push({ text: "Attachment content:", tone: "muted" });
+        for (const line of content.split("\n")) lines.push({ text: line, quoted: true });
+      }
+    }
   }
   const body = shown(String(input.body));
   if (hidden > 0) lines.push({ text: `⚠ Contains ${hidden} hidden or control characters, shown as ⟨U+…⟩. Check them before approving.`, tone: "warning" });
@@ -182,15 +256,30 @@ function showReview(
 }
 
 /** Shows the exact email and resolves true only when the user approves it; an abort closes it. */
-export async function reviewGmail(ctx: ExtensionContext, tool: GmailWrite, input: Record<string, unknown>, from: string, signal?: AbortSignal): Promise<boolean> {
+export async function reviewGmail(
+  ctx: ExtensionContext,
+  tool: GmailWrite,
+  input: Record<string, unknown>,
+  from: string,
+  signal?: AbortSignal,
+  attachments?: readonly ResolvedGmailAttachment[],
+): Promise<boolean> {
   const sending = tool === "send_message";
-  return showReview(
-    ctx,
-    gmailReviewLines(tool, input, from),
-    sending ? "Review outgoing Gmail email" : "Review Gmail draft",
-    sending ? "Approve and send" : "Approve and save draft",
-    signal,
-  );
+  const previews: GmailAttachmentPreview[] = [];
+  try {
+    if (attachments?.length) {
+      for (const att of attachments) previews.push(await prepareGmailPreview(att));
+    }
+    return await showReview(
+      ctx,
+      gmailReviewLines(tool, input, from, attachments, previews),
+      sending ? "Review outgoing Gmail email" : "Review Gmail draft",
+      sending ? "Approve and send" : "Approve and save draft",
+      signal,
+    );
+  } finally {
+    await Promise.all(previews.map((p) => p.cleanup().catch(() => {})));
+  }
 }
 
 /** Why an Asana comment cannot be reviewed as given, or undefined. */

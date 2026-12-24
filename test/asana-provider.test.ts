@@ -263,6 +263,7 @@ test("send posts a plain-text comment on a task and refuses drafts, attachments,
   const before = calls.length;
   assert.equal(await code(asana.send!(call, { conversationId: "2001", text: "x", mode: "draft" })), "unsupported");
   assert.equal(await code(asana.send!(call, { conversationId: "2001", text: "x", attachment: "a.pdf", mode: "send" })), "unsupported");
+  assert.equal(await code(asana.send!(call, { conversationId: "2001", text: "x", attachments: ["a.pdf"], mode: "send" })), "unsupported");
   assert.equal(await code(asana.send!(call, { conversationId: "2001", to: ["a@b.co"], text: "x", mode: "send" })), "unsupported");
   assert.equal(await code(asana.send!(call, { conversationId: "2001", replyTo: "4002", text: "x", mode: "send" })), "unsupported");
   assert.equal(await code(asana.send!(call, { text: "x", mode: "send" })), "invalid_request");
