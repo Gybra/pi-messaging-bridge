@@ -1,10 +1,13 @@
 // Direct Gmail REST API v1 client with single-flight OAuth token refresh and 401 retry.
+import { randomBytes } from "node:crypto";
 import { MessagingError } from "../errors.ts";
-import { buildRawEmail } from "./mime.ts";
+import { MAX_GMAIL_MESSAGE_BYTES } from "./client-file.ts";
+import { buildMimeEmail, buildRawEmail } from "./mime.ts";
 import { refreshAccessToken, type tokenStore } from "./oauth.ts";
-import type { GmailClient, GmailFetch } from "../types/gmail.ts";
+import type { GmailAttachment, GmailClient, GmailFetch } from "../types/gmail.ts";
 
 const GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
+const GMAIL_UPLOAD_BASE = "https://gmail.googleapis.com/upload/gmail/v1/users/me";
 const REFRESH_SKEW_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 
@@ -18,8 +21,8 @@ function listQuery(args: Record<string, unknown>): URLSearchParams {
   return query;
 }
 
-function buildMessageRaw(args: Record<string, unknown>): string {
-  return buildRawEmail({
+function rawEmailInput(args: Record<string, unknown>, attachments?: readonly GmailAttachment[]) {
+  return {
     to: args.to as string[],
     cc: args.cc as string[] | undefined,
     bcc: args.bcc as string[] | undefined,
@@ -27,7 +30,34 @@ function buildMessageRaw(args: Record<string, unknown>): string {
     body: String(args.body ?? ""),
     inReplyTo: typeof args.inReplyTo === "string" ? args.inReplyTo : undefined,
     references: typeof args.references === "string" ? args.references : undefined,
-  });
+    ...(attachments?.length ? { attachments } : {}),
+  };
+}
+
+function buildMessageRaw(args: Record<string, unknown>): string {
+  return buildRawEmail(rawEmailInput(args));
+}
+
+function buildMultipartRelated(metadata: Record<string, unknown>, rfc822: string): { contentType: string; body: string } {
+  const boundary = `----=_PiUpload_${randomBytes(16).toString("hex")}`;
+  const body = [
+    `--${boundary}`,
+    "Content-Type: application/json; charset=UTF-8",
+    "",
+    JSON.stringify(metadata),
+    `--${boundary}`,
+    "Content-Type: message/rfc822",
+    "",
+    rfc822,
+    `--${boundary}--`,
+    "",
+  ].join("\r\n");
+  return { contentType: `multipart/related; boundary="${boundary}"`, body };
+}
+
+function resolvedAttachmentsOf(args: Record<string, unknown>): readonly GmailAttachment[] | undefined {
+  const list = args.resolvedAttachments;
+  return Array.isArray(list) && list.length > 0 ? (list as GmailAttachment[]) : undefined;
 }
 
 type GmailApiDeps = {
@@ -96,10 +126,12 @@ export function createGmailApi(deps: GmailApiDeps) {
     account: string,
     method: "GET" | "POST",
     path: string,
-    options: { query?: URLSearchParams; body?: Record<string, unknown>; signal?: AbortSignal } = {},
+    options: { query?: URLSearchParams; body?: Record<string, unknown>; rawBody?: string; contentType?: string; base?: string; signal?: AbortSignal } = {},
   ): Promise<unknown> {
     const qs = options.query?.toString();
-    const url = `${GMAIL_API_BASE}${path}${qs ? `?${qs}` : ""}`;
+    const url = `${options.base ?? GMAIL_API_BASE}${path}${qs ? `?${qs}` : ""}`;
+    const payload = options.rawBody !== undefined ? options.rawBody : options.body ? JSON.stringify(options.body) : undefined;
+    const contentType = options.contentType ?? (options.body ? "application/json" : undefined);
 
     const run = async (forceRefresh: boolean) => {
       const token = await getAccessToken(account, forceRefresh);
@@ -107,9 +139,9 @@ export function createGmailApi(deps: GmailApiDeps) {
         method,
         headers: {
           Authorization: `Bearer ${token}`,
-          ...(options.body ? { "Content-Type": "application/json" } : {}),
+          ...(contentType ? { "Content-Type": contentType } : {}),
         },
-        ...(options.body ? { body: JSON.stringify(options.body) } : {}),
+        ...(payload !== undefined ? { body: payload } : {}),
         signal: withTimeout(options.signal),
       });
     };
@@ -161,11 +193,43 @@ export function createGmailApi(deps: GmailApiDeps) {
         return request(account, "GET", `/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`, { signal });
       }
       case "send_message": {
+        const attachments = resolvedAttachmentsOf(args);
+        if (attachments) {
+          const rfc822 = buildMimeEmail(rawEmailInput(args, attachments));
+          if (Buffer.byteLength(rfc822, "utf8") > MAX_GMAIL_MESSAGE_BYTES) {
+            throw new MessagingError("invalid_request", "The email and its attachments exceed Gmail's 25 MB size limit.");
+          }
+          const metadata: Record<string, unknown> = typeof args.threadId === "string" && args.threadId ? { threadId: args.threadId } : {};
+          const { contentType, body } = buildMultipartRelated(metadata, rfc822);
+          return request(account, "POST", "/messages/send", {
+            base: GMAIL_UPLOAD_BASE,
+            query: new URLSearchParams({ uploadType: "multipart" }),
+            rawBody: body,
+            contentType,
+            signal,
+          });
+        }
         const body: Record<string, unknown> = { raw: buildMessageRaw(args) };
         if (typeof args.threadId === "string" && args.threadId) body.threadId = args.threadId;
         return request(account, "POST", "/messages/send", { body, signal });
       }
       case "create_draft": {
+        const attachments = resolvedAttachmentsOf(args);
+        if (attachments) {
+          const rfc822 = buildMimeEmail(rawEmailInput(args, attachments));
+          if (Buffer.byteLength(rfc822, "utf8") > MAX_GMAIL_MESSAGE_BYTES) {
+            throw new MessagingError("invalid_request", "The draft and its attachments exceed Gmail's 25 MB size limit.");
+          }
+          const message: Record<string, unknown> = typeof args.threadId === "string" && args.threadId ? { threadId: args.threadId } : {};
+          const { contentType, body } = buildMultipartRelated({ message }, rfc822);
+          return request(account, "POST", "/drafts", {
+            base: GMAIL_UPLOAD_BASE,
+            query: new URLSearchParams({ uploadType: "multipart" }),
+            rawBody: body,
+            contentType,
+            signal,
+          });
+        }
         const message: Record<string, unknown> = { raw: buildMessageRaw(args) };
         if (typeof args.threadId === "string" && args.threadId) message.threadId = args.threadId;
         return request(account, "POST", "/drafts", { body: { message }, signal });
