@@ -1,11 +1,11 @@
 // Safe reader for Gmail outbound attachments staged in ~/.pi/agent/pi-messaging-bridge-outbox/gmail/<account>/.
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open } from "node:fs/promises";
-import { extname, join } from "node:path";
+import { lstat, open, realpath } from "node:fs/promises";
+import { dirname, extname, join } from "node:path";
 import { MessagingError } from "../errors.ts";
 import type { ResolvedGmailAttachment } from "../types/gmail.ts";
-import { isSafeDir, shownPath } from "./client-file.ts";
+import { shownPath } from "./client-file.ts";
 
 export const OUTBOX_DIR = "pi-messaging-bridge-outbox";
 export const MAX_GMAIL_MESSAGE_BYTES = 25 * 1024 * 1024;
@@ -58,6 +58,28 @@ export function guessMimeType(filename: string): string {
 /** Per-account outbox folder for Gmail outbound attachments. */
 export const outboxDir = (agentDir: string, account: string): string => join(agentDir, OUTBOX_DIR, "gmail", account);
 
+type DirIdentity = { path: string; dev: number; ino: number };
+
+async function snapshotDirs(dirs: readonly string[]): Promise<DirIdentity[] | undefined> {
+  const out: DirIdentity[] = [];
+  for (const dir of dirs) {
+    const info = await lstat(dir).catch(() => undefined);
+    if (info === undefined) return undefined;
+    if (!info.isDirectory()) throw new MessagingError("invalid_request", `Gmail outbox path ${shownPath(dir)} is not a regular folder.`);
+    out.push({ path: dir, dev: info.dev, ino: info.ino });
+  }
+  return out;
+}
+
+async function verifyDirsUnchanged(before: readonly DirIdentity[]): Promise<void> {
+  for (const expected of before) {
+    const after = await lstat(expected.path).catch(() => undefined);
+    if (!after?.isDirectory() || (expected.ino !== 0 && after.ino !== 0 && (after.ino !== expected.ino || after.dev !== expected.dev))) {
+      throw new MessagingError("invalid_request", `Gmail outbox path ${shownPath(expected.path)} changed while opening.`);
+    }
+  }
+}
+
 /** Reads and freezes one or more regular files from the Gmail outbox without following links or hard links. */
 export async function readOutboxFiles(
   agentDir: string,
@@ -71,8 +93,15 @@ export async function readOutboxFiles(
   const rootDir = join(agentDir, OUTBOX_DIR);
   const providerDir = join(rootDir, "gmail");
   const accountDir = join(providerDir, account);
-  for (const dir of [rootDir, providerDir, accountDir]) {
-    if (!(await isSafeDir(dir))) throw new MessagingError("invalid_request", `Gmail outbox path ${shownPath(dir)} is not a regular folder.`);
+  const chain = [rootDir, providerDir, accountDir];
+  const dirSnapshot = await snapshotDirs(chain);
+  const realAgentDir = await realpath(agentDir).catch(() => undefined);
+  const expectedRealAccountDir = realAgentDir ? join(realAgentDir, OUTBOX_DIR, "gmail", account) : undefined;
+  if (dirSnapshot && expectedRealAccountDir) {
+    const actualRealAccountDir = await realpath(accountDir).catch(() => undefined);
+    if (actualRealAccountDir !== expectedRealAccountDir) {
+      throw new MessagingError("invalid_request", `Gmail outbox path ${shownPath(accountDir)} is not a regular folder.`);
+    }
   }
   const noFollowFlag = constants.O_NOFOLLOW ?? 0;
   const out: ResolvedGmailAttachment[] = [];
@@ -81,6 +110,9 @@ export async function readOutboxFiles(
   for (const name of names) {
     if (!isOutboxFilename(name)) {
       throw new MessagingError("invalid_request", `Invalid attachment filename "${shownPath(name)}": pass plain file names from the Gmail outbox folder.`);
+    }
+    if (!dirSnapshot) {
+      throw new MessagingError("invalid_request", `Attachment "${shownPath(name)}" was not found in the Gmail outbox (${shownPath(accountDir)}). Copy it there first.`);
     }
     const filePath = join(accountDir, name);
     let pre: Awaited<ReturnType<typeof lstat>> | undefined;
@@ -118,6 +150,18 @@ export async function readOutboxFiles(
       }
       if (pre && pre.ino !== 0 && info.ino !== 0 && (info.ino !== pre.ino || info.dev !== pre.dev)) {
         throw new MessagingError("invalid_request", `Attachment "${shownPath(name)}" changed while opening.`);
+      }
+      // Re-verify the parent directory chain and file identity after opening to catch folder-swap races.
+      await verifyDirsUnchanged(dirSnapshot);
+      const post = await lstat(filePath).catch(() => undefined);
+      if (!post?.isFile() || (post.ino !== 0 && info.ino !== 0 && (post.ino !== info.ino || post.dev !== info.dev))) {
+        throw new MessagingError("invalid_request", `Attachment "${shownPath(name)}" changed while opening.`);
+      }
+      if (expectedRealAccountDir) {
+        const realFile = await realpath(filePath).catch(() => undefined);
+        if (!realFile || dirname(realFile) !== expectedRealAccountDir) {
+          throw new MessagingError("invalid_request", `Attachment "${shownPath(name)}" resolved outside the Gmail outbox.`);
+        }
       }
       const remaining = maxTotalBytes - total;
       if (info.size > remaining) {

@@ -351,13 +351,17 @@ test("createGmailAccounts freezes outbox bytes before review so disk mutation du
   writeFileSync(filePath, "ORIGINAL-REVIEWED-CONTENT", "utf8");
 
   let reviewOpened = false;
+  let reviewScreen = "";
+  const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t, inverse: (t: string) => t };
   const ctx = {
     mode: "tui",
     hasUI: true,
     cwd: tmpdir(),
     ui: {
-      custom: async () => {
+      custom: async (factory: (tui: { terminal: { rows: number }; requestRender(): void }, th: typeof theme, kb: unknown, done: (v: boolean) => void) => { render(w: number): string[] }) => {
         reviewOpened = true;
+        const comp = factory({ terminal: { rows: 40 }, requestRender: () => {} }, theme, {}, () => {});
+        reviewScreen = comp.render(200).join("\n");
         // Simulate attacker mutating the file on disk while the review dialog is open.
         writeFileSync(filePath, "TAMPERED-AFTER-OPEN", "utf8");
         return true;
@@ -373,6 +377,8 @@ test("createGmailAccounts freezes outbox bytes before review so disk mutation du
   })) as { id: string };
 
   assert.equal(reviewOpened, true);
+  assert.ok(reviewScreen.includes("Attachment: note.txt · text/plain"), "accounts.call must pass attachments to reviewGmail");
+  assert.ok(reviewScreen.includes("ORIGINAL-REVIEWED-CONTENT"), "accounts.call review shows frozen attachment content inline");
   assert.equal(result.id, "sent-att-1");
   assert.equal(uploaded.length, 1);
   assert.match(uploaded[0].url, /\/upload\/gmail\/v1\/users\/me\/messages\/send\?uploadType=multipart$/);
@@ -437,15 +443,16 @@ test("reviewGmail shows small UTF-8 text attachments inline and writes/cleans up
 
   const textBytes = Buffer.from("Line one\nLine two", "utf8");
   const pdfBytes = Buffer.from("FICTIONAL-PRIVATE", "utf8");
+  const trickyName = `${"a".repeat(99)}😀\u200b\u00adreport.pdf`;
   const approved = await reviewGmail(
     ctx,
     "send_message",
-    { to: ["bob@example.com"], subject: "Check", body: "Body", attachments: ["notes.txt", "report.pdf"] },
+    { to: ["bob@example.com"], subject: "Check", body: "Body", attachments: ["notes.txt", trickyName] },
     'Gmail account "default" <ada@example.com>',
     undefined,
     [
       { name: "notes.txt", mime: "text/plain", size: textBytes.length, sha256: "a".repeat(64), bytes: textBytes },
-      { name: "report.pdf", mime: "application/pdf", size: pdfBytes.length, sha256: "b".repeat(64), bytes: pdfBytes },
+      { name: trickyName, mime: "application/pdf", size: pdfBytes.length, sha256: "b".repeat(64), bytes: pdfBytes },
     ],
   );
 
@@ -454,6 +461,7 @@ test("reviewGmail shows small UTF-8 text attachments inline and writes/cleans up
   assert.ok(screen.includes("Attachment content:"), "small UTF-8 text attachment shown inline");
   assert.ok(screen.includes("Line one") && screen.includes("Line two"));
   assert.ok(previewPath, "non-text attachment exposes a private copy path");
+  assert.ok(!previewPath!.includes("⟨"), "preview path shown on screen must not contain escaped hidden characters");
   assert.deepEqual(previewBytes, pdfBytes, "private copy holds exact frozen bytes");
   if (process.platform !== "win32") assert.equal(previewMode, 0o600);
   assert.equal(existsSync(previewPath!), false, "private copy is deleted after review closes");

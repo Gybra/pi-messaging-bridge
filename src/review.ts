@@ -100,10 +100,11 @@ const INLINE_TEXT_LIMIT = 4096;
 type GmailAttachmentPreview = { inline?: string; path?: string; cleanup: () => Promise<void> };
 
 function safePreviewName(name: string): string {
-  const cleaned = basename(name.replaceAll("\\", "/"))
-    .replace(/[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069/\\:*?"<>|]/g, "_")
-    .trim()
-    .slice(0, 100);
+  const cleaned = Array.from(basename(name.replaceAll("\\", "/")))
+    .filter((ch) => escapeReviewText(ch).hidden === 0 && !/[/\\:*?"<>|]/.test(ch))
+    .slice(0, 100)
+    .join("")
+    .trim();
   return cleaned === "" || cleaned === "." || cleaned === ".." ? "attachment" : cleaned;
 }
 

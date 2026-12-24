@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { MessagingError } from "../src/errors.ts";
 import { createGmailApi } from "../src/gmail/api.ts";
+import { buildSizedGmailMime } from "../src/gmail/mime.ts";
 import { MAX_GMAIL_MESSAGE_BYTES } from "../src/gmail/outbox.ts";
 import { tokenStore } from "../src/gmail/oauth.ts";
 import type { GmailClient } from "../src/types/gmail.ts";
@@ -49,20 +50,10 @@ test("createGmailApi uses multipart upload for send_message and create_draft wit
       { name: "a.txt", mime: "text/plain", bytes: Buffer.from("hello-a", "utf8") },
       { name: "b.pdf", mime: "application/pdf", bytes: Buffer.from([1, 2, 3, 4]) },
     ];
-    await api.call("default", "send_message", {
-      to: ["ada@example.com"],
-      subject: "Files",
-      body: "See attached",
-      threadId: "t12345678",
-      resolvedAttachments: attachments,
-    });
-    await api.call("default", "create_draft", {
-      to: ["ada@example.com"],
-      subject: "Draft files",
-      body: "Draft body",
-      threadId: "t12345678",
-      resolvedAttachments: attachments,
-    });
+    const sendArgs = { to: ["ada@example.com"], subject: "Files", body: "See attached", threadId: "t12345678" };
+    const draftArgs = { to: ["ada@example.com"], subject: "Draft files", body: "Draft body", threadId: "t12345678" };
+    await api.call("default", "send_message", { ...sendArgs, rawMime: buildSizedGmailMime(sendArgs, attachments) });
+    await api.call("default", "create_draft", { ...draftArgs, rawMime: buildSizedGmailMime(draftArgs, attachments) });
 
     assert.equal(requests.length, 2);
     assert.equal(requests[0].url, "https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=multipart");
@@ -99,10 +90,10 @@ test("createGmailApi multipart upload retries once after 401 token refresh", asy
   });
 
   try {
+    const retryArgs = { to: ["ada@example.com"], body: "Retry me" };
     const res = (await api.call("default", "send_message", {
-      to: ["ada@example.com"],
-      body: "Retry me",
-      resolvedAttachments: [{ name: "a.txt", mime: "text/plain", bytes: Buffer.from("hi") }],
+      ...retryArgs,
+      rawMime: buildSizedGmailMime(retryArgs, [{ name: "a.txt", mime: "text/plain", bytes: Buffer.from("hi") }]),
     })) as { id: string };
     assert.equal(res.id, "msg-retried");
     assert.equal(refreshCalls, 1);
@@ -123,13 +114,12 @@ test("createGmailApi rejects encoded multipart email exceeding 25 MB before maki
     // 19 MB raw becomes >25 MB after base64 MIME encoding.
     const huge = Buffer.alloc(19 * 1024 * 1024, 0x41);
     assert.ok(Math.ceil((huge.length * 4) / 3) > MAX_GMAIL_MESSAGE_BYTES);
-    await assert.rejects(
+    assert.throws(
       () =>
-        api.call("default", "send_message", {
-          to: ["ada@example.com"],
-          body: "Too big",
-          resolvedAttachments: [{ name: "huge.bin", mime: "application/octet-stream", bytes: huge }],
-        }),
+        buildSizedGmailMime(
+          { to: ["ada@example.com"], body: "Too big" },
+          [{ name: "huge.bin", mime: "application/octet-stream", bytes: huge }],
+        ),
       (err: unknown) => err instanceof MessagingError && err.code === "invalid_request" && /25 MB/.test(err.message),
     );
     assert.equal(fetched, false);
@@ -138,7 +128,7 @@ test("createGmailApi rejects encoded multipart email exceeding 25 MB before maki
   }
 });
 
-test("createGmailApi uses the longer uploadTimeoutMs for multipart uploads while keeping requestTimeoutMs for JSON calls", async () => {
+test("createGmailApi uses the longer uploadTimeoutMs for multipart uploads (send and draft) while keeping requestTimeoutMs for JSON calls", async () => {
   const { api, cleanup } = await setupApi(
     async (_url, init) => {
       await new Promise<void>((resolve, reject) => {
@@ -155,12 +145,12 @@ test("createGmailApi uses the longer uploadTimeoutMs for multipart uploads while
 
   try {
     await assert.rejects(() => api.call("default", "list_threads", {}));
-    const uploaded = (await api.call("default", "send_message", {
-      to: ["ada@example.com"],
-      body: "Slow uplink",
-      resolvedAttachments: [{ name: "a.bin", mime: "application/octet-stream", bytes: Buffer.from([1, 2, 3]) }],
-    })) as { id: string };
-    assert.equal(uploaded.id, "slow-upload-ok");
+    const slowArgs = { to: ["ada@example.com"], body: "Slow uplink" };
+    const rawMime = buildSizedGmailMime(slowArgs, [{ name: "a.bin", mime: "application/octet-stream", bytes: Buffer.from([1, 2, 3]) }]);
+    const sent = (await api.call("default", "send_message", { ...slowArgs, rawMime })) as { id: string };
+    const draft = (await api.call("default", "create_draft", { ...slowArgs, rawMime })) as { id: string };
+    assert.equal(sent.id, "slow-upload-ok");
+    assert.equal(draft.id, "slow-upload-ok");
   } finally {
     await cleanup();
   }

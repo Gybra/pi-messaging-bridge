@@ -1,9 +1,9 @@
 // Direct Gmail REST API v1 client with single-flight OAuth token refresh and 401 retry.
 import { randomBytes } from "node:crypto";
 import { MessagingError } from "../errors.ts";
-import { buildRawEmail, buildSizedGmailMime, rawEmailInputFromArgs } from "./mime.ts";
+import { buildRawEmail, rawEmailInputFromArgs } from "./mime.ts";
 import { refreshAccessToken, type tokenStore } from "./oauth.ts";
-import type { GmailAttachment, GmailClient, GmailFetch } from "../types/gmail.ts";
+import type { GmailClient, GmailFetch } from "../types/gmail.ts";
 
 const GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
 const GMAIL_UPLOAD_BASE = "https://gmail.googleapis.com/upload/gmail/v1/users/me";
@@ -41,11 +41,6 @@ function buildMultipartRelated(metadata: Record<string, unknown>, rfc822: string
     "",
   ].join("\r\n");
   return { contentType: `multipart/related; boundary="${boundary}"`, body };
-}
-
-function resolvedAttachmentsOf(args: Record<string, unknown>): readonly GmailAttachment[] | undefined {
-  const list = args.resolvedAttachments;
-  return Array.isArray(list) && list.length > 0 ? (list as GmailAttachment[]) : undefined;
 }
 
 type GmailApiDeps = {
@@ -187,11 +182,9 @@ export function createGmailApi(deps: GmailApiDeps) {
       }
       case "send_message": {
         const rawMime = typeof args.rawMime === "string" ? args.rawMime : undefined;
-        const attachments = resolvedAttachmentsOf(args);
-        if (rawMime !== undefined || attachments) {
-          const rfc822 = rawMime ?? buildSizedGmailMime(args, attachments);
+        if (rawMime !== undefined) {
           const metadata: Record<string, unknown> = typeof args.threadId === "string" && args.threadId ? { threadId: args.threadId } : {};
-          const { contentType, body } = buildMultipartRelated(metadata, rfc822);
+          const { contentType, body } = buildMultipartRelated(metadata, rawMime);
           return request(account, "POST", "/messages/send", {
             base: GMAIL_UPLOAD_BASE,
             query: new URLSearchParams({ uploadType: "multipart" }),
@@ -207,11 +200,9 @@ export function createGmailApi(deps: GmailApiDeps) {
       }
       case "create_draft": {
         const rawMime = typeof args.rawMime === "string" ? args.rawMime : undefined;
-        const attachments = resolvedAttachmentsOf(args);
-        if (rawMime !== undefined || attachments) {
-          const rfc822 = rawMime ?? buildSizedGmailMime(args, attachments);
+        if (rawMime !== undefined) {
           const message: Record<string, unknown> = typeof args.threadId === "string" && args.threadId ? { threadId: args.threadId } : {};
-          const { contentType, body } = buildMultipartRelated({ message }, rfc822);
+          const { contentType, body } = buildMultipartRelated({ message }, rawMime);
           return request(account, "POST", "/drafts", {
             base: GMAIL_UPLOAD_BASE,
             query: new URLSearchParams({ uploadType: "multipart" }),

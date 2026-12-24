@@ -125,9 +125,14 @@ export function createGmailAccounts(deps: GmailDeps): BridgeAccounts {
     open.add(controller);
     const email = ready.get(account)?.email;
     const from = email ? `Gmail account "${named(account)}" <${email}>` : `Gmail account "${named(account)}"`;
-    const approved = await enqueueReview(() => reviewGmail(ctx, tool, input, from, controller.signal, attachments)).catch(() => false);
+    let reviewError: string | undefined;
+    const approved = await enqueueReview(() => reviewGmail(ctx, tool, input, from, controller.signal, attachments)).catch((error: unknown) => {
+      reviewError = error instanceof Error && error.message ? error.message : "Failed to prepare the email review.";
+      return false;
+    });
     open.delete(controller);
     signal?.removeEventListener("abort", stop);
+    if (reviewError) return { block: true, reason: `Could not open the Gmail review (${reviewError}). ${nothing}` };
     return approved ? undefined : { block: true, reason: `The user did not approve this email. ${nothing} Do not retry unless the user asks.` };
   }
 
