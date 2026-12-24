@@ -224,6 +224,10 @@ test("slack.send sends plain text with optional thread_ts and rejects drafts or 
     slack.send!(call, { conversationId: "C01GEN", text: "Hi", attachment: "/tmp/a.txt", mode: "send" }),
     (err: unknown) => err instanceof MessagingError && err.code === "unsupported",
   );
+  await assert.rejects(
+    slack.send!(call, { conversationId: "C01GEN", text: "Hi", attachments: ["a.txt"], mode: "send" }),
+    (err: unknown) => err instanceof MessagingError && err.code === "unsupported",
+  );
 });
 
 test("slack.send schedules messages with sendAt via chat.scheduleMessage and validates timestamps", async () => {

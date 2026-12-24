@@ -95,6 +95,7 @@ test("sends go to the bridge's own tools, one conversation at a time", async () 
     { conversationId: "x", text: "hi", replyTo: "1", mode: "send" as const },
     { to: ["a@example.com"], text: "hi", mode: "send" as const },
     { conversationId: "x", text: "caption", attachment: "a.pdf", mode: "send" as const },
+    { conversationId: "x", text: "", attachments: ["a.pdf"], mode: "send" as const },
   ]) {
     assert.equal(await code(whatsapp.send!(call, bad)), "unsupported", JSON.stringify(bad));
   }

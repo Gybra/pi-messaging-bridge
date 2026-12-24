@@ -168,9 +168,15 @@ export const gmail: Provider = {
 
   async send(call, r) {
     if (r.sendAt) throw unsupported("Gmail does not support scheduled messages.");
-    if (r.attachment) throw unsupported("Gmail attachments are not supported yet: send the text only.");
+    if (r.attachment !== undefined && r.attachments !== undefined) {
+      throw new MessagingError("invalid_request", "Pass either attachment or attachments for Gmail, not both.");
+    }
+    const attachments = r.attachments !== undefined ? r.attachments : r.attachment !== undefined ? [r.attachment] : undefined;
+    if (attachments !== undefined && attachments.length === 0) {
+      throw new MessagingError("invalid_request", "attachments must contain at least one file name from the Gmail outbox.");
+    }
     if (!r.to?.length) throw new MessagingError("invalid_request", "Gmail needs to: the recipients' email addresses.");
-    const args: Record<string, unknown> = { to: r.to, cc: r.cc, bcc: r.bcc, subject: r.subject, body: r.text };
+    const args: Record<string, unknown> = { to: r.to, cc: r.cc, bcc: r.bcc, subject: r.subject, body: r.text, ...(attachments ? { attachments } : {}) };
     if (r.conversationId || r.replyTo) {
       if (!r.conversationId) throw new MessagingError("invalid_request", "A Gmail reply needs conversationId: the thread to reply in.");
       let answered: Record<string, unknown>;
