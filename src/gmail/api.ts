@@ -1,8 +1,7 @@
 // Direct Gmail REST API v1 client with single-flight OAuth token refresh and 401 retry.
 import { randomBytes } from "node:crypto";
 import { MessagingError } from "../errors.ts";
-import { MAX_GMAIL_MESSAGE_BYTES } from "./client-file.ts";
-import { buildMimeEmail, buildRawEmail } from "./mime.ts";
+import { buildRawEmail, buildSizedGmailMime, rawEmailInputFromArgs } from "./mime.ts";
 import { refreshAccessToken, type tokenStore } from "./oauth.ts";
 import type { GmailAttachment, GmailClient, GmailFetch } from "../types/gmail.ts";
 
@@ -10,8 +9,10 @@ const GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
 const GMAIL_UPLOAD_BASE = "https://gmail.googleapis.com/upload/gmail/v1/users/me";
 const REFRESH_SKEW_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
+const UPLOAD_TIMEOUT_MS = 300_000;
 
-const withTimeout = (signal?: AbortSignal) => (signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS));
+const withTimeout = (timeoutMs: number, signal?: AbortSignal) =>
+  signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
 
 function listQuery(args: Record<string, unknown>): URLSearchParams {
   const query = new URLSearchParams();
@@ -21,21 +22,8 @@ function listQuery(args: Record<string, unknown>): URLSearchParams {
   return query;
 }
 
-function rawEmailInput(args: Record<string, unknown>, attachments?: readonly GmailAttachment[]) {
-  return {
-    to: args.to as string[],
-    cc: args.cc as string[] | undefined,
-    bcc: args.bcc as string[] | undefined,
-    subject: args.subject as string | undefined,
-    body: String(args.body ?? ""),
-    inReplyTo: typeof args.inReplyTo === "string" ? args.inReplyTo : undefined,
-    references: typeof args.references === "string" ? args.references : undefined,
-    ...(attachments?.length ? { attachments } : {}),
-  };
-}
-
 function buildMessageRaw(args: Record<string, unknown>): string {
-  return buildRawEmail(rawEmailInput(args));
+  return buildRawEmail(rawEmailInputFromArgs(args));
 }
 
 function buildMultipartRelated(metadata: Record<string, unknown>, rfc822: string): { contentType: string; body: string } {
@@ -64,6 +52,8 @@ type GmailApiDeps = {
   getClient(account: string): Promise<GmailClient | undefined>;
   tokens: ReturnType<typeof tokenStore>;
   fetch?: GmailFetch;
+  requestTimeoutMs?: number;
+  uploadTimeoutMs?: number;
 };
 
 function apiErrorMessage(status: number, body: unknown): string {
@@ -76,6 +66,8 @@ function apiErrorMessage(status: number, body: unknown): string {
 
 export function createGmailApi(deps: GmailApiDeps) {
   const fetchFn: GmailFetch = deps.fetch ?? fetch;
+  const requestTimeoutMs = deps.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
+  const uploadTimeoutMs = deps.uploadTimeoutMs ?? UPLOAD_TIMEOUT_MS;
   const refreshing = new Map<string, Promise<string>>();
 
   async function getAccessToken(account: string, forceRefresh = false): Promise<string> {
@@ -96,7 +88,7 @@ export function createGmailApi(deps: GmailApiDeps) {
     const promise = (async () => {
       try {
         // Never bind the shared single-flight refresh to one caller's signal.
-        const fresh = await refreshAccessToken(client, saved.refreshToken, fetchFn, AbortSignal.timeout(REQUEST_TIMEOUT_MS));
+        const fresh = await refreshAccessToken(client, saved.refreshToken, fetchFn, AbortSignal.timeout(requestTimeoutMs));
         // Re-check disk before writing so a concurrent disconnect or re-sign-in is never overwritten.
         const current = await deps.tokens.read(account);
         if (current && current.clientId === saved.clientId && current.refreshToken === saved.refreshToken) {
@@ -126,12 +118,13 @@ export function createGmailApi(deps: GmailApiDeps) {
     account: string,
     method: "GET" | "POST",
     path: string,
-    options: { query?: URLSearchParams; body?: Record<string, unknown>; rawBody?: string; contentType?: string; base?: string; signal?: AbortSignal } = {},
+    options: { query?: URLSearchParams; body?: Record<string, unknown>; rawBody?: string; contentType?: string; base?: string; timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<unknown> {
     const qs = options.query?.toString();
     const url = `${options.base ?? GMAIL_API_BASE}${path}${qs ? `?${qs}` : ""}`;
     const payload = options.rawBody !== undefined ? options.rawBody : options.body ? JSON.stringify(options.body) : undefined;
     const contentType = options.contentType ?? (options.body ? "application/json" : undefined);
+    const timeoutMs = options.timeoutMs ?? requestTimeoutMs;
 
     const run = async (forceRefresh: boolean) => {
       const token = await getAccessToken(account, forceRefresh);
@@ -142,7 +135,7 @@ export function createGmailApi(deps: GmailApiDeps) {
           ...(contentType ? { "Content-Type": contentType } : {}),
         },
         ...(payload !== undefined ? { body: payload } : {}),
-        signal: withTimeout(options.signal),
+        signal: withTimeout(timeoutMs, options.signal),
       });
     };
 
@@ -193,12 +186,10 @@ export function createGmailApi(deps: GmailApiDeps) {
         return request(account, "GET", `/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`, { signal });
       }
       case "send_message": {
+        const rawMime = typeof args.rawMime === "string" ? args.rawMime : undefined;
         const attachments = resolvedAttachmentsOf(args);
-        if (attachments) {
-          const rfc822 = buildMimeEmail(rawEmailInput(args, attachments));
-          if (Buffer.byteLength(rfc822, "utf8") > MAX_GMAIL_MESSAGE_BYTES) {
-            throw new MessagingError("invalid_request", "The email and its attachments exceed Gmail's 25 MB size limit.");
-          }
+        if (rawMime !== undefined || attachments) {
+          const rfc822 = rawMime ?? buildSizedGmailMime(args, attachments);
           const metadata: Record<string, unknown> = typeof args.threadId === "string" && args.threadId ? { threadId: args.threadId } : {};
           const { contentType, body } = buildMultipartRelated(metadata, rfc822);
           return request(account, "POST", "/messages/send", {
@@ -206,6 +197,7 @@ export function createGmailApi(deps: GmailApiDeps) {
             query: new URLSearchParams({ uploadType: "multipart" }),
             rawBody: body,
             contentType,
+            timeoutMs: uploadTimeoutMs,
             signal,
           });
         }
@@ -214,12 +206,10 @@ export function createGmailApi(deps: GmailApiDeps) {
         return request(account, "POST", "/messages/send", { body, signal });
       }
       case "create_draft": {
+        const rawMime = typeof args.rawMime === "string" ? args.rawMime : undefined;
         const attachments = resolvedAttachmentsOf(args);
-        if (attachments) {
-          const rfc822 = buildMimeEmail(rawEmailInput(args, attachments));
-          if (Buffer.byteLength(rfc822, "utf8") > MAX_GMAIL_MESSAGE_BYTES) {
-            throw new MessagingError("invalid_request", "The draft and its attachments exceed Gmail's 25 MB size limit.");
-          }
+        if (rawMime !== undefined || attachments) {
+          const rfc822 = rawMime ?? buildSizedGmailMime(args, attachments);
           const message: Record<string, unknown> = typeof args.threadId === "string" && args.threadId ? { threadId: args.threadId } : {};
           const { contentType, body } = buildMultipartRelated({ message }, rfc822);
           return request(account, "POST", "/drafts", {
@@ -227,6 +217,7 @@ export function createGmailApi(deps: GmailApiDeps) {
             query: new URLSearchParams({ uploadType: "multipart" }),
             rawBody: body,
             contentType,
+            timeoutMs: uploadTimeoutMs,
             signal,
           });
         }

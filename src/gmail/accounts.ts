@@ -14,18 +14,16 @@ import type { GmailClient, GmailFetch, GmailOAuthOptions, GmailToken, ResolvedGm
 import { createGmailApi } from "./api.ts";
 import {
   DOWNLOADS_DIR,
-  MAX_GMAIL_MESSAGE_BYTES,
   NAMES_CLIENT_FILE,
   newestClientFile,
-  OUTBOX_DIR,
   readClientFile,
-  readOutboxFiles,
   safeAttachmentName,
   secretStore,
   shownPath,
   writeDownloadedFile,
 } from "./client-file.ts";
-import { buildMimeEmail } from "./mime.ts";
+import { buildSizedGmailMime } from "./mime.ts";
+import { OUTBOX_DIR, readOutboxFiles } from "./outbox.ts";
 import { authorizeGmail, revokeToken, tokenStore } from "./oauth.ts";
 
 const SETUP_GUIDE = "https://console.cloud.google.com/apis/credentials";
@@ -116,6 +114,9 @@ export function createGmailAccounts(deps: GmailDeps): BridgeAccounts {
     const problem = gmailWriteProblem(tool, input);
     if (problem) return { block: true, reason: problem };
     const nothing = tool === "send_message" ? "Nothing was sent." : "No draft was saved.";
+    if (Array.isArray(input.attachments) && input.attachments.length > 0 && (!attachments || attachments.length !== input.attachments.length)) {
+      return { block: true, reason: `Attachments were not loaded for review. ${nothing}` };
+    }
     if (!interactive(ctx)) return { block: true, reason: `Gmail messages are reviewed in Pi's interactive terminal, which this session does not have. ${nothing}` };
     const controller = new AbortController();
     const stop = () => controller.abort();
@@ -167,28 +168,14 @@ export function createGmailAccounts(deps: GmailDeps): BridgeAccounts {
       }
       if (isGmailWrite(tool)) {
         let resolvedAttachments: ResolvedGmailAttachment[] | undefined;
+        let rawMime: string | undefined;
         if (ready.has(account) && !gmailWriteProblem(tool, args) && Array.isArray(args.attachments) && args.attachments.length > 0) {
           resolvedAttachments = await readOutboxFiles(deps.agentDir, account, args.attachments as string[]);
-          const encodedSize = Buffer.byteLength(
-            buildMimeEmail({
-              to: args.to as string[],
-              cc: args.cc as string[] | undefined,
-              bcc: args.bcc as string[] | undefined,
-              subject: args.subject as string | undefined,
-              body: String(args.body ?? ""),
-              inReplyTo: typeof args.inReplyTo === "string" ? args.inReplyTo : undefined,
-              references: typeof args.references === "string" ? args.references : undefined,
-              attachments: resolvedAttachments,
-            }),
-            "utf8",
-          );
-          if (encodedSize > MAX_GMAIL_MESSAGE_BYTES) {
-            throw new MessagingError("invalid_request", "The email and its attachments exceed Gmail's 25 MB size limit.");
-          }
+          rawMime = buildSizedGmailMime(args, resolvedAttachments);
         }
         const blocked = await approveWrite(ctx, account, tool, args, signal ?? ctx.signal, resolvedAttachments);
         if (blocked) throw new MessagingError("not_permitted", blocked.reason);
-        return api.call(account, tool, resolvedAttachments ? { ...args, resolvedAttachments } : args, signal);
+        return api.call(account, tool, rawMime !== undefined ? { ...args, rawMime } : args, signal);
       }
       return api.call(account, tool, args, signal);
     },

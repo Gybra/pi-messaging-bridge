@@ -5,13 +5,16 @@ import { join } from "node:path";
 import test from "node:test";
 import { MessagingError } from "../src/errors.ts";
 import { createGmailApi } from "../src/gmail/api.ts";
-import { MAX_GMAIL_MESSAGE_BYTES } from "../src/gmail/client-file.ts";
+import { MAX_GMAIL_MESSAGE_BYTES } from "../src/gmail/outbox.ts";
 import { tokenStore } from "../src/gmail/oauth.ts";
 import type { GmailClient } from "../src/types/gmail.ts";
 
 const CLIENT: GmailClient = { clientId: "12345-test.apps.googleusercontent.com", clientSecret: "GOCSPX-testsecret123" };
 
-async function setupApi(fetchImpl: (url: string, init?: RequestInit) => Promise<Response>) {
+async function setupApi(
+  fetchImpl: (url: string, init?: RequestInit) => Promise<Response>,
+  timeouts?: { requestTimeoutMs?: number; uploadTimeoutMs?: number },
+) {
   const dir = await mkdtemp(join(tmpdir(), "pi-gmail-api-"));
   const tokens = tokenStore(dir);
   await tokens.write("default", {
@@ -25,6 +28,7 @@ async function setupApi(fetchImpl: (url: string, init?: RequestInit) => Promise<
     getClient: async () => CLIENT,
     tokens,
     fetch: fetchImpl,
+    ...timeouts,
   });
   return { api, cleanup: () => rm(dir, { recursive: true, force: true }) };
 }
@@ -129,6 +133,34 @@ test("createGmailApi rejects encoded multipart email exceeding 25 MB before maki
       (err: unknown) => err instanceof MessagingError && err.code === "invalid_request" && /25 MB/.test(err.message),
     );
     assert.equal(fetched, false);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("createGmailApi uses the longer uploadTimeoutMs for multipart uploads while keeping requestTimeoutMs for JSON calls", async () => {
+  const { api, cleanup } = await setupApi(
+    async (_url, init) => {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, 60);
+        init?.signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(init.signal?.reason ?? new Error("aborted"));
+        });
+      });
+      return new Response(JSON.stringify({ id: "slow-upload-ok" }), { status: 200 });
+    },
+    { requestTimeoutMs: 25, uploadTimeoutMs: 500 },
+  );
+
+  try {
+    await assert.rejects(() => api.call("default", "list_threads", {}));
+    const uploaded = (await api.call("default", "send_message", {
+      to: ["ada@example.com"],
+      body: "Slow uplink",
+      resolvedAttachments: [{ name: "a.bin", mime: "application/octet-stream", bytes: Buffer.from([1, 2, 3]) }],
+    })) as { id: string };
+    assert.equal(uploaded.id, "slow-upload-ok");
   } finally {
     await cleanup();
   }

@@ -179,8 +179,21 @@ test("buildMimeEmail builds multipart/mixed with one or more attachments, binary
   const decodedPdf = Buffer.from(parts[2].split("\r\n\r\n")[1].trim().replace(/\r\n/g, ""), "base64");
   assert.deepEqual(decodedPdf, pdfBytes);
 
-  assert.match(parts[3], /Content-Type: text\/plain/);
-  assert.match(parts[3], /filename\*=UTF-8''caff%C3%A8%20finale\.txt/);
+  assert.match(parts[3], /Content-Type: text\/plain; charset="UTF-8"/);
+  assert.match(parts[3], /Content-Disposition: attachment; filename="caff_ finale\.txt";\r\n filename\*=UTF-8''caff%C3%A8%20finale\.txt/);
   const decodedNote = Buffer.from(parts[3].split("\r\n\r\n")[1].trim().replace(/\r\n/g, ""), "base64");
   assert.deepEqual(decodedNote, noteBytes);
+});
+
+test("buildMimeEmail folds long non-ASCII filenames under 998 chars per line and omits UTF-8 charset on invalid UTF-8", () => {
+  const longName = `caffè ${"(report) ".repeat(24)}.txt`;
+  const mime = buildMimeEmail({
+    to: ["ada@example.com"],
+    body: "Check headers",
+    attachments: [{ name: longName, mime: "text/plain", bytes: Buffer.from([0xff, 0xfe, 0x00]) }],
+  });
+  for (const line of mime.split("\r\n")) {
+    assert.ok(line.length <= 998, `MIME line exceeds 998 chars: ${line.length}`);
+  }
+  assert.doesNotMatch(mime, /Content-Type: text\/plain; charset="UTF-8"; name=/);
 });

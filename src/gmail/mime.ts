@@ -1,6 +1,7 @@
 // Gmail REST API v1 MIME parsing and RFC 2822 email building (plain text and multipart/mixed).
 import { randomBytes } from "node:crypto";
 import { MessagingError } from "../errors.ts";
+import { MAX_GMAIL_MESSAGE_BYTES } from "./outbox.ts";
 import type { GmailAttachment, RawEmailInput } from "../types/gmail.ts";
 import type { AttachmentRef, Message, Participant } from "../types/messaging.ts";
 
@@ -242,17 +243,27 @@ function encodeRfc5987(value: string): string {
   return encodeURIComponent(value).replace(/['()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
 }
 
+function isValidUtf8(bytes: Uint8Array): boolean {
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function buildAttachmentPart(att: GmailAttachment): string {
   const mime = assertCleanHeader("Attachment MIME", att.mime || "application/octet-stream");
   const name = assertCleanHeader("Attachment filename", att.name);
   const asciiName = escapeQuotedParam(name);
   const nonAscii = /[^\x20-\x7e]/.test(name);
+  const charsetParam = mime.toLowerCase().startsWith("text/") && isValidUtf8(att.bytes) ? '; charset="UTF-8"' : "";
   const disposition = nonAscii
-    ? `Content-Disposition: attachment; filename="${asciiName}"; filename*=UTF-8''${encodeRfc5987(name)}`
+    ? `Content-Disposition: attachment; filename="${asciiName}";\r\n filename*=UTF-8''${encodeRfc5987(name)}`
     : `Content-Disposition: attachment; filename="${asciiName}"`;
   const data = foldBase64(Buffer.from(att.bytes).toString("base64"));
   return [
-    `Content-Type: ${mime}; name="${asciiName}"`,
+    `Content-Type: ${mime}${charsetParam}; name="${asciiName}"`,
     disposition,
     "Content-Transfer-Encoding: base64",
     "",
@@ -288,4 +299,31 @@ export function buildMimeEmail(input: RawEmailInput): string {
 /** Builds an RFC 2822 email encoded as base64url for Gmail's JSON `raw` field. */
 export function buildRawEmail(input: RawEmailInput): string {
   return Buffer.from(buildMimeEmail(input), "utf8").toString("base64url");
+}
+
+/** Maps internal Gmail write arguments into a RawEmailInput. */
+export function rawEmailInputFromArgs(args: Record<string, unknown>, attachments?: readonly GmailAttachment[]): RawEmailInput {
+  return {
+    to: args.to as string[],
+    cc: args.cc as string[] | undefined,
+    bcc: args.bcc as string[] | undefined,
+    subject: args.subject as string | undefined,
+    body: String(args.body ?? ""),
+    inReplyTo: typeof args.inReplyTo === "string" ? args.inReplyTo : undefined,
+    references: typeof args.references === "string" ? args.references : undefined,
+    ...(attachments?.length ? { attachments } : {}),
+  };
+}
+
+/** Builds an RFC 2822 email and enforces Gmail's 25 MB encoded message limit. */
+export function buildSizedGmailMime(
+  args: Record<string, unknown>,
+  attachments?: readonly GmailAttachment[],
+  maxBytes = MAX_GMAIL_MESSAGE_BYTES,
+): string {
+  const rfc822 = buildMimeEmail(rawEmailInputFromArgs(args, attachments));
+  if (Buffer.byteLength(rfc822, "utf8") > maxBytes) {
+    throw new MessagingError("invalid_request", "The email and its attachments exceed Gmail's 25 MB size limit.");
+  }
+  return rfc822;
 }

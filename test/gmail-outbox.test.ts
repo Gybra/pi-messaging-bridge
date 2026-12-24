@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { MessagingError } from "../src/errors.ts";
-import { guessMimeType, isOutboxFilename, outboxDir, readOutboxFiles } from "../src/gmail/client-file.ts";
+import { guessMimeType, isOutboxFilename, OUTBOX_DIR, outboxDir, readOutboxFiles } from "../src/gmail/outbox.ts";
 
 test("isOutboxFilename accepts plain filenames and rejects traversal or control chars", () => {
   assert.equal(isOutboxFilename("report.pdf"), true);
@@ -86,7 +87,38 @@ test("readOutboxFiles rejects missing files, symlinks, directories, traversal an
       () => readOutboxFiles(agentDir, "work", ["big.bin"], 50),
       (err: unknown) => err instanceof MessagingError && err.code === "invalid_request" && /size|limit|MB/i.test(err.message),
     );
+    // Hard link from outside outbox is refused
+    await link(outside, join(dir, "hardlink.txt"));
+    await assert.rejects(
+      () => readOutboxFiles(agentDir, "work", ["hardlink.txt"]),
+      (err: unknown) => err instanceof MessagingError && err.code === "invalid_request" && /hard link/i.test(err.message),
+    );
+    // Named pipe (FIFO) must fail immediately without blocking (O_NONBLOCK)
+    if (process.platform !== "win32") {
+      execFileSync("mkfifo", [join(dir, "pipe.txt")]);
+      await assert.rejects(
+        () => readOutboxFiles(agentDir, "work", ["pipe.txt"]),
+        (err: unknown) => err instanceof MessagingError && err.code === "invalid_request" && /regular file/i.test(err.message),
+      );
+    }
   } finally {
     await rm(agentDir, { recursive: true, force: true });
+  }
+});
+
+test("readOutboxFiles refuses a symlinked outbox folder", async () => {
+  const agentDir = await mkdtemp(join(tmpdir(), "pi-gmail-outbox-sym-"));
+  const realDir = await mkdtemp(join(tmpdir(), "pi-gmail-outbox-real-"));
+  try {
+    await mkdir(join(realDir, "gmail", "default"), { recursive: true });
+    await writeFile(join(realDir, "gmail", "default", "a.txt"), "hello");
+    await symlink(realDir, join(agentDir, OUTBOX_DIR));
+    await assert.rejects(
+      () => readOutboxFiles(agentDir, "default", ["a.txt"]),
+      (err: unknown) => err instanceof MessagingError && err.code === "invalid_request" && /not a regular folder/i.test(err.message),
+    );
+  } finally {
+    await rm(agentDir, { recursive: true, force: true });
+    await rm(realDir, { recursive: true, force: true });
   }
 });

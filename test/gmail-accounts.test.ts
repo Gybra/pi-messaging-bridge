@@ -5,7 +5,7 @@ import { basename, join } from "node:path";
 import test from "node:test";
 import { createGmailAccounts, DOWNLOADS_DIR, OUTBOX_DIR, SECRETS_DIR, secretVariable } from "../src/gmail/accounts.ts";
 import { tokenStore } from "../src/gmail/oauth.ts";
-import { gmailReviewLines, gmailWriteProblem } from "../src/review.ts";
+import { gmailReviewLines, gmailWriteProblem, reviewGmail } from "../src/review.ts";
 import type { Config } from "../src/types/config.ts";
 import type { GmailClient, GmailFetch, GmailToken } from "../src/types/gmail.ts";
 
@@ -399,4 +399,62 @@ test("createGmailAccounts freezes outbox bytes before review so disk mutation du
     /not found in the Gmail outbox/,
   );
   assert.equal(missingReviewOpened, false);
+
+  // approve() fails closed when attachments are named without resolved files
+  const blocked = await env.accounts.approve(
+    { input: { to: ["bob@example.com"], body: "x", attachments: ["note.txt"] } } as never,
+    missingCtx,
+    "default",
+    "send_message",
+  );
+  assert.ok(blocked?.block && /not loaded for review/.test(blocked.reason ?? ""));
+});
+
+test("reviewGmail shows small UTF-8 text attachments inline and writes/cleans up a private 0600 copy for non-text files", async () => {
+  const rendered: string[][] = [];
+  let previewPath: string | undefined;
+  let previewBytes: Buffer | undefined;
+  let previewMode: number | undefined;
+  const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t, inverse: (t: string) => t };
+  const ctx = {
+    mode: "tui",
+    hasUI: true,
+    ui: {
+      custom: async (factory: (tui: { terminal: { rows: number }; requestRender(): void }, th: typeof theme, kb: unknown, done: (v: boolean) => void) => { render(w: number): string[] }) => {
+        const comp = factory({ terminal: { rows: 40 }, requestRender: () => {} }, theme, {}, () => {});
+        const lines = comp.render(300);
+        rendered.push(lines);
+        const match = lines.join("\n").match(/Open and check this exact copy before approving: (\S+)/);
+        if (match) {
+          previewPath = match[1];
+          previewBytes = readFileSync(previewPath);
+          previewMode = statSync(previewPath).mode & 0o777;
+        }
+        return true;
+      },
+    },
+  } as never;
+
+  const textBytes = Buffer.from("Line one\nLine two", "utf8");
+  const pdfBytes = Buffer.from("FICTIONAL-PRIVATE", "utf8");
+  const approved = await reviewGmail(
+    ctx,
+    "send_message",
+    { to: ["bob@example.com"], subject: "Check", body: "Body", attachments: ["notes.txt", "report.pdf"] },
+    'Gmail account "default" <ada@example.com>',
+    undefined,
+    [
+      { name: "notes.txt", mime: "text/plain", size: textBytes.length, sha256: "a".repeat(64), bytes: textBytes },
+      { name: "report.pdf", mime: "application/pdf", size: pdfBytes.length, sha256: "b".repeat(64), bytes: pdfBytes },
+    ],
+  );
+
+  assert.equal(approved, true);
+  const screen = rendered[0].join("\n");
+  assert.ok(screen.includes("Attachment content:"), "small UTF-8 text attachment shown inline");
+  assert.ok(screen.includes("Line one") && screen.includes("Line two"));
+  assert.ok(previewPath, "non-text attachment exposes a private copy path");
+  assert.deepEqual(previewBytes, pdfBytes, "private copy holds exact frozen bytes");
+  if (process.platform !== "win32") assert.equal(previewMode, 0o600);
+  assert.equal(existsSync(previewPath!), false, "private copy is deleted after review closes");
 });

@@ -24,7 +24,7 @@ Legend: ✅ supported and reliable today · 🟡 technically possible, not suppo
 | Attachments in | ✅ `download_media` to private folder | ✅ `download_media` | ✅ `users.messages.attachments.get` to private downloads folder | 🟡 later |
 | Attachments out | ✅ from `outbox/`, frozen bytes | ✅ from `outbox/`, frozen bytes | ✅ 1 or more from `outbox/`, frozen bytes (≤ 25 MB) | ❌ |
 | Labels / organisation | ❌ | 🟡 archived flag only | ✅ `modify_thread_labels` / `modify_message_labels` (`TRASH`/`SPAM` blocked) | ❌ (projects, sections and tags read as task data) |
-| Main limits | Passkey-locked accounts unsupported; device unlinked after long offline | Forum groups not sendable; ToS §1.5 on AI | Testing-mode External OAuth apps expire refresh tokens after 7 days; no outbound attachments or HTML | No scopes: every write must be blocked by this package; search needs Premium |
+| Main limits | Passkey-locked accounts unsupported; device unlinked after long offline | Forum groups not sendable; ToS §1.5 on AI | Testing-mode External OAuth apps expire refresh tokens after 7 days; no HTML | No scopes: every write must be blocked by this package; search needs Premium |
 | Suspension risk | **High** (unofficial client, ToS) | Low–medium (own credentials; abuse → API ban) | Low (official) | Low (official) |
 | Dependency licenses | MIT + MPL-2.0 + GPL-3.0 (binary, separate process) | MIT | none (remote service) | none (remote service) |
 | Integration complexity | **Low** (already built) | **Low** (already built) | Medium (Cloud project, OAuth client, verification rules) | Low–medium (app registration, OAuth, story normalization) |
