@@ -1,6 +1,7 @@
-// Gmail REST API v1 MIME parsing and RFC 2822 plain-text email building.
+// Gmail REST API v1 MIME parsing and RFC 2822 email building (plain text and multipart/mixed).
+import { randomBytes } from "node:crypto";
 import { MessagingError } from "../errors.ts";
-import type { RawEmailInput } from "../types/gmail.ts";
+import type { GmailAttachment, RawEmailInput } from "../types/gmail.ts";
 import type { AttachmentRef, Message, Participant } from "../types/messaging.ts";
 
 type MimeHeader = { name?: unknown; value?: unknown };
@@ -233,8 +234,34 @@ function foldBase64(b64: string): string {
   return lines.join("\r\n");
 }
 
-/** Builds a plain-text RFC 2822 email encoded as base64url for Gmail's `raw` field. */
-export function buildRawEmail(input: RawEmailInput): string {
+function escapeQuotedParam(value: string): string {
+  return value.replace(/[^\x20-\x7e]/g, "_").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+function encodeRfc5987(value: string): string {
+  return encodeURIComponent(value).replace(/['()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+function buildAttachmentPart(att: GmailAttachment): string {
+  const mime = assertCleanHeader("Attachment MIME", att.mime || "application/octet-stream");
+  const name = assertCleanHeader("Attachment filename", att.name);
+  const asciiName = escapeQuotedParam(name);
+  const nonAscii = /[^\x20-\x7e]/.test(name);
+  const disposition = nonAscii
+    ? `Content-Disposition: attachment; filename="${asciiName}"; filename*=UTF-8''${encodeRfc5987(name)}`
+    : `Content-Disposition: attachment; filename="${asciiName}"`;
+  const data = foldBase64(Buffer.from(att.bytes).toString("base64"));
+  return [
+    `Content-Type: ${mime}; name="${asciiName}"`,
+    disposition,
+    "Content-Transfer-Encoding: base64",
+    "",
+    data,
+  ].join("\r\n");
+}
+
+/** Builds an RFC 2822 email (plain text or multipart/mixed with attachments). */
+export function buildMimeEmail(input: RawEmailInput): string {
   const headers: string[] = [];
   headers.push(`To: ${input.to.map((a) => assertCleanHeader("To", a)).join(", ")}`);
   if (input.cc?.length) headers.push(`Cc: ${input.cc.map((a) => assertCleanHeader("Cc", a)).join(", ")}`);
@@ -243,10 +270,22 @@ export function buildRawEmail(input: RawEmailInput): string {
   if (input.inReplyTo) headers.push(`In-Reply-To: ${assertCleanHeader("In-Reply-To", input.inReplyTo)}`);
   if (input.references) headers.push(`References: ${foldTokens(assertCleanHeader("References", input.references))}`);
   headers.push("MIME-Version: 1.0");
-  headers.push('Content-Type: text/plain; charset="UTF-8"');
-  headers.push("Content-Transfer-Encoding: base64");
 
   const body = foldBase64(Buffer.from(input.body, "utf8").toString("base64"));
-  const mime = `${headers.join("\r\n")}\r\n\r\n${body}`;
-  return Buffer.from(mime, "utf8").toString("base64url");
+  if (!input.attachments?.length) {
+    headers.push('Content-Type: text/plain; charset="UTF-8"');
+    headers.push("Content-Transfer-Encoding: base64");
+    return `${headers.join("\r\n")}\r\n\r\n${body}`;
+  }
+
+  const boundary = `----=_PiMsg_${randomBytes(16).toString("hex")}`;
+  headers.push(`Content-Type: multipart/mixed; boundary="${boundary}"`);
+  const textPart = ['Content-Type: text/plain; charset="UTF-8"', "Content-Transfer-Encoding: base64", "", body].join("\r\n");
+  const parts = [textPart, ...input.attachments.map(buildAttachmentPart)];
+  return `${headers.join("\r\n")}\r\n\r\n--${boundary}\r\n${parts.join(`\r\n--${boundary}\r\n`)}\r\n--${boundary}--\r\n`;
+}
+
+/** Builds an RFC 2822 email encoded as base64url for Gmail's JSON `raw` field. */
+export function buildRawEmail(input: RawEmailInput): string {
+  return Buffer.from(buildMimeEmail(input), "utf8").toString("base64url");
 }

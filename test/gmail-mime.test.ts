@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildRawEmail, mimeHeader, parseAddressList, parseGmailMessage } from "../src/gmail/mime.ts";
+import { buildMimeEmail, buildRawEmail, mimeHeader, parseAddressList, parseGmailMessage } from "../src/gmail/mime.ts";
 
 const b64u = (text: string) => Buffer.from(text, "utf8").toString("base64url");
 
@@ -145,4 +145,42 @@ test("buildRawEmail folds long non-ASCII Subject into <=75-char RFC 2047 encoded
   }
   const refLineMatch = headerBlock.match(/References: [\s\S]*?(?=\r\n[A-Z])/);
   assert.ok(refLineMatch && refLineMatch[0].includes("\r\n "), "long References header must fold across lines");
+});
+
+test("buildMimeEmail builds multipart/mixed with one or more attachments, binary bytes and RFC 5987 filenames", () => {
+  const pdfBytes = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x00, 0xff, 0x10]);
+  const noteBytes = Buffer.from("Riepilogo caffè", "utf8");
+  const mime = buildMimeEmail({
+    to: ["ada@example.com"],
+    subject: "Allegati",
+    body: "Ecco i due file.",
+    inReplyTo: "<prev@example.com>",
+    references: "<prev@example.com>",
+    attachments: [
+      { name: 'report "Q4".pdf', mime: "application/pdf", bytes: pdfBytes },
+      { name: "caffè finale.txt", mime: "text/plain", bytes: noteBytes },
+    ],
+  });
+
+  const boundaryMatch = mime.match(/Content-Type: multipart\/mixed; boundary="([^"]+)"\r\n/);
+  assert.ok(boundaryMatch, "expected multipart/mixed Content-Type with boundary");
+  const boundary = boundaryMatch[1];
+  assert.match(mime, /\r\nIn-Reply-To: <prev@example\.com>\r\n/);
+
+  const parts = mime.split(`--${boundary}`);
+  // parts[0] = outer headers, parts[1] = text/plain, parts[2] = pdf, parts[3] = txt, parts[4] = "--\r\n" or "--"
+  assert.equal(parts.length, 5);
+
+  const textBody = parts[1].split("\r\n\r\n")[1].trim().replace(/\r\n/g, "");
+  assert.equal(Buffer.from(textBody, "base64").toString("utf8"), "Ecco i due file.");
+
+  assert.match(parts[2], /Content-Type: application\/pdf; name="report \\"Q4\\"\.pdf"/);
+  assert.match(parts[2], /Content-Disposition: attachment; filename="report \\"Q4\\"\.pdf"/);
+  const decodedPdf = Buffer.from(parts[2].split("\r\n\r\n")[1].trim().replace(/\r\n/g, ""), "base64");
+  assert.deepEqual(decodedPdf, pdfBytes);
+
+  assert.match(parts[3], /Content-Type: text\/plain/);
+  assert.match(parts[3], /filename\*=UTF-8''caff%C3%A8%20finale\.txt/);
+  const decodedNote = Buffer.from(parts[3].split("\r\n\r\n")[1].trim().replace(/\r\n/g, ""), "base64");
+  assert.deepEqual(decodedNote, noteBytes);
 });
