@@ -10,9 +10,22 @@ import { MessagingError } from "../errors.ts";
 import { confirmScrollable, enqueueReview, gmailWriteProblem, isGmailWrite, reviewGmail } from "../review.ts";
 import type { BridgeAccounts, SaveHooks } from "../types/bridges.ts";
 import type { Config } from "../types/config.ts";
-import type { GmailClient, GmailFetch, GmailOAuthOptions, GmailToken } from "../types/gmail.ts";
+import type { GmailClient, GmailFetch, GmailOAuthOptions, GmailToken, ResolvedGmailAttachment } from "../types/gmail.ts";
 import { createGmailApi } from "./api.ts";
-import { DOWNLOADS_DIR, NAMES_CLIENT_FILE, newestClientFile, readClientFile, safeAttachmentName, secretStore, shownPath, writeDownloadedFile } from "./client-file.ts";
+import {
+  DOWNLOADS_DIR,
+  MAX_GMAIL_MESSAGE_BYTES,
+  NAMES_CLIENT_FILE,
+  newestClientFile,
+  OUTBOX_DIR,
+  readClientFile,
+  readOutboxFiles,
+  safeAttachmentName,
+  secretStore,
+  shownPath,
+  writeDownloadedFile,
+} from "./client-file.ts";
+import { buildMimeEmail } from "./mime.ts";
 import { authorizeGmail, revokeToken, tokenStore } from "./oauth.ts";
 
 const SETUP_GUIDE = "https://console.cloud.google.com/apis/credentials";
@@ -38,7 +51,7 @@ export function secretVariable(account: string): string {
 
 const interactive = (ctx: ExtensionContext) => ctx.mode === "tui" && ctx.hasUI;
 export const SECRETS_DIR = "pi-messaging-bridge-gmail";
-export { DOWNLOADS_DIR };
+export { DOWNLOADS_DIR, OUTBOX_DIR };
 const MAX_ATTACHMENT_BYTES = 35 * 1024 * 1024;
 const PATH_TOOLS = new Set(["read", "write", "edit", "ls", "find", "grep"]);
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
@@ -94,6 +107,7 @@ export function createGmailAccounts(deps: GmailDeps): BridgeAccounts {
     tool: string,
     input: Record<string, unknown>,
     signal?: AbortSignal,
+    attachments?: readonly ResolvedGmailAttachment[],
   ): Promise<{ block: true; reason: string } | undefined> {
     if (!ready.has(account)) {
       return { block: true, reason: `The Gmail account "${account}" is not signed in through pi-messaging-bridge, so its tools are blocked. The user can check it with /messaging.` };
@@ -110,7 +124,7 @@ export function createGmailAccounts(deps: GmailDeps): BridgeAccounts {
     open.add(controller);
     const email = ready.get(account)?.email;
     const from = email ? `Gmail account "${named(account)}" <${email}>` : `Gmail account "${named(account)}"`;
-    const approved = await enqueueReview(() => reviewGmail(ctx, tool, input, from, controller.signal)).catch(() => false);
+    const approved = await enqueueReview(() => reviewGmail(ctx, tool, input, from, controller.signal, attachments)).catch(() => false);
     open.delete(controller);
     signal?.removeEventListener("abort", stop);
     return approved ? undefined : { block: true, reason: `The user did not approve this email. ${nothing} Do not retry unless the user asks.` };
@@ -152,8 +166,29 @@ export function createGmailAccounts(deps: GmailDeps): BridgeAccounts {
         return { path: filePath, ...(name ? { name } : {}), ...(mime ? { mime } : {}), size: bytes.length };
       }
       if (isGmailWrite(tool)) {
-        const blocked = await approveWrite(ctx, account, tool, args, signal ?? ctx.signal);
+        let resolvedAttachments: ResolvedGmailAttachment[] | undefined;
+        if (ready.has(account) && !gmailWriteProblem(tool, args) && Array.isArray(args.attachments) && args.attachments.length > 0) {
+          resolvedAttachments = await readOutboxFiles(deps.agentDir, account, args.attachments as string[]);
+          const encodedSize = Buffer.byteLength(
+            buildMimeEmail({
+              to: args.to as string[],
+              cc: args.cc as string[] | undefined,
+              bcc: args.bcc as string[] | undefined,
+              subject: args.subject as string | undefined,
+              body: String(args.body ?? ""),
+              inReplyTo: typeof args.inReplyTo === "string" ? args.inReplyTo : undefined,
+              references: typeof args.references === "string" ? args.references : undefined,
+              attachments: resolvedAttachments,
+            }),
+            "utf8",
+          );
+          if (encodedSize > MAX_GMAIL_MESSAGE_BYTES) {
+            throw new MessagingError("invalid_request", "The email and its attachments exceed Gmail's 25 MB size limit.");
+          }
+        }
+        const blocked = await approveWrite(ctx, account, tool, args, signal ?? ctx.signal, resolvedAttachments);
         if (blocked) throw new MessagingError("not_permitted", blocked.reason);
+        return api.call(account, tool, resolvedAttachments ? { ...args, resolvedAttachments } : args, signal);
       }
       return api.call(account, tool, args, signal);
     },

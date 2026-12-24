@@ -4,7 +4,9 @@
 import { copyToClipboard, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
 import { decodePrintableKey, Key, matchesKey, truncateToWidth, wrapTextWithAnsi, type Component, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { DraftReview, escapeReviewText } from "./bridges/telegram/review.ts";
+import { isOutboxFilename, MAX_GMAIL_ATTACHMENTS } from "./gmail/client-file.ts";
 import type { KnownTask } from "./types/asana.ts";
+import type { ResolvedGmailAttachment } from "./types/gmail.ts";
 import type { SlackKnownChannel, SlackScheduledPreview } from "./types/slack.ts";
 
 type GmailWrite = "send_message" | "create_draft";
@@ -13,7 +15,7 @@ type ReviewLine = ConstructorParameters<typeof DraftReview>[0]["lines"][number];
 
 const REVIEW_OVERLAY = { overlay: true, overlayOptions: { width: "100%", maxHeight: "100%", anchor: "bottom-left" } } as const;
 const RECIPIENTS = ["to", "cc", "bcc"] as const;
-const ALLOWED = [...RECIPIENTS, "subject", "body", "threadId", "replyToMessageId", "inReplyTo", "references"];
+const ALLOWED = [...RECIPIENTS, "subject", "body", "threadId", "replyToMessageId", "inReplyTo", "references", "attachments"];
 const GMAIL_ID = /^[0-9a-f]{8,32}$/;
 const ASANA_ALLOWED = ["task_id", "text", "is_pinned"];
 const ASANA_GID = /^[0-9]{1,32}$/;
@@ -51,7 +53,7 @@ export function gmailWriteProblem(tool: GmailWrite, input: Record<string, unknow
   const extra = Object.keys(input).filter((key) => !ALLOWED.includes(key));
   const nothing = tool === "send_message" ? "Nothing was sent." : "No draft was saved.";
   if (extra.length) {
-    return `pi-messaging-bridge reviews only plain-text Gmail messages, so ${formatRejectedKeys(extra)} is not allowed (HTML, attachments, signatures and sending existing drafts are not supported). ${nothing}`;
+    return `pi-messaging-bridge reviews only plain-text Gmail messages (with optional outbox attachments), so ${formatRejectedKeys(extra)} is not allowed (HTML, signatures and sending existing drafts are not supported). ${nothing}`;
   }
   if (input.threadId !== undefined && (typeof input.threadId !== "string" || !GMAIL_ID.test(input.threadId))) {
     return `threadId must be a Gmail thread id. ${nothing}`;
@@ -78,11 +80,32 @@ export function gmailWriteProblem(tool: GmailWrite, input: Record<string, unknow
   if (input.subject !== undefined && (typeof input.subject !== "string" || input.subject.length > 500 || escapeReviewText(input.subject).hidden > 0 || /[\t\n]/.test(input.subject))) {
     return `subject must be one line of text without control characters. ${nothing}`;
   }
+  if (input.attachments !== undefined) {
+    if (
+      !Array.isArray(input.attachments) ||
+      input.attachments.length === 0 ||
+      input.attachments.length > MAX_GMAIL_ATTACHMENTS ||
+      !input.attachments.every((name) => typeof name === "string" && isOutboxFilename(name))
+    ) {
+      return `attachments must be a non-empty list of up to ${MAX_GMAIL_ATTACHMENTS} plain file names from the Gmail outbox. ${nothing}`;
+    }
+  }
   return undefined;
 }
 
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
 /** What the review shows, every value escaped. */
-export function gmailReviewLines(tool: GmailWrite, input: Record<string, unknown>, from: string): ReviewLine[] {
+export function gmailReviewLines(
+  tool: GmailWrite,
+  input: Record<string, unknown>,
+  from: string,
+  attachments?: readonly ResolvedGmailAttachment[],
+): ReviewLine[] {
   let hidden = 0;
   const shown = (value: string) => {
     const escaped = escapeReviewText(value);
@@ -105,6 +128,12 @@ export function gmailReviewLines(tool: GmailWrite, input: Record<string, unknown
       typeof input.replyToMessageId === "string" ? `message ${shown(input.replyToMessageId)}` : undefined,
     ].filter(Boolean);
     lines.push({ text: `Reply in ${parts.join(" · ")}`, tone: "muted" });
+  }
+  if (attachments?.length) {
+    for (const att of attachments) {
+      lines.push({ text: `Attachment: ${shown(att.name)} · ${shown(att.mime)} · ${formatSize(att.size)}` });
+      lines.push({ text: `SHA-256: ${att.sha256}`, tone: "muted" });
+    }
   }
   const body = shown(String(input.body));
   if (hidden > 0) lines.push({ text: `⚠ Contains ${hidden} hidden or control characters, shown as ⟨U+…⟩. Check them before approving.`, tone: "warning" });
@@ -182,11 +211,18 @@ function showReview(
 }
 
 /** Shows the exact email and resolves true only when the user approves it; an abort closes it. */
-export async function reviewGmail(ctx: ExtensionContext, tool: GmailWrite, input: Record<string, unknown>, from: string, signal?: AbortSignal): Promise<boolean> {
+export async function reviewGmail(
+  ctx: ExtensionContext,
+  tool: GmailWrite,
+  input: Record<string, unknown>,
+  from: string,
+  signal?: AbortSignal,
+  attachments?: readonly ResolvedGmailAttachment[],
+): Promise<boolean> {
   const sending = tool === "send_message";
   return showReview(
     ctx,
-    gmailReviewLines(tool, input, from),
+    gmailReviewLines(tool, input, from, attachments),
     sending ? "Review outgoing Gmail email" : "Review Gmail draft",
     sending ? "Approve and send" : "Approve and save draft",
     signal,
